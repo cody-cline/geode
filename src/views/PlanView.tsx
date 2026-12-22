@@ -19,6 +19,7 @@ import PlanPacks from "./PlanPacks";
 // that learned what each number means; both screens draw the same card.
 import { coverageLine, coversWhole } from "../components/ReplanModal";
 import type { PlanSource } from "../components/PlanSourceTabs";
+import ProjectPanel from "../components/ProjectPanel";
 import Browse from "./Browse";
 import { api, errorMessage } from "../lib/api";
 import { providerLabel, releaseDates, titleCase } from "../lib/format";
@@ -33,6 +34,7 @@ import type {
   PlanMod,
   PlanResolution,
   PlanTarget,
+  Project,
 } from "../lib/types";
 
 import styles from "./PlanView.module.css";
@@ -103,6 +105,9 @@ export default function PlanView({ id }: { id: string }) {
     0,
     resolution?.targets.findIndex((t) => targetKey(t) === picked) ?? 0,
   );
+  const [opened, setOpened] = useState<Project | null>(null);
+  const openSeq = useRef(0);
+  const closeMod = useCallback(() => setOpened(null), []);
   const [adding, setAdding] = useState(false);
   const [addSource, setAddSource] = useState<PlanSource>("mods");
   const [building, setBuilding] = useState(false);
@@ -258,6 +263,17 @@ export default function PlanView({ id }: { id: string }) {
         },
       },
     });
+  };
+
+  /** A plan stores a name and an id, so the panel's facts are asked for here. */
+  const openMod = async (mod: PlanMod) => {
+    const seq = ++openSeq.current;
+    try {
+      const project = await api.getProject(mod.provider, mod.projectId);
+      if (seq === openSeq.current) setOpened(project);
+    } catch (e) {
+      if (seq === openSeq.current) reportError(`Could not open ${mod.name}`, e);
+    }
   };
 
   const present = useMemo(
@@ -557,6 +573,7 @@ export default function PlanView({ id }: { id: string }) {
                     styles.row,
                     fit === "missing" && styles.rowMissing,
                   )}
+                  onClick={() => void openMod(mod)}
                 >
                   <span className={styles.icon}>
                     {mod.iconUrl ? (
@@ -567,7 +584,8 @@ export default function PlanView({ id }: { id: string }) {
                   </span>
 
                   <span className={styles.rowText}>
-                    <span className={styles.rowName}>{mod.name}</span>
+                    {/* The click bubbles to the row; the button is for the keyboard. */}
+                    <button className={styles.rowName}>{mod.name}</button>
                     {verdict && fit === "missing" && (
                       <span className={styles.rowWhere}>
                         {verdict.elsewhere && verdict.elsewhere.length > 0
@@ -603,7 +621,10 @@ export default function PlanView({ id }: { id: string }) {
 
                   <button
                     className={styles.remove}
-                    onClick={() => removeMod(mod)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      removeMod(mod);
+                    }}
                     title={`Remove ${mod.name}`}
                     aria-label={`Remove ${mod.name}`}
                   >
@@ -795,6 +816,16 @@ export default function PlanView({ id }: { id: string }) {
           )}
         </aside>
       </div>
+
+      {opened && (
+        <ProjectPanel
+          project={opened}
+          onClose={closeMod}
+          onRequestInstall={(project) => addMods([planModFromProject(project)])}
+          planMode
+          added={present.has(`${opened.provider}:${opened.id}`)}
+        />
+      )}
     </>
   );
 }
