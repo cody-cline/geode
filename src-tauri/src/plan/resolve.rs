@@ -528,9 +528,10 @@ pub fn rank(
     targets
 }
 
-/// How many candidate targets to hand back. Enough to show the runner-up
-/// loaders and a fallback version, few enough to read.
-const TARGET_LIMIT: usize = 6;
+/// How many candidate targets to hand back. Generous, because one loader's
+/// patch versions sort together: at six, the seven of Forge 1.20 filled the
+/// list and hid NeoForge 1.21.1, which had a build for nearly every mod.
+const TARGET_LIMIT: usize = 30;
 
 /// Read every mod's file list, then rank the targets they allow.
 ///
