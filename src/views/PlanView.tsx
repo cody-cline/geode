@@ -54,6 +54,8 @@ const FIT_LABEL: Record<Fit, string> = {
   missing: "no build",
 };
 
+const targetKey = (t: PlanTarget) => `${t.loader}:${t.gameVersion}`;
+
 export default function PlanView({ id }: { id: string }) {
   const navigate = useStore((s) => s.navigate);
   const toast = useStore((s) => s.toast);
@@ -94,7 +96,13 @@ export default function PlanView({ id }: { id: string }) {
   const [resolveFailed, setResolveFailed] = useState<string | null>(null);
   const [dates, setDates] = useState<Map<string, string>>(new Map());
   const [resolving, setResolving] = useState(false);
-  const [chosen, setChosen] = useState(0);
+  // The pick is held by name rather than by place in the list: removing a mod
+  // re-ranks every target, and the one being built towards must stay chosen.
+  const [picked, setPicked] = useState<string | null>(null);
+  const chosen = Math.max(
+    0,
+    resolution?.targets.findIndex((t) => targetKey(t) === picked) ?? 0,
+  );
   const [adding, setAdding] = useState(false);
   const [addSource, setAddSource] = useState<PlanSource>("mods");
   const [building, setBuilding] = useState(false);
@@ -124,7 +132,6 @@ export default function PlanView({ id }: { id: string }) {
       const found = await api.resolvePlan(id);
       if (seq !== resolveSeq.current) return;
       setResolution(found);
-      setChosen(0);
       setResolveFailed(null);
     } catch (e) {
       if (seq === resolveSeq.current) {
@@ -426,14 +433,14 @@ export default function PlanView({ id }: { id: string }) {
     const full = coversWhole(option, unchecked);
     return (
       <button
-        key={`${option.loader}:${option.gameVersion}`}
+        key={targetKey(option)}
         className={clsx(
           styles.target,
           index === 0 && styles.targetLead,
           index === chosen && styles.targetChosen,
           !full && styles.targetIncomplete,
         )}
-        onClick={() => setChosen(index)}
+        onClick={() => setPicked(targetKey(option))}
       >
         {/* Version first, loader after it — the same card the re-target dialog
             draws, and it must stay the same one so the two screens cannot say
@@ -660,7 +667,7 @@ export default function PlanView({ id }: { id: string }) {
                     without opening it. A card can only be chosen while it is
                     on screen, so the chosen one is never hidden behind this. */}
                 {resolution.targets.length > 1 && (
-                  <details className={styles.others}>
+                  <details className={styles.others} open={chosen > 0 || undefined}>
                     <summary>
                       {resolution.targets.length - 1} other
                       {resolution.targets.length === 2 ? "" : "s"} this plan
