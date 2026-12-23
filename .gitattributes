@@ -2,3 +2,5 @@
 # project's own source, and git on Windows rewrote it on the way out, so each
 # of them could pass everywhere else and fail there.
 * text=auto eol=lf
+# Crash reports as the game really wrote them, some with both kinds of ending.
+src-tauri/src/crash/*.txt -text
