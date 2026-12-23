@@ -953,9 +953,11 @@ The token is the one of those that is a secret, and the file is the way to pass
 it. `childenv.rs` strips Geode's own variables from every child, so a mod can
 no longer read `GEODE_TOKEN` out of a server's own environment — but the server
 runs as the same user as the host, and `/proc/<geoded-pid>/environ` still holds
-the block `geoded` was exec'd with. `GEODE_TOKEN_FILE` closes that by putting a
-path there instead of the secret, which is also how a compose secret is meant
-to be consumed. Setting both variables is refused rather than resolved, since
+the block `geoded` was exec'd with. `GEODE_TOKEN_FILE` puts a path there
+instead of the secret, which is also how a compose secret is meant to be
+consumed. It narrows that rather than closing it: a mod that reads the path can
+open the file too, because it is the same user, so a server's mods have to be
+trusted with the host either way. Setting both variables is refused rather than resolved, since
 the one that lost would be a token somebody still believes is in use; an empty
 or whitespace-only file, a path to nothing and a token under sixteen characters
 are each refused by name, and a file other users on the machine can read is

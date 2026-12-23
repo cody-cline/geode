@@ -406,7 +406,8 @@ Five frontend traps, each a comment in place:
   The token is read by `daemon::Settings` and every route is behind it;
   `GEODE_TOKEN_FILE` names a file holding it and is what the compose file now
   uses, because a server runs as the same user as the host and
-  `/proc/<geoded-pid>/environ` outlives `childenv.rs` — `GEODE_TOKEN` itself is
+  `/proc/<geoded-pid>/environ` outlives `childenv.rs` (a path there is less
+  than the secret, though the same user can still open it) — `GEODE_TOKEN` itself is
   still read, and setting both is refused. A container stop stops the servers
   rather than killing them. A whole server moves or copies between the app and
   a host over two routes of their own
