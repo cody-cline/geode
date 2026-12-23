@@ -1268,6 +1268,13 @@ export function publicLinkLine(check: PublicCheck): StatusLine {
         detail:
           "Anyone you send it to will have to open the link in a browser, download the file, and use New instance → Import modpack. Most hosts need a direct download link rather than the page the file sits on.",
       };
+    case "redirected":
+      return {
+        tone: "warn",
+        title: "That address sends Geode somewhere it will not follow",
+        detail:
+          "It passes the download on to an address that is not https://, or round in circles. A browser may follow it, but Geode will not, so it would refuse this link for anyone you send it to. Use one that downloads the pack directly.",
+      };
     case "unknown":
       return {
         tone: "info",

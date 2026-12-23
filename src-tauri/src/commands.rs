@@ -7563,8 +7563,9 @@ mod tests {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PackLinkView {
-    /// The host the pack will come from — proved by parsing, never a name the
-    /// link supplied.
+    /// The host the link's address names, as the parser read it. That host may
+    /// pass the download on to another, which is how release assets are served;
+    /// the fingerprint is what says the right pack arrived.
     pub host: String,
     pub hash: String,
 }
