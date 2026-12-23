@@ -1633,7 +1633,8 @@ function About() {
             <p className="hint">
               What went wrong in Geode itself, to send with a bug report.
               Passwords, sign-in tokens and share links are left out of it.
-              Folder names and server addresses are not.
+              Folder names, and the addresses of servers and downloads, are
+              not.
             </p>
           </div>
         )}

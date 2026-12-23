@@ -192,10 +192,13 @@ async fn attempt(
     progress: &Progress,
     ceiling: u64,
 ) -> std::result::Result<(), Attempt> {
+    // Said without the address, which is the link: anybody who reads it can
+    // fetch the pack, and this ends up in a log people attach to bug reports.
+    // The host is named already.
     let response = unless_cancelled(progress, client.get(url).send())
         .await
         .map_err(Attempt::Fatal)?
-        .map_err(|e| Attempt::Refused(Refusal::Interrupted(e.to_string())))?;
+        .map_err(|e| Attempt::Refused(Refusal::Interrupted(e.without_url().to_string())))?;
 
     let status = response.status();
     if !status.is_success() {
@@ -641,6 +644,31 @@ mod tests {
         .to_string();
         assert!(said.contains("no longer has that pack"), "{said}");
         assert!(!dest.exists());
+    }
+
+    /// The address of a pack is the link to it: whoever reads it can fetch the
+    /// file. What is said here goes in the log people attach to a bug report,
+    /// so it names the host and not the rest.
+    #[tokio::test]
+    async fn a_download_that_was_interrupted_does_not_repeat_the_packs_address() {
+        let scratch = Scratch::new("fetch-address");
+        let dest = scratch.paths.root.join("one.geodepack");
+
+        let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", nobody.local_addr().unwrap());
+        drop(nobody);
+
+        let said = pack(
+            &one_url(&base),
+            &hash_of(b"nothing"),
+            &dest,
+            &Progress::silent("pack-link"),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(said.contains("the download from 127.0.0.1 was interrupted"), "{said}");
+        assert!(!said.contains("/one"), "the pack's address was repeated: {said}");
     }
 
     /// A body that is not an archive is refused on its first four bytes, and
