@@ -287,10 +287,16 @@ fn rule_matches(rule: &Rule, features: &HashMap<String, bool>) -> bool {
                 return false;
             }
         }
-        // `os.version` is a regex against the kernel/OS version. It only ever
-        // appears to single out old Windows builds, so on other platforms we
-        // treat it as satisfied rather than pull in a regex engine.
-        if os.version.is_some() && current_os() == "windows" {
+        // `os.version` is a regex against the OS version, and Geode does not
+        // read it: a rule carrying one matches on no platform, whichever way
+        // it points. An `allow` is then not granted and a `disallow` not
+        // applied. Mojang publishes two, and that is the right answer to the
+        // first of them: up to 1.6.4, LWJGL is swapped for another build on
+        // macOS 10.5, by a `disallow` on the ordinary build and an `allow` on
+        // the other, so reading both as satisfied gave every Mac the 10.5 one.
+        // The second adds `-Dos.name=Windows 10` for `^10\.`, which is left
+        // out and changes only the name Java reports.
+        if os.version.is_some() {
             return false;
         }
     }
@@ -461,6 +467,41 @@ mod tests {
             features: HashMap::new(),
         }];
         assert!(!rules_allow(&rules, &feats()));
+    }
+
+    /// The LWJGL pair every version up to 1.6.4 carries, in the shape Mojang
+    /// publishes it: the ordinary build for everybody except macOS 10.5, and
+    /// another build for macOS 10.5 alone.
+    ///
+    /// Written against whichever OS the test runs on, because the name is
+    /// compared first and `osx` would short-circuit everywhere but a Mac.
+    /// Reading the version as satisfied swapped the pair: the build for
+    /// everybody was denied and the one for 10.5 was installed.
+    #[test]
+    fn a_rule_about_one_os_version_is_not_applied_to_every_version() {
+        let one_version = |action: &str| Rule {
+            action: action.into(),
+            os: Some(OsRule {
+                name: Some(current_os().to_string()),
+                version: Some(r"^10\.5\.\d$".into()),
+                arch: None,
+            }),
+            features: HashMap::new(),
+        };
+        let everybody = Rule {
+            action: "allow".into(),
+            os: None,
+            features: HashMap::new(),
+        };
+
+        assert!(
+            rules_allow(&[everybody, one_version("disallow")], &feats()),
+            "a library excluded from one release of this OS was dropped from all of them"
+        );
+        assert!(
+            !rules_allow(&[one_version("allow")], &feats()),
+            "a library meant for one release of this OS was given to all of them"
+        );
     }
 
     #[test]
