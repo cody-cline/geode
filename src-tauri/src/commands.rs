@@ -6143,6 +6143,12 @@ mod tests {
         drop_image(&media, Some(out), None).await;
         assert!(accounts.is_file(), "taking a picture away deleted the sign-ins");
 
+        // One file in the folder itself, which is all Geode ever writes there:
+        // anything deeper is not a picture of this server's either.
+        tokio::fs::create_dir_all(media.join("sub")).await.unwrap();
+        tokio::fs::write(media.join("sub/icon.png"), b"png").await.unwrap();
+        assert_eq!(media_path(&media, &Some("sub/icon.png".into())), None);
+
         // Its own picture is still shown, kept when it is the one chosen
         // again, and removed when it is not.
         let name = "icon-1.png".to_string();

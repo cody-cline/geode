@@ -14,9 +14,10 @@
 //! happy path carries on past the download into `instance::modpack::preview`,
 //! `share::pack::read_manifest`, `share::join::check_matches`,
 //! `share::pack::check_server_downloads` and `share::pack::import`, which is
-//! the sequence `commands::install_joined` performs. That sequence lives in
-//! `commands.rs`, behind the `desktop` feature, so no test anywhere runs it:
-//! what a join actually *lands* has never been checked against a real host.
+//! the sequence `commands::install_joined` performs. That function lives in
+//! `commands.rs`, behind the `desktop` feature, where offline tests hand it a
+//! pack built on the same disk: it has never been run against a real host, and
+//! what is run against one here is a copy of its steps.
 //!
 //! Every test is `#[ignore]`d: each binds real ports and speaks real TLS over
 //! the network stack.
@@ -544,9 +545,10 @@ fn whole(status: &str, content_type: &str, body: &[u8]) -> Vec<u8> {
 /// against a real scratch home and answering with the instance they made.
 ///
 /// That function is in `commands.rs`, which is `#[cfg(feature = "desktop")]`,
-/// so nothing under `tests/` can call it and no test runs it. What is copied
-/// here is its order and its checks, not its error wording: the point is that
-/// a pack this host built passes every one of them.
+/// so nothing under `tests/` can call it; the tests that do are beside it, and
+/// reach no host. What is copied here is its order and its checks, not its
+/// error wording: the point is that a pack this host built passes every one of
+/// them.
 ///
 /// Which is also the limit of what this can say. It is a copy, so it proves
 /// the real host's pack satisfies these checks — not that `install_joined`
