@@ -346,7 +346,7 @@ export function settingsRowNote(row: SettingsChoice): string {
     row.lands === row.path ? "" : ` Players get it as ${row.lands}.`;
   const sync = row.canSync
     ? ""
-    : " Geode cannot read this one setting at a time, so it can only be sent once.";
+    : " Geode cannot read this one setting at a time, so it cannot be kept in sync.";
   return `${policyAction(row.policy)}${lands}${sync}`;
 }
 

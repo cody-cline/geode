@@ -1241,7 +1241,13 @@ test("a settings row says what it will do, where it lands, and what it cannot do
   // doing something else.
   const opaque = settingsRowNote(row({ policy: "ship-once", canSync: false }));
   assert.match(opaque, /cannot read this one setting at a time/);
-  assert.match(opaque, /only be sent once/);
+  assert.match(opaque, /cannot be kept in sync/);
+  // Which rules out the one behaviour and not the other: such a file can still
+  // be replaced every time, and a row that says so must not also say it is
+  // only ever sent once.
+  const replaced = settingsRowNote(row({ policy: "enforce", canSync: false }));
+  assert.match(replaced, /Replaced every time they press Play/);
+  assert.doesNotMatch(replaced, /sent once/i);
   assert.doesNotMatch(settingsRowNote(row({})), /cannot read this/);
 });
 
