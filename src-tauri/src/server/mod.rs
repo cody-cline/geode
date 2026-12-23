@@ -667,6 +667,35 @@ async fn replace(path: &std::path::Path, bytes: &[u8], mode: Option<u32>) -> Res
     Ok(())
 }
 
+/// The most Geode reads of a file that a server's own process writes.
+///
+/// `server.properties`, the four player lists, the profile cache and the
+/// command tree all come out of a JVM with other people's mods in it, and each
+/// is read whole every time one of the server's screens asks. This is far
+/// above a real one — a ban is some 250 bytes, and the probe stops at 250,000
+/// commands — so what it turns away is a file nobody meant to be read.
+const SERVER_FILE_LIMIT: u64 = 32 * 1024 * 1024;
+
+/// Read a file the server writes, or refuse one past [`SERVER_FILE_LIMIT`].
+///
+/// Counted as it is read rather than asked of the metadata first, which says
+/// nothing about a link to a device.
+async fn read_server_file(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+
+    let file = tokio::fs::File::open(path).await?;
+    let mut bytes = Vec::new();
+    file.take(SERVER_FILE_LIMIT + 1).read_to_end(&mut bytes).await?;
+    if bytes.len() as u64 > SERVER_FILE_LIMIT {
+        return Err(std::io::Error::other(format!(
+            "{} is over {} MB, which is more than this file ever is, so it was not read",
+            path.file_name().unwrap_or_default().to_string_lossy(),
+            SERVER_FILE_LIMIT / 1024 / 1024
+        )));
+    }
+    Ok(bytes)
+}
+
 pub async fn load(paths: &Paths, id: &str) -> Result<Server> {
     let bytes = tokio::fs::read(paths.server(id).join("server.json"))
         .await
