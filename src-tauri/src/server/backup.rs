@@ -573,8 +573,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_server_is_not_started_on_half_a_restored_world() {
-        use std::os::unix::ffi::OsStrExt;
-
         use crate::server::{run, ServerKind};
 
         let scratch = crate::paths::Scratch::new("restore-in-flight");
@@ -595,12 +593,11 @@ mod tests {
         let info = create(&paths, &servers, &id, &Progress::silent("test")).await.unwrap();
 
         std::fs::remove_file(&level).unwrap();
-        let name = std::ffi::CString::new(level.as_os_str().as_bytes()).unwrap();
-        // SAFETY: a valid, NUL-terminated path.
-        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "no pipe was made");
+        crate::paths::pipe(&level);
         let job = tokio::spawn({
             let (paths, servers, id) = (paths.clone(), servers.clone(), id.clone());
-            async move { restore(&paths, &servers, &id, &info.name, &Progress::silent("test")).await }
+            let name = info.name.clone();
+            async move { restore(&paths, &servers, &id, &name, &Progress::silent("test")).await }
         });
         for _ in 0..2000 {
             if servers.is_restoring(&id) {

@@ -341,6 +341,38 @@ impl Drop for Scratch {
     }
 }
 
+/// Put a pipe at `path`, so that whatever opens it waits there for the other
+/// end. Standing in for one file of a world, it is how a test holds a copy open
+/// part-way through for as long as it needs to.
+#[cfg(all(test, unix))]
+pub fn pipe(path: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: a valid, NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "no pipe was made");
+}
+
+/// Open a [`pipe`]'s write end once something is reading it, without blocking
+/// forever if nothing ever does.
+#[cfg(all(test, unix))]
+pub async fn open_once_read(pipe: &Path) -> std::fs::File {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    for _ in 0..2000 {
+        // Refused with ENXIO while nobody has the pipe open to read.
+        if let Ok(file) = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(pipe)
+        {
+            return file;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    panic!("nothing ever opened {}", pipe.display());
+}
+
 /// Insist that a file created here with no mode of its own comes out readable
 /// by other accounts, and say so rather than passing when it does not.
 ///

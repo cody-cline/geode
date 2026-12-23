@@ -1747,39 +1747,6 @@ mod tests {
         );
     }
 
-    /// A pipe standing where a file of this world should be, so whatever opens
-    /// it to read waits there until [`open_once_read`] lets it go.
-    #[cfg(unix)]
-    fn pipe_in(world: &Path) -> PathBuf {
-        use std::os::unix::ffi::OsStrExt;
-
-        let pipe = world.join("region/r.9.9.mca");
-        let name = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
-        // SAFETY: a valid, NUL-terminated path.
-        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "no pipe was made");
-        pipe
-    }
-
-    /// Open the write end once something is reading, without blocking forever
-    /// if nothing ever does.
-    #[cfg(unix)]
-    async fn open_once_read(pipe: &Path) -> std::fs::File {
-        use std::os::unix::fs::OpenOptionsExt;
-
-        for _ in 0..2000 {
-            // Refused with ENXIO while nobody has the pipe open to read.
-            if let Ok(file) = std::fs::OpenOptions::new()
-                .write(true)
-                .custom_flags(libc::O_NONBLOCK)
-                .open(pipe)
-            {
-                return file;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-        panic!("nothing ever opened {}", pipe.display());
-    }
-
     /// An archive still being written is not offered as a backup.
     ///
     /// Geode can stop existing part-way through one — closed, killed, out of
@@ -1793,14 +1760,15 @@ mod tests {
         let scratch = Scratch::new("worlds-half-written");
         let paths = scratch.paths.clone();
         world(&paths, "survival", "world", "Home", 1_700_000_000_000).await;
-        let pipe = pipe_in(&paths.instance_saves("survival").join("world"));
+        let pipe = paths.instance_saves("survival").join("world/region/r.9.9.mca");
+        crate::paths::pipe(&pipe);
 
         let job = tokio::spawn({
             let paths = paths.clone();
             async move { back_up(&paths, &stopped(), "survival", "world", &quiet()).await }
         });
         // It is reading the world now, so the archive is open and has no end.
-        let writer = open_once_read(&pipe).await;
+        let writer = crate::paths::open_once_read(&pipe).await;
         let on_disk = std::fs::read_dir(paths.instance_world_backups("survival").join("world"))
             .unwrap()
             .count();
