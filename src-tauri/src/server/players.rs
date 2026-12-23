@@ -753,6 +753,26 @@ pub async fn resolve_online(client: &reqwest::Client, name: &str) -> Result<Iden
     from_mojang(client, &name).await
 }
 
+/// Mojang's answer about `asked`, as something these files can be keyed by.
+///
+/// Held to being a UUID, the way [`cached_profile`] holds its own answer. A
+/// row under anything else is one the server never matches, so the screen
+/// would show somebody whitelisted who still cannot get in.
+fn identified(asked: &str, id: &str, name: String) -> Result<Identity> {
+    let uuid = uuid::Uuid::parse_str(id).map_err(|_| {
+        Error::msg(format!(
+            "Mojang answered about “{asked}” without saying which account it is. Nothing \
+             was changed — try again in a moment."
+        ))
+    })?;
+    Ok(Identity {
+        // Mojang's spelling, not the admin's: this is the name the file should
+        // record, and it is the one the server would have written itself.
+        name,
+        uuid: uuid.to_string(),
+    })
+}
+
 /// Ask Mojang who owns a name.
 async fn from_mojang(client: &reqwest::Client, name: &str) -> Result<Identity> {
     #[derive(Deserialize)]
@@ -784,12 +804,7 @@ async fn from_mojang(client: &reqwest::Client, name: &str) -> Result<Identity> {
         .json()
         .await
         .ctx(format!("reading Mojang's answer about “{name}”"))?;
-    Ok(Identity {
-        // Mojang's spelling, not the admin's: this is the name the file should
-        // record, and it is the one the server would have written itself.
-        name: profile.name,
-        uuid: crate::auth::store::dash_uuid(&profile.id),
-    })
+    identified(name, &profile.id, profile.name)
 }
 
 /// A Minecraft name, or a refusal saying what one looks like.
@@ -1943,6 +1958,22 @@ mod tests {
             "Made alice a server operator"
         );
         assert_eq!(strip_log_prefix("plain text"), "plain text");
+    }
+
+    /// What Mojang answers goes in as a key, like what the cache answers, and
+    /// is held to being one for the same reason.
+    #[test]
+    fn an_id_from_mojang_that_is_not_a_uuid_is_refused_rather_than_written() {
+        let who = identified("alice", "069a79f444e94726a5befca90e38aaf5", "Alice".into()).unwrap();
+        assert_eq!(who.uuid, "069a79f4-44e9-4726-a5be-fca90e38aaf5");
+        assert_eq!(who.name, "Alice", "Mojang's spelling is the one the file records");
+
+        for id in ["", "069a79f4", "not an id"] {
+            let said = identified("alice", id, "Alice".into())
+                .expect_err(id)
+                .to_string();
+            assert!(said.contains("alice"), "{said}");
+        }
     }
 
     #[test]
