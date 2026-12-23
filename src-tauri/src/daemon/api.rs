@@ -482,15 +482,16 @@ async fn create(host: &Arc<Host>, body: &Bytes) -> Response<Body> {
                 );
             }
             // A new server has no install to be in the way of — unless one of
-            // the same name was deleted while its software was still arriving.
-            // That install is writing to this folder, and will save the old
-            // record over this one when it is done.
+            // the same name was deleted while its software was still arriving,
+            // and that install is writing to this folder. A server of that name
+            // on its way from another machine holds the place as well.
             if !installing(host, server.id.clone()) {
                 let _ = server::delete(&host.state.paths, &server.id).await;
                 return message(
                     StatusCode::CONFLICT,
-                    "a server of that name was deleted while its software was still being \
-                     installed — wait for that to finish, or use another name",
+                    "something is still being put under that name here: software for a server \
+                     that was deleted, or a server being transferred — wait for that to finish, \
+                     or use another name",
                 );
             }
             json(StatusCode::ACCEPTED, &ServerState::of(server, host))
@@ -951,6 +952,14 @@ async fn arriving(
         return message(
             StatusCode::CONFLICT,
             "another server is already being transferred onto this host — wait for it to finish",
+        );
+    };
+    // The place an install of this id takes, and for the reason `create` takes
+    // it: one still going for a server since deleted writes to the folder by id.
+    let Some(_job) = host.jobs.claim(&format!("server:{id}")) else {
+        return message(
+            StatusCode::CONFLICT,
+            &format!("software for a server called '{id}' is still being installed here — wait for that to finish"),
         );
     };
     // A clash that is running. `receive` refuses any clash; this says the more
@@ -2341,6 +2350,31 @@ mod tests {
             "the refused server was left behind"
         );
 
+        listening.stop().await;
+    }
+
+    /// The same name, arriving from another machine instead of being made here.
+    /// The install writes to the folder by id, so it would put one server's
+    /// software in another's.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_server_does_not_arrive_where_an_old_install_is_still_going() {
+        let here = Scratch::new("daemon-arrive-from");
+        let there = Scratch::new("daemon-arrive-taken");
+        let id = with_a_server(&here).await.id;
+        let host = host(&there);
+        let install = host.jobs.claim("server:survival").expect("nothing is under way");
+        let listening = started(host.clone()).await;
+        let cupboard = a_host(listening.local_addr);
+        let quiet = Progress::silent("t");
+        let push = || crate::remote::push(&here.paths, &cupboard, &id, Mode::Copy, &quiet);
+
+        let refused = push().await.expect_err("an install is writing there").to_string();
+        assert!(refused.contains("still being installed"), "{refused}");
+        assert!(!there.paths.server(&id).exists(), "the refused server arrived anyway");
+
+        drop(install);
+        push().await.expect("nothing is in the way now");
+        assert!(host.jobs.claim("server:survival").is_some(), "the transfer kept its place");
         listening.stop().await;
     }
 
