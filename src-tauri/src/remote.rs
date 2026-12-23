@@ -238,6 +238,12 @@ fn unreachable_address(address: &str) -> Error {
 }
 
 /// Built once and shared: a client holds its own connection pool.
+///
+/// A request is not followed off the address the host was added under.
+/// `reqwest` takes the token off one sent on to another host or port, so all
+/// that waited there was a refusal that read as a wrong token, and whatever
+/// went wrong there was reported against the address here. [`refusal_or`] says
+/// where it was being sent instead.
 fn client() -> &'static reqwest::Client {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     CLIENT.get_or_init(|| {
@@ -245,6 +251,14 @@ fn client() -> &'static reqwest::Client {
             .user_agent(crate::net::USER_AGENT)
             .connect_timeout(CONNECT_TIMEOUT)
             .read_timeout(READ_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                let from = attempt.previous().last().map(url::Url::origin);
+                if from == Some(attempt.url().origin()) {
+                    reqwest::redirect::Policy::default().redirect(attempt)
+                } else {
+                    attempt.stop()
+                }
+            }))
             .build()
             .expect("http client")
     })
@@ -531,6 +545,24 @@ async fn refusal_or(
         return Err(Error::msg(format!(
             "{} did not accept the token — paste the current one in Settings → Server hosts",
             host.name
+        )));
+    }
+    // Off the address this host was added under, which [`client`] does not
+    // follow. Not simply "use that one": a proxy with a sign-in page of its own
+    // answers this way too, and that page is not the host.
+    let elsewhere = answer
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .filter(|_| status.is_redirection())
+        .and_then(|to| answer.url().join(to.to_str().ok()?).ok())
+        .map(|to| to.origin().ascii_serialization())
+        .filter(|to| *to != host.address);
+    if let Some(elsewhere) = elsewhere {
+        return Err(Error::msg(format!(
+            "{} sends Geode on to {}, and a host's token only goes to the address it was added \
+             with — if that is where the host is, add it again under that address",
+            host.name,
+            a_line_of(&elsewhere)
         )));
     }
     #[derive(Deserialize)]
@@ -1010,6 +1042,38 @@ mod tests {
         assert!(name.contains("different address"), "{name}");
         assert_eq!(name, refused_because(&Why::NotValidForName));
         assert!(refused_because(&Why::NotValidYet).contains("clock"));
+    }
+
+    /// A proxy that turns `http://` into `https://` is the ordinary one, and an
+    /// address typed without a scheme is `http://`.
+    ///
+    /// Followed there, the request arrived with no token, because `reqwest`
+    /// takes it off one sent to another host or port: a good token was
+    /// reported as refused. And a certificate that failed there was reported
+    /// as the first address's, in a sentence saying the token had not been
+    /// sent, when it had just crossed the network in the clear.
+    #[tokio::test]
+    async fn a_host_that_sends_geode_elsewhere_is_said_to() {
+        let (other, asked) = answering(|_| reply("401 Unauthorized", "", b"")).await;
+        let secure = format!("https://localhost:{}", showing(|_| {}).await);
+        for elsewhere in [other.address, secure] {
+            let sent_on = format!("Location: {elsewhere}/v1/servers/\r\n");
+            let (host, _) =
+                answering(move |_| reply("308 Permanent Redirect", &sent_on, b"")).await;
+            let refused = servers(&host).await.expect_err("not where it is").to_string();
+            assert!(refused.contains(&elsewhere), "it should say where: {refused}");
+            assert!(!refused.contains("did not accept the token"), "{refused}");
+            assert!(!refused.contains("not sent the token"), "{refused}");
+        }
+        assert!(asked.lock().unwrap().is_empty(), "the other address was asked anyway");
+
+        // The same address by another path is still the host.
+        let (host, _) = answering(|path| match path {
+            "/v1/servers" => reply("200 OK", "", b"[]"),
+            _ => reply("301 Moved Permanently", "Location: /v1/servers\r\n", b""),
+        })
+        .await;
+        assert!(servers(&host).await.expect("the same host").is_empty());
     }
 
     /// A push can fail from the inside: the bundle is the request body, and
