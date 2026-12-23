@@ -266,17 +266,18 @@ pub struct RunningServer {
 }
 
 impl RunningServer {
-    /// Write a line to the server's stdin, exactly as typing it would.
+    /// Write to the server's stdin, exactly as typing it would.
     pub fn send(&self, command: &str) -> bool {
-        let line = command.trim_end_matches(['\r', '\n']);
+        let typed = command.trim_end_matches(['\r', '\n']);
         // The stop word typed into the console ends the process exactly as
         // pressing Stop does, and from the wait it looks like any other exit.
         // This is where the two are told apart, whoever did the typing — an
-        // operator, or a scheduled command.
-        if is_stop(line, self.kind) {
+        // operator, or a scheduled command. Asked of each line, because the
+        // server runs each line: a break inside what was sent is Enter.
+        if typed.split(['\r', '\n']).any(|line| is_stop(line, self.kind)) {
             self.asked_to_stop.store(true, Ordering::Relaxed);
         }
-        self.commands.send(format!("{line}\n")).is_ok()
+        self.commands.send(format!("{typed}\n")).is_ok()
     }
 
     /// Ask it to shut down the way an operator would, in the word this
@@ -2108,6 +2109,23 @@ mod tests {
         // A slash because that is how people type it.
         assert!(registry.send("survival", "/stop"));
         assert!(asked_to_stop(&registry, "survival"));
+    }
+
+    /// The host's API and a scheduled command can both carry several lines,
+    /// and a server runs each of them. The last word of `say bye` and then
+    /// `stop` was read as part of one long command that stops nothing, so the
+    /// exit it caused was a crash and the server was started again.
+    #[test]
+    fn a_stop_word_on_a_line_of_its_own_counts_whatever_is_around_it() {
+        for typed in ["say bye\nstop", "stop\r\nsay bye", "say bye\r/stop\n"] {
+            let (registry, _typed, _console) = ServerRegistry::fake_running("survival");
+            assert!(registry.send("survival", typed));
+            assert!(asked_to_stop(&registry, "survival"), "{typed:?}");
+        }
+
+        let (registry, _typed, _console) = ServerRegistry::fake_running("survival");
+        assert!(registry.send("survival", "say do not\nsay stop"));
+        assert!(!asked_to_stop(&registry, "survival"), "nothing here stops it");
     }
 
     /// The stop word is a fact about the software, not a list of every word
