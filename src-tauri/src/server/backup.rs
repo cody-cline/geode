@@ -107,11 +107,44 @@ fn new_name() -> String {
     format!("{}.zip", chrono::Utc::now().format("%Y-%m-%dT%H-%M-%S-%3f"))
 }
 
-/// Take a name nothing holds yet, and the open file to write the archive into.
+/// What an archive's name ends in until it is whole.
+///
+/// Not a `.zip`, which is all [`list`] asks: Geode can stop existing part-way
+/// through one, and no cleanup of ours runs when it does. Under its own name
+/// the half that got written was offered as a backup, failed to restore on the
+/// day it was needed, and was the newest one there was — so retention deleted
+/// a good one to keep it.
+const UNFINISHED: &str = ".part";
+
+/// How long an unfinished archive goes unwritten before it is nobody's.
+///
+/// Several backups of one server can be going at once, so one being there is
+/// not enough to call it abandoned. One that is going is being written to.
+const ABANDONED: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Take away what a backup that died part-way left behind. Nothing lists it,
+/// so nobody could ever delete it, and it can be the size of a world.
+fn clear_abandoned(dir: &Path) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let abandoned = entry.file_name().to_string_lossy().ends_with(UNFINISHED)
+            && entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|at| at.elapsed().is_ok_and(|ago| ago > ABANDONED));
+        if abandoned {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Take a name nothing holds yet, and the open file to write the archive into:
+/// `<name>.part`, which becomes `<name>` once it is whole.
 ///
 /// `create_new` is the whole point: it is the only way to learn that a name
 /// was taken that has no window between the looking and the writing. Whoever
-/// wins the name gets the file; whoever loses tries the next millisecond.
+/// wins the name gets the file; whoever loses tries the next millisecond. A
+/// backup already finished under the name has let go of its `.part`, so that
+/// one is looked for as well, and only once the name is this caller's.
 ///
 /// One note for anyone reading [`to_prune`] next: a sub-second name sorts
 /// *before* a bare-second one from that same second, because `-` precedes
@@ -120,18 +153,20 @@ fn new_name() -> String {
 fn claim(dir: &Path) -> Result<(String, PathBuf, std::fs::File)> {
     for _ in 0..100 {
         let name = new_name();
-        let dest = dir.join(&name);
+        let part = dir.join(format!("{name}{UNFINISHED}"));
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&dest)
+            .open(&part)
         {
-            Ok(file) => return Ok((name, dest, file)),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                std::thread::sleep(std::time::Duration::from_millis(1));
+            Ok(file) if !dir.join(&name).exists() => return Ok((name, part, file)),
+            Ok(_) => {
+                let _ = std::fs::remove_file(&part);
             }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e.into()),
         }
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     Err(Error::msg(
         "Try this backup again in a moment. Every name for the last tenth of a \
@@ -253,11 +288,17 @@ pub async fn create(
     tokio::fs::create_dir_all(&dir).await?;
     // Claimed before any of the work, so a second backup racing this one is
     // given its own name instead of writing over this archive — see [`claim`].
-    let (name, dest, file) = tokio::task::spawn_blocking(move || claim(&dir))
-        .await
-        .map_err(|e| Error::msg(format!("claiming a name for the backup panicked: {e}")))??;
+    let claim_in = dir.clone();
+    let (name, part, file) = tokio::task::spawn_blocking(move || {
+        clear_abandoned(&claim_in);
+        claim(&claim_in)
+    })
+    .await
+    .map_err(|e| Error::msg(format!("claiming a name for the backup panicked: {e}")))??;
+    let dest = dir.join(&name);
 
     progress.stage("Backing up", 1).await;
+    let (part_for_write, dest_for_write) = (part.clone(), dest.clone());
     tokio::task::spawn_blocking(move || -> Result<()> {
         let mut zip = zip::ZipWriter::new(file);
         let options: zip::write::FileOptions<'_, ()> =
@@ -289,11 +330,18 @@ pub async fn create(
                 }
             }
         }
-        zip.finish()?;
+        // Only now is it a backup, so only now is it called one — and on the
+        // disk first, or a power cut leaves the name with nothing behind it.
+        zip.finish()?.sync_all()?;
+        std::fs::rename(&part_for_write, &dest_for_write)?;
         Ok(())
     })
     .await
-    .map_err(|e| Error::msg(format!("backup panicked: {e}")))??;
+    .map_err(|e| Error::msg(format!("backup panicked: {e}")))
+    .and_then(|written| written)
+    .inspect_err(|_| {
+        let _ = std::fs::remove_file(&part);
+    })?;
 
     progress.advance(1, &name).await;
     let size = tokio::fs::metadata(&dest).await.map(|m| m.len()).unwrap_or(0);
@@ -632,6 +680,92 @@ mod tests {
         assert!(said.contains("install one before starting it"), "{said}");
     }
 
+    /// An archive still being written is not offered as a backup, and nothing
+    /// is put back over the server it is being taken of until it is done.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_backup_still_being_written_is_not_listed_and_holds_off_a_restore() {
+        let scratch = crate::paths::Scratch::new("backup-half-written");
+        let paths = scratch.paths.clone();
+        let run = paths.server_run("survival");
+        tokio::fs::create_dir_all(&run).await.unwrap();
+        tokio::fs::write(run.join("level.dat"), b"LEVEL").await.unwrap();
+        let servers = ServerRegistry::default();
+        let quiet = Progress::silent("test");
+        let first = create(&paths, &servers, "survival", &quiet).await.unwrap();
+
+        let pipe = run.join("region.mca");
+        crate::paths::pipe(&pipe);
+        let job = tokio::spawn({
+            let (paths, servers) = (paths.clone(), servers.clone());
+            async move { create(&paths, &servers, "survival", &Progress::silent("test")).await }
+        });
+        let writer = crate::paths::open_once_read(&pipe).await;
+        let dir = paths.server_backups("survival");
+        let on_disk = std::fs::read_dir(&dir).unwrap().count();
+        let listed = list(&paths, "survival").await.unwrap();
+        let restored = restore(&paths, &servers, "survival", &first.name, &quiet).await;
+        drop(writer);
+        let second = job.await.unwrap().unwrap();
+
+        assert_eq!(on_disk, 2, "no archive was being written, so this proves nothing");
+        let listed: Vec<&str> = listed.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(listed, [first.name.as_str()]);
+        let said = restored.expect_err("a backup is being taken").to_string();
+        assert!(said.starts_with("Wait for the backup being taken"), "{said}");
+        assert_eq!(entries(&dir.join(&second.name)).len(), 2);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "something was left behind");
+    }
+
+    /// A backup that fails leaves nothing behind, listed or not.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_backup_that_fails_leaves_nothing_on_the_disk() {
+        let scratch = crate::paths::Scratch::new("backup-failed");
+        let paths = scratch.paths.clone();
+        let run = paths.server_run("survival");
+        tokio::fs::create_dir_all(run.join("a")).await.unwrap();
+        // Two files that come to one name in the archive, which a zip refuses.
+        tokio::fs::write(run.join("a/b"), b"1").await.unwrap();
+        tokio::fs::write(run.join("a\\b"), b"2").await.unwrap();
+
+        create(&paths, &ServerRegistry::default(), "survival", &Progress::silent("test"))
+            .await
+            .expect_err("one name for two files");
+        let left = std::fs::read_dir(paths.server_backups("survival")).unwrap().count();
+        assert_eq!(left, 0, "half an archive was left behind");
+    }
+
+    /// What a dead backup left goes with the next one taken, and what another
+    /// backup is writing at this moment does not.
+    #[tokio::test]
+    async fn only_an_archive_nobody_is_writing_is_cleared_away() {
+        let scratch = crate::paths::Scratch::new("backup-abandoned");
+        let paths = scratch.paths.clone();
+        tokio::fs::create_dir_all(paths.server_run("survival")).await.unwrap();
+        let dir = paths.server_backups("survival");
+        std::fs::create_dir_all(&dir).unwrap();
+        let aged = |name: &str, ago: Duration| {
+            let file = std::fs::File::create(dir.join(name)).unwrap();
+            file.set_modified(std::time::SystemTime::now() - ago).unwrap();
+        };
+        aged("2026-01-01T00-00-00-000.zip.part", ABANDONED * 2);
+        aged("2026-01-02T00-00-00-000.zip.part", Duration::from_secs(60));
+        aged("2026-01-01T00-00-00-000.zip", ABANDONED * 2);
+
+        let quiet = Progress::silent("test");
+        let taken = create(&paths, &ServerRegistry::default(), "survival", &quiet).await.unwrap();
+        let mut left: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            ["2026-01-01T00-00-00-000.zip", "2026-01-02T00-00-00-000.zip.part", &taken.name]
+        );
+    }
+
     /// Error text is the frontend's copy, so a second Delete must read like a
     /// sentence rather than like errno.
     #[tokio::test]
@@ -943,14 +1077,19 @@ mod tests {
 
         let mut seen = std::collections::BTreeSet::new();
         let mut handed_out = Vec::new();
-        for _ in 0..24 {
-            let (name, dest, file) = claim(&dir).expect("a name was available");
+        for turn in 0..24 {
+            let (name, part, file) = claim(&dir).expect("a name was available");
             drop(file);
             assert!(
                 seen.insert(name.clone()),
                 "{name} was handed out twice, so one archive would overwrite the other"
             );
-            assert!(dest.exists(), "the claim should have created {name}");
+            assert!(part.exists(), "the claim should have created {name}");
+            // Every other one finishes at once, which frees its `.part` and
+            // must not free its name.
+            if turn % 2 == 0 {
+                std::fs::rename(&part, dir.join(&name)).unwrap();
+            }
             handed_out.push(name);
         }
 
