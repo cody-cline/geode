@@ -51,9 +51,9 @@ const REPLY_LINES: usize = 24;
 ///
 /// The console keeps a number of lines, which is no limit on one that never
 /// ends, and a mod printing without a line break was held here whole and then
-/// sent to the screen whole. A real line, a crash's longest included, is well
-/// inside this.
-const LINE_LIMIT: usize = 16 * 1024;
+/// sent to the screen whole. A real line can be long too: a mod that puts a
+/// config it corrected into its warning has been seen to print 16 KB of one.
+const LINE_LIMIT: usize = 64 * 1024;
 
 /// How many console lines a listener may fall behind before it loses some.
 const CONSOLE_BACKLOG: usize = 256;
@@ -2253,7 +2253,7 @@ mod tests {
         );
         assert!(lines[0].starts_with("xxx"));
         assert!(
-            lines[0].ends_with("[Geode] the other 32 KB of this line are not shown"),
+            lines[0].ends_with("[Geode] the other 128 KB of this line are not shown"),
             "{}",
             &lines[0][LINE_LIMIT..]
         );
