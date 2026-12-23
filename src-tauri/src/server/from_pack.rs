@@ -102,7 +102,7 @@ pub async fn from_modpack(
         }
     }
 
-    server.save(paths).await?;
+    server.save_if_present(paths).await?;
     Ok(report)
 }
 

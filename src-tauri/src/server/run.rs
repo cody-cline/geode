@@ -907,7 +907,6 @@ async fn install_if_the_software_is_gone(
     let outcome = super::install::install_jar(http, paths, server, &progress).await;
     match outcome {
         Ok(()) => {
-            server.save_if_present(paths).await?;
             progress.finish().await;
             Ok(())
         }

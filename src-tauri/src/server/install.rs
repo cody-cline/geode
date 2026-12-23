@@ -27,12 +27,25 @@ pub async fn install_jar(
     progress.stage("Finding a build", 1).await;
     let source = meta::resolve(client, server.kind, &server.mc_version).await?;
 
-    let run = paths.server_run(&server.id);
-    tokio::fs::create_dir_all(&run).await?;
-
     // Asked now, while we are certainly online, so starting the server later
     // never needs the network to find out which Java it wants.
     let java_major = meta::required_java(client, server.kind, &server.mc_version).await;
+
+    put_in_place(client, paths, server, source, java_major, progress).await
+}
+
+/// The rest of [`install_jar`], once the publisher has said where the software
+/// is: fetch it, build it if it has to be built, and record what is there now.
+async fn put_in_place(
+    client: &reqwest::Client,
+    paths: &Paths,
+    server: &mut Server,
+    source: meta::Source,
+    java_major: Option<u32>,
+    progress: &Progress,
+) -> Result<()> {
+    let run = paths.server_run(&server.id);
+    tokio::fs::create_dir_all(&run).await?;
 
     match source {
         meta::Source::Jar(jar) => {
@@ -144,5 +157,113 @@ pub async fn install_jar(
     }
 
     server.java_major = java_major;
-    server.save(paths).await
+    // Minutes after this copy was read, so what the admin changed meanwhile is
+    // on disk and not in it.
+    server.save_if_present(paths).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::{load, ServerKind};
+
+    /// A publisher that holds on to its jar until `meanwhile` is done, which is
+    /// where everything somebody does during an install lands. How the install
+    /// went, and the server it was working on.
+    async fn installed_while<F: std::future::Future<Output = ()>>(
+        paths: &Paths,
+        meanwhile: impl FnOnce(String) -> F,
+    ) -> (Result<()>, Server) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let mut server =
+            crate::server::create(paths, "Survival".into(), ServerKind::Paper, "1.21.1".into())
+                .await
+                .unwrap();
+        let id = server.id.clone();
+        let publisher = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let source = meta::Source::Jar(meta::ServerJar {
+            url: format!("http://{}/paper.jar", publisher.local_addr().unwrap()),
+            file_name: "paper.jar".into(),
+            sha1: None,
+            sha256: None,
+            size: None,
+            build: "130".into(),
+        });
+
+        let (client, quiet) = (crate::net::client(), Progress::silent("test"));
+        let install = put_in_place(&client, paths, &mut server, source, Some(21), &quiet);
+        let asked = async {
+            let (mut socket, _) = publisher.accept().await.unwrap();
+            let _ = socket.read(&mut [0; 4096]).await.unwrap();
+            meanwhile(id).await;
+            let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\njar";
+            socket.write_all(answer).await.unwrap();
+            // Nothing more is ever served, so a second ask is refused at once.
+            drop(publisher);
+        };
+        let (done, ()) = tokio::join!(install, asked);
+        (done, server)
+    }
+
+    /// An install is a download at best and fifteen minutes of compiling at
+    /// worst, with the server's own settings open the whole time. It used to
+    /// end by saving the copy it began with, which put back every setting
+    /// changed since.
+    #[tokio::test]
+    async fn an_install_records_the_software_and_nothing_else() {
+        let scratch = crate::paths::Scratch::new("install-stale");
+        let paths = scratch.paths.clone();
+        let (done, mut server) = installed_while(&paths, |id| {
+            let paths = paths.clone();
+            async move {
+                let mut admin = load(&paths, &id).await.unwrap();
+                admin.name = "Skyblock".into();
+                admin.notes = "written during the install".into();
+                admin.settings.memory_mb = 8192;
+                admin.save(&paths).await.unwrap();
+            }
+        })
+        .await;
+        done.unwrap();
+
+        let after = load(&paths, &server.id).await.unwrap();
+        assert_eq!((after.jar.as_str(), after.build.as_str()), ("paper.jar", "130"));
+        assert_eq!(after.java_major, Some(21));
+        assert_eq!(after.name, "Skyblock");
+        assert_eq!(after.notes, "written during the install");
+        assert_eq!(after.settings.memory_mb, 8192);
+
+        // Whoever asked for the install goes on with the copy it had, and a
+        // start ends by saving that.
+        server.last_started = Some(7);
+        server.save_if_present(&paths).await.unwrap();
+        let after = load(&paths, &server.id).await.unwrap();
+        assert_eq!((after.settings.memory_mb, after.last_started), (8192, Some(7)));
+    }
+
+    /// Nobody waits for an install before deciding against the server, and the
+    /// name is free again the moment it is deleted. The install then ended by
+    /// saving the old server over whatever had taken it.
+    #[tokio::test]
+    async fn an_install_leaves_a_server_that_took_its_name_alone() {
+        let scratch = crate::paths::Scratch::new("install-replaced");
+        let paths = scratch.paths.clone();
+        let (done, _) = installed_while(&paths, |id| {
+            let paths = paths.clone();
+            async move {
+                crate::server::delete(&paths, &id).await.unwrap();
+                let (name, version) = ("Survival".to_string(), "1.20.1".to_string());
+                let mut new =
+                    crate::server::create(&paths, name, ServerKind::Fabric, version).await.unwrap();
+                assert_eq!(new.id, id, "it took another name, so nothing is raced");
+                new.created_at += 60;
+                new.save(&paths).await.unwrap();
+            }
+        })
+        .await;
+        done.expect_err("the server this was for has gone");
+        let after = load(&paths, "survival").await.unwrap();
+        assert_eq!((after.kind, after.jar.as_str()), (ServerKind::Fabric, ""));
+    }
 }
