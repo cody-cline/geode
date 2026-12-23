@@ -643,11 +643,38 @@ pub async fn set_server_image(
     Ok(server_view(server, &state).await)
 }
 
+/// Hold a whole instance still while a command copies or rewrites it, or say
+/// why it cannot be.
+///
+/// [`instance::worlds`] does this for itself, one world at a time. These
+/// commands reach past any one world, and asking whether the game is running
+/// at the top of a job that takes minutes says nothing about the rest of it:
+/// Play pressed during a re-target started the game on mods half of which had
+/// been swapped. Bind what comes back for the length of the job.
+///
+/// `stop_first` is the refusal while the game runs, which each caller words
+/// for what it was about to do.
+fn hold_instance(state: &AppState, id: &str, stop_first: &str) -> Result<crate::state::Hold> {
+    // The hold and then the questions, a launch before a game — the order
+    // `worlds::only_when_stopped` asks in, for its reasons.
+    let held = state.games.hold(id, None).ok_or_else(|| {
+        Error::msg(
+            "Wait for Geode to finish with this instance first. It is still copying or changing \
+             its files.",
+        )
+    })?;
+    if state.games.is_launching(id) {
+        return Err(Error::msg("Wait for the game to finish starting"));
+    }
+    if state.games.is_running(id) {
+        return Err(Error::msg(stop_first));
+    }
+    Ok(held)
+}
+
 #[tauri::command]
 pub async fn delete_instance(state: State<'_, AppState>, id: String) -> Result<()> {
-    if state.games.is_running(&id) {
-        return Err(Error::msg("stop the game before deleting this instance"));
-    }
+    let _held = hold_instance(&state, &id, "stop the game before deleting this instance")?;
     instance::delete(&state.paths, &id).await
 }
 
@@ -657,6 +684,15 @@ pub async fn duplicate_instance(
     id: String,
     name: String,
 ) -> Result<InstanceView> {
+    // A duplicate carries the worlds, so it is a copy of every one of them and
+    // is held to what `copy_world` is.
+    let _held = hold_instance(
+        &state,
+        &id,
+        "Stop the game before duplicating this instance. Minecraft keeps its world open while it \
+         runs and only writes level.dat when it saves, so the copy's worlds would be missing the \
+         part that identifies them.",
+    )?;
     let copy = instance::duplicate(&state.paths, &id, name.trim().to_string()).await?;
     Ok(view(copy, &state).await)
 }
@@ -680,14 +716,11 @@ pub async fn retarget_instance(
 ) -> Result<crate::instance::retarget::RetargetReport> {
     // The game has its mods and its version open, and moving them under it
     // would mislead the player about what is running at best.
-    if state.games.is_running(&id) {
-        return Err(Error::msg(
-            "Stop the game before changing this instance's Minecraft version or loader",
-        ));
-    }
-    if state.is_launching(&id) {
-        return Err(Error::msg("Wait for the game to finish starting"));
-    }
+    let _held = hold_instance(
+        &state,
+        &id,
+        "Stop the game before changing this instance's Minecraft version or loader",
+    )?;
 
     let config = state.config().await;
     let inst = instance::load(&state.paths, &id).await?;
@@ -794,15 +827,10 @@ pub async fn set_server_side_mods(
     on: bool,
 ) -> Result<usize> {
     // The game has its mods open, and a jar renamed under it would not stop it
-    // loading, only mislead the player about what is running.
-    if state.games.is_running(&id) {
-        return Err(Error::msg("Stop the game before changing server-side mods"));
-    }
-    // A launch preparing may be updating from the server, renaming the very
-    // jars this would rename, and it settles them from the setting as it saw it.
-    if state.is_launching(&id) {
-        return Err(Error::msg("Wait for the game to finish starting"));
-    }
+    // loading, only mislead the player about what is running. And a launch
+    // preparing may be updating from the server, renaming the very jars this
+    // would rename, and it settles them from the setting as it saw it.
+    let _held = hold_instance(&state, &id, "Stop the game before changing server-side mods")?;
     let mut inst = instance::load(&state.paths, &id).await?;
     if inst.joined.is_none() {
         return Err(Error::msg(
@@ -861,10 +889,9 @@ pub async fn change_setting_back(
     key: Vec<String>,
 ) -> Result<crate::settings::report::LastSync> {
     // The game rewrites its own config from memory when it exits, over
-    // anything written under it — so this would last until they quit.
-    if state.games.is_running(&id) {
-        return Err(Error::msg("Stop the game before changing a setting back"));
-    }
+    // anything written under it — so this would last until they quit. And a
+    // launch preparing may be writing the same files from the server.
+    let _held = hold_instance(&state, &id, "Stop the game before changing a setting back")?;
     crate::settings::report::change_back(&state.paths, &id, &path, &key).await
 }
 
@@ -1400,6 +1427,9 @@ pub async fn apply_pack_update(
     id: String,
     version_id: String,
 ) -> Result<PackImport> {
+    // It replaces the mods the game has open, and deletes the ones the new
+    // version dropped.
+    let _held = hold_instance(&state, &id, "Stop the game before updating this pack")?;
     let mut inst = instance::load(&state.paths, &id).await?;
     let cf_key = state.cf_key().await;
     let progress = Progress::new(crate::desktop::sink(app), format!("packupdate:{id}"));
@@ -2158,29 +2188,6 @@ pub async fn create_server_from_plan(
 // Worlds
 // ---------------------------------------------------------------------------
 
-/// Refuse a world operation while this instance's launch is still preparing.
-///
-/// [`instance::worlds`] itself refuses while a game is *running*, which is the
-/// rule that must never be skipped and so lives where no caller — including
-/// the headless host — can go round it. This is the window just before that: a
-/// launch that has not spawned a process yet is about to open the world, and a
-/// copy begun now finishes underneath it. Only the command layer can see it,
-/// because only the command layer has the app state the claim is held in.
-///
-/// Worded like [`instance::worlds::only_when_stopped`] on purpose, since the
-/// two appear on the same screen: an imperative that says what to do first, and
-/// then the reason as its own sentence. A statement of fact — "no backup called
-/// …" — is the other register, a lowercase fragment with no full stop, which is
-/// what nearly every refusal in this codebase is.
-fn not_while_starting(state: &AppState, id: &str) -> Result<()> {
-    if state.is_launching(id) {
-        return Err(Error::msg(
-            "Wait for the game to finish starting. It is about to open this instance's worlds.",
-        ));
-    }
-    Ok(())
-}
-
 #[tauri::command]
 pub async fn list_worlds(
     state: State<'_, AppState>,
@@ -2198,7 +2205,6 @@ pub async fn rename_world(
     folder: String,
     name: String,
 ) -> Result<instance::worlds::World> {
-    not_while_starting(&state, &id)?;
     instance::worlds::rename(&state.paths, &state.games, &id, &folder, &name).await
 }
 
@@ -2210,8 +2216,7 @@ pub async fn copy_world(
     folder: String,
     name: String,
 ) -> Result<instance::worlds::World> {
-    not_while_starting(&state, &id)?;
-    let progress = Progress::new(crate::desktop::sink(app), format!("world-copy:{id}"));
+    let progress = Progress::new(crate::desktop::sink(app), format!("world-copy:{id}:{folder}"));
     let result =
         instance::worlds::copy(&state.paths, &state.games, &id, &folder, &name, &progress).await;
     finish(&progress, result).await
@@ -2232,8 +2237,7 @@ pub async fn back_up_world(
     id: String,
     folder: String,
 ) -> Result<instance::worlds::WorldBackup> {
-    not_while_starting(&state, &id)?;
-    let progress = Progress::new(crate::desktop::sink(app), format!("world-backup:{id}"));
+    let progress = Progress::new(crate::desktop::sink(app), format!("world-backup:{id}:{folder}"));
     let result =
         instance::worlds::back_up(&state.paths, &state.games, &id, &folder, &progress).await;
     finish(&progress, result).await
@@ -2241,13 +2245,16 @@ pub async fn back_up_world(
 
 #[tauri::command]
 pub async fn restore_world(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: String,
     folder: String,
     name: String,
 ) -> Result<instance::worlds::World> {
-    not_while_starting(&state, &id)?;
-    instance::worlds::restore(&state.paths, &state.games, &id, &folder, &name).await
+    let progress = Progress::new(crate::desktop::sink(app), format!("world-restore:{id}:{folder}"));
+    let result =
+        instance::worlds::restore(&state.paths, &state.games, &id, &folder, &name, &progress).await;
+    finish(&progress, result).await
 }
 
 #[tauri::command]
@@ -2268,7 +2275,6 @@ pub async fn import_world(
     id: String,
     path: String,
 ) -> Result<instance::worlds::World> {
-    not_while_starting(&state, &id)?;
     let progress = Progress::new(crate::desktop::sink(app), format!("world-import:{id}"));
     let result = instance::worlds::import(
         &state.paths,
@@ -2292,8 +2298,7 @@ pub async fn delete_world(
     id: String,
     folder: String,
 ) -> Result<instance::worlds::WorldBackup> {
-    not_while_starting(&state, &id)?;
-    let progress = Progress::new(crate::desktop::sink(app), format!("world-delete:{id}"));
+    let progress = Progress::new(crate::desktop::sink(app), format!("world-delete:{id}:{folder}"));
     let result =
         instance::worlds::delete(&state.paths, &state.games, &id, &folder, &progress).await;
     finish(&progress, result).await
@@ -2301,16 +2306,8 @@ pub async fn delete_world(
 
 /// Close out a job in the dock, whichever way it went.
 async fn finish<T>(progress: &Progress, result: Result<T>) -> Result<T> {
-    match result {
-        Ok(value) => {
-            progress.finish().await;
-            Ok(value)
-        }
-        Err(e) => {
-            progress.fail(&e.to_string()).await;
-            Err(e)
-        }
-    }
+    progress.settle(&result).await;
+    result
 }
 
 // ---------------------------------------------------------------------------
@@ -3350,20 +3347,19 @@ pub async fn delete_server_backup(
     crate::server::backup::delete(&state.paths, &id, &name).await
 }
 
-/// Unpack a backup over the server's files.
-///
-/// Refused while it is running: restoring underneath a live server would have
-/// it writing over what was just put back.
+/// Unpack a backup over the server's files. When that is refused is
+/// [`crate::server::backup::restore`]'s to say.
 #[tauri::command]
 pub async fn restore_server_backup(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: String,
     name: String,
 ) -> Result<()> {
-    if state.servers.is_running(&id) {
-        return Err(Error::msg("stop the server before restoring a backup"));
-    }
-    crate::server::backup::restore(&state.paths, &id, &name).await
+    let progress = Progress::new(crate::desktop::sink(app), format!("server-restore:{id}"));
+    let result =
+        crate::server::backup::restore(&state.paths, &state.servers, &id, &name, &progress).await;
+    finish(&progress, result).await
 }
 
 // ---------------------------------------------------------------------------
@@ -4303,14 +4299,9 @@ pub async fn launch_instance(
     // for the window to pick up is not an answer about this one.
     state.clear_offline_offer();
 
-    if state.games.is_running(&id) {
-        return Err(Error::msg("that instance is already running"));
-    }
     // Held until this returns. Two launches preparing at once would update the
     // instance from its server twice over, each rewriting the other's files.
-    let Some(_claim) = state.claim_launch(&id) else {
-        return Err(Error::msg("that instance is already starting"));
-    };
+    let _claim = state.games.claim_launch(&id)?;
 
     let config = state.config().await;
     let mut inst = instance::load(&state.paths, &id).await?;
@@ -5612,6 +5603,63 @@ mod tests {
     use super::*;
     use crate::instance::jar::tests::fabric_jar;
 
+    /// A re-target, a duplicate or a delete is a job of minutes on files the
+    /// game would open, so it and a launch each keep the other out for as long
+    /// as they last — not only at the moment either one asks.
+    #[test]
+    fn an_instance_being_rewritten_and_a_launch_keep_each_other_out() {
+        let scratch = crate::paths::Scratch::new("commands-hold-instance");
+        let state = AppState::new(scratch.paths.clone(), crate::config::Config::default());
+        let hold = || hold_instance(&state, "survival", "Stop the game before doing that");
+
+        let held = hold().expect("nothing is in its way");
+        assert!(state.games.claim_launch("survival").is_err(), "launched mid-rewrite");
+        let twice = hold().expect_err("one is under way");
+        assert!(twice.to_string().contains("still copying or changing its files"), "{twice}");
+        drop(held);
+
+        // One of its worlds being backed up is a part of it being read.
+        let world = state.games.hold("survival", Some("home")).unwrap();
+        assert!(hold().is_err(), "rewritten around a world being copied");
+        drop(world);
+
+        let launch = state.games.claim_launch("survival").expect("it was let go");
+        let starting = hold().expect_err("a launch is preparing");
+        assert_eq!(starting.to_string(), "Wait for the game to finish starting");
+        state
+            .games
+            .insert("survival".into(), crate::launch::RunningGame::none_really());
+        drop(launch);
+        let running = hold().expect_err("the game is open");
+        assert_eq!(running.to_string(), "Stop the game before doing that");
+
+        // And none of those refusals left the instance held behind it.
+        assert!(!state.games.is_held("survival"));
+    }
+
+    /// And each of those commands is held to it, which nothing above can see:
+    /// read here, the way the launch is below, because they take a `State` a
+    /// unit test has no app to get one from.
+    #[test]
+    fn every_command_that_rewrites_an_instance_holds_it_first() {
+        for command in [
+            "delete_instance",
+            "duplicate_instance",
+            "retarget_instance",
+            "set_server_side_mods",
+            "change_setting_back",
+            "apply_pack_update",
+        ] {
+            let body = body_of(&format!("pub async fn {command}("));
+            // Bound to a name, because `let _ =` lets go on the same line.
+            let held = body
+                .find("let _held = hold_instance(")
+                .unwrap_or_else(|| panic!("{command} does not hold the instance"));
+            let works = body.find(".await").expect("it does something");
+            assert!(held < works, "{command} starts work before it holds the instance");
+        }
+    }
+
     /// "Stop skipping this one" has to arrive as `Some(None)`, which a plain
     /// `Option<Option<String>>` never yields: serde answers a JSON `null` on
     /// the outer `Option` without recursing, so `null` and a field nobody sent
@@ -5739,8 +5787,8 @@ mod tests {
             .find("clear_offline_offer()")
             .expect("launch_instance no longer clears an earlier launch's offer");
         let refuses = body
-            .find("is_running(")
-            .expect("launch_instance no longer refuses a running instance");
+            .find("games.claim_launch(")
+            .expect("launch_instance no longer refuses a running instance, or a held one");
         assert!(
             cleared < refuses,
             "a launch can refuse before clearing the offer, so a dialog about a sign-in can \

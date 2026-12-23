@@ -55,11 +55,6 @@
 //!   `ask` contract underneath it, which is where the distinction is actually
 //!   made; the refusal built on top of it stays covered by
 //!   `players.rs`'s own fake-console test.
-//! - **The restore refusal.** `backup::restore` has no guard of its own; the
-//!   "stop the server first" refusal is written twice, once in
-//!   `commands::restore_server_backup` and once in `daemon::api::restore`, and
-//!   neither a Tauri `State` nor a `Host` can be built here. See the note on
-//!   [`a_thinned_backup_restores_to_a_server_that_still_boots`].
 //! - **Anything but Linux.** One platform, one JVM, one filesystem.
 
 use std::collections::BTreeSet;
@@ -435,6 +430,18 @@ impl Live {
         )
         .await
         .unwrap_or_else(|e| panic!("backup: {e}"))
+    }
+
+    async fn restore(&self, name: &str) {
+        backup::restore(
+            &self.paths,
+            &self.registry,
+            ID,
+            name,
+            &Progress::silent("lifecycle"),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("restore: {e}"))
     }
 
     fn backup_path(&self, name: &str) -> PathBuf {
@@ -1477,9 +1484,7 @@ async fn a_world_comes_back_from_a_backup_byte_for_byte() {
     tokio::fs::remove_dir_all(&world).await.expect("delete");
     assert!(tokio::fs::metadata(&world).await.is_err());
 
-    backup::restore(&live.paths, ID, &info.name)
-        .await
-        .expect("restore");
+    live.restore(&info.name).await;
 
     let after = digests_under(&world).await;
     let mut missing: Vec<&String> = before.keys().filter(|k| !after.contains_key(*k)).collect();
@@ -1538,13 +1543,6 @@ async fn digests_under(dir: &Path) -> std::collections::BTreeMap<String, String>
 /// Guards `run.rs`'s `install_if_the_software_is_gone`: its `java_major.is_none()`
 /// guard, its `announce`, and the `install::install_jar` call behind it. Change
 /// any of the three and this test is left with a server that cannot start.
-///
-/// It also records what this suite cannot reach: `backup::restore` has no
-/// "stop the server first" guard of its own. Both callers have one —
-/// `commands::restore_server_backup` and `daemon::api::restore` — and neither
-/// is reachable from here, the first being a `#[tauri::command]` taking a
-/// `State` and the second needing a `Host`. So the refusal is proved nowhere
-/// in this file, and a third caller would have to remember it for itself.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "installs and runs a real Minecraft server, and downloads it twice"]
 async fn a_thinned_backup_restores_to_a_server_that_still_boots() {
@@ -1582,9 +1580,7 @@ async fn a_thinned_backup_restores_to_a_server_that_still_boots() {
         .await
         .expect("world");
 
-    backup::restore(&live.paths, ID, &info.name)
-        .await
-        .expect("restore");
+    live.restore(&info.name).await;
     assert!(
         tokio::fs::metadata(run.join("world").join("level.dat"))
             .await

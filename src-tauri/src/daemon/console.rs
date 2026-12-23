@@ -121,11 +121,11 @@ impl Events for Console {
 ///
 /// Two ways it can. Most say which server they are about — a log line, an
 /// exit. Progress does not: it is keyed by the job, and the jobs a server's
-/// own start, re-fetch and backup create are named after it, which is how
-/// "Downloading Java 21" reaches the console of the server that is waiting
+/// own start, re-fetch, backup and restore create are named after it, which is
+/// how "Downloading Java 21" reaches the console of the server that is waiting
 /// for it.
 ///
-/// Those three names are the whole list, so a job missing from it is a job
+/// Those four names are the whole list, so a job missing from it is a job
 /// nobody can see. `server-install:` was: it is the download
 /// `run::install_if_the_software_is_gone` starts when a restored server's jar
 /// is not on disk, which is the whole server's software — tens of megabytes,
@@ -145,6 +145,7 @@ pub fn concerns(id: &str, event: &Event) -> bool {
             job == format!("server:{id}")
                 || job == format!("server-install:{id}")
                 || job == format!("server-backup:{id}")
+                || job == format!("server-restore:{id}")
         }
         None => false,
     }
@@ -335,6 +336,10 @@ mod tests {
             event(
                 "geode://progress",
                 serde_json::json!({ "id": "server-backup:survival", "stage": "Archiving" }),
+            ),
+            event(
+                "geode://progress",
+                serde_json::json!({ "id": "server-restore:survival", "stage": "Restoring a backup" }),
             ),
         ] {
             assert!(concerns("survival", &shown), "{:?}", shown.payload);

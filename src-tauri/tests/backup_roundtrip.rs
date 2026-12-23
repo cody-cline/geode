@@ -63,7 +63,13 @@ async fn a_backup_restores_what_it_backed_up() {
         .await
         .expect("overwrite");
 
-    backup::restore(&paths, "srv", &info.name)
+    backup::restore(
+        &paths,
+        &ServerRegistry::default(),
+        "srv",
+        &info.name,
+        &Progress::silent("test"),
+    )
         .await
         .expect("restore should succeed");
 
@@ -105,7 +111,13 @@ async fn logs_are_not_carried_along() {
         .await
         .expect("rm");
 
-    backup::restore(&paths, "srv", &info.name)
+    backup::restore(
+        &paths,
+        &ServerRegistry::default(),
+        "srv",
+        &info.name,
+        &Progress::silent("test"),
+    )
         .await
         .expect("restore");
 
@@ -138,7 +150,13 @@ async fn restoring_puts_back_rather_than_rewinds() {
     let run = paths.server_run("srv");
     write(run.join("plugins/installed-today.jar"), b"NEW").await;
 
-    backup::restore(&paths, "srv", &info.name)
+    backup::restore(
+        &paths,
+        &ServerRegistry::default(),
+        "srv",
+        &info.name,
+        &Progress::silent("test"),
+    )
         .await
         .expect("restore");
 

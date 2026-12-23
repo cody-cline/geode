@@ -867,7 +867,16 @@ export default function SettingsTab({ instance }: { instance: Instance }) {
         <section className={styles.section}>
           <h2 className={styles.sectionTitle}>Manage</h2>
           <div className={styles.manageRow}>
-            <button className="btn" onClick={duplicate} disabled={duplicating}>
+            <button
+              className="btn"
+              onClick={duplicate}
+              disabled={duplicating || instance.running}
+              title={
+                instance.running
+                  ? "Stop the game first. It has this instance's worlds open, so a copy of them would be missing pieces."
+                  : undefined
+              }
+            >
               {duplicating ? <Loader2 size={14} className="spin" /> : <Copy size={14} />}
               Duplicate
             </button>

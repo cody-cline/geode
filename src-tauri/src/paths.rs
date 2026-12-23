@@ -315,12 +315,14 @@ fn version_name(id: &str) -> Result<&Path> {
 /// `.. ` and ` ..` are each an ordinary component to Rust, and on a Windows
 /// machine each of them, joined, was the directory itself. Refused everywhere,
 /// since nothing is called that anywhere.
+///
+/// And the whole of what was asked for: `survival/` is the folder `survival`
+/// to the system and another name to whatever is keeping `survival` from being
+/// touched while it runs.
 pub fn is_one_name(p: &Path) -> bool {
-    let mut parts = p.components();
-    let Some(std::path::Component::Normal(name)) = parts.next() else {
-        return false;
-    };
-    parts.next().is_none() && !name.to_string_lossy().trim_matches(['.', ' ']).is_empty()
+    let whole = p.as_os_str();
+    matches!(p.components().next(), Some(std::path::Component::Normal(name)) if name == whole)
+        && !whole.to_string_lossy().trim_matches(['.', ' ']).is_empty()
 }
 
 /// `dir/name`, or a path nothing can be at when `name` is not one name.
@@ -411,6 +413,38 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.paths.root);
     }
+}
+
+/// Put a pipe at `path`, so that whatever opens it waits there for the other
+/// end. Standing in for one file of a world, it is how a test holds a copy open
+/// part-way through for as long as it needs to.
+#[cfg(all(test, unix))]
+pub fn pipe(path: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: a valid, NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "no pipe was made");
+}
+
+/// Open a [`pipe`]'s write end once something is reading it, without blocking
+/// forever if nothing ever does.
+#[cfg(all(test, unix))]
+pub async fn open_once_read(pipe: &Path) -> std::fs::File {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    for _ in 0..2000 {
+        // Refused with ENXIO while nobody has the pipe open to read.
+        if let Ok(file) = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(pipe)
+        {
+            return file;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    panic!("nothing ever opened {}", pipe.display());
 }
 
 /// Insist that a file created here with no mode of its own comes out readable
@@ -540,7 +574,7 @@ mod tests {
         }
 
         let absolute = paths.instances().display().to_string();
-        for id in ["", ".", "..", "...", ".. ", " ..", ". .", "../servers", "a/../..", &absolute] {
+        for id in ["", ".", "..", "...", ".. ", " ..", ". .", "../servers", "a/../..", "survival/", &absolute] {
             for (name, accessor) in accessors {
                 // A plan's file is `<id>.json`, which is one name for the ids
                 // that are nothing but dots and spaces.
@@ -602,6 +636,7 @@ mod tests {
             ".",
             "...",
             " ..",
+            "1.21.4/",
         ] {
             assert!(
                 paths.version_dir(id).is_err(),

@@ -21,6 +21,7 @@ import InstanceIcon from "../components/InstanceIcon";
 import NewInstanceModal from "../components/NewInstanceModal";
 import StopGameModal from "../components/StopGameModal";
 import { launchInstance } from "../lib/actions";
+import { HELD_SAYS, instanceHeld } from "../lib/held";
 import { actionHint } from "../lib/shortcuts";
 import { useActionShortcut } from "../lib/useActionShortcut";
 import { formatDuration, useStore } from "../lib/store";
@@ -360,6 +361,7 @@ function InstanceCard({
   onStop: () => void;
 }) {
   const progress = useStore((s) => s.progress[`launch:${instance.id}`]);
+  const held = useStore((s) => instanceHeld(s.progress, instance.id));
   const accounts = useStore((s) => s.accounts);
   const loaderLabel = LOADERS.find((l) => l.id === instance.loader)?.label;
   const preparing = Boolean(progress) && !instance.running;
@@ -482,7 +484,8 @@ function InstanceCard({
           <button
             className="btn btn-sm btn-primary"
             onClick={() => void launchInstance(instance)}
-            disabled={preparing}
+            disabled={preparing || held}
+            title={held ? HELD_SAYS : undefined}
             tabIndex={-1}
             data-launch
           >

@@ -826,18 +826,25 @@ async fn back_up(host: &Arc<Host>, id: &str) -> Response<Body> {
     accepted()
 }
 
-/// Unpack a backup over the server's files.
+/// Unpack a backup over the server's files. When that is refused is
+/// [`server::backup::restore`]'s to say.
 ///
-/// Refused while it is running: restoring underneath a live server would have
-/// it writing over what was just put back.
+/// Waited for, so a refusal is the answer, but on a task of its own: a request
+/// is dropped the moment its client gives up, and a restore is long enough for
+/// one to. That let the server go, and be started, with the unpacking still
+/// writing over its world, because a thread cannot be dropped along with it.
 async fn restore(host: &Arc<Host>, id: &str, name: &str) -> Response<Body> {
-    if host.state.servers.is_running(id) {
-        return message(
-            StatusCode::BAD_REQUEST,
-            "stop the server before restoring a backup",
-        );
-    }
-    answer(server::backup::restore(&host.state.paths, id, name).await)
+    let (host, id, name) = (host.clone(), id.to_string(), name.to_string());
+    let task = tokio::spawn(async move {
+        let progress = Progress::new(host.sink.clone(), format!("server-restore:{id}"));
+        let (paths, servers) = (&host.state.paths, &host.state.servers);
+        let done = server::backup::restore(paths, servers, &id, &name, &progress).await;
+        progress.settle(&done).await;
+        done
+    });
+    answer(task.await.unwrap_or_else(|e| {
+        Err(crate::error::Error::msg(format!("restoring this backup panicked: {e}")))
+    }))
 }
 
 /// Which of the two a caller asked for.
@@ -1653,6 +1660,65 @@ mod tests {
             "a write for a server that is not here took its name"
         );
 
+        listening.stop().await;
+    }
+
+    /// A client that hangs up on a restore has not stopped it, so the server
+    /// stays held until the last file is back, and the console is told when.
+    ///
+    /// A pipe standing where `level.dat` goes keeps the unpacking open for as
+    /// long as nothing reads the other end.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_client_that_hangs_up_does_not_let_go_of_a_restore() {
+        use std::io::Write;
+        use std::time::Duration;
+
+        let scratch = Scratch::new("daemon-restore-hangup");
+        let id = with_a_server(&scratch).await.id;
+        let level = scratch.paths.server_run(&id).join("level.dat");
+        std::fs::create_dir_all(level.parent().unwrap()).unwrap();
+        std::fs::write(&level, b"LEVEL").unwrap();
+        let host = host(&scratch);
+        let servers = host.state.servers.clone();
+        let taken = server::backup::create(&scratch.paths, &servers, &id, &Progress::silent("test"))
+            .await
+            .unwrap();
+        std::fs::remove_file(&level).unwrap();
+        crate::paths::pipe(&level);
+        let mut console = host.console.subscribe();
+        async fn next(
+            console: &mut tokio::sync::broadcast::Receiver<Arc<console::Event>>,
+        ) -> serde_json::Value {
+            let event = tokio::time::timeout(Duration::from_secs(10), console.recv());
+            event.await.expect("the console heard nothing more").unwrap().payload.clone()
+        }
+        let listening = started(host).await;
+
+        let mut client = std::net::TcpStream::connect(listening.local_addr).unwrap();
+        write!(
+            client,
+            "POST /v1/servers/{id}/backups/{}/restore HTTP/1.1\r\nHost: localhost\r\n\
+             Authorization: Bearer {TOKEN}\r\nContent-Length: 0\r\n\r\n",
+            taken.name
+        )
+        .unwrap();
+        assert_eq!(next(&mut console).await["stage"], "Restoring a backup");
+        drop(client);
+        // Long enough for the listener to have noticed. Were it not, this
+        // could only pass when it should not, never the other way round.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let held = servers.is_restoring(&id);
+
+        // Before anything is asserted, or a failure would hang on the pipe.
+        let _reader = std::fs::OpenOptions::new().read(true).write(true).open(&level).unwrap();
+        assert!(held, "let go of with the backup still going back");
+        let mut last = next(&mut console).await;
+        while last["done"] != true {
+            last = next(&mut console).await;
+        }
+        assert_eq!(last["error"], serde_json::Value::Null);
+        assert!(!servers.is_restoring(&id));
         listening.stop().await;
     }
 

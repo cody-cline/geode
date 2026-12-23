@@ -302,9 +302,10 @@ fn exit_would_interrupt(state: &AppState) -> Option<String> {
         return None;
     }
     // Asked of the registry and not inferred from the sentence above: only a
-    // server with a process has a world open to lose. A server part-way
-    // through starting is in that list too, and has not written a region file
-    // yet.
+    // server with a process can be killed partway through saving its world. A
+    // server part-way through starting is in that list too, and has not
+    // written a region file yet. One being restored is having its world
+    // written, but from a backup that is still there to put back again.
     Some(warning(&what, !state.servers.running_ids().is_empty()))
 }
 
@@ -330,10 +331,11 @@ fn warning(what: &[String], a_world_is_open: bool) -> String {
 /// A list the way a sentence takes it: `a and b`, but `a, b and c` once there
 /// are three.
 ///
-/// `what_is_running` can name five things — games, servers, servers still
-/// starting, launches still preparing, installs still running — and joining
-/// all five with " and " produced one breathless clause nobody could find the
-/// end of.
+/// `what_is_running` can name seven things — games, servers, servers still
+/// starting, servers being backed up or restored, launches still preparing,
+/// instances still being copied or changed, installs still running — and
+/// joining them all with " and " produced one breathless clause nobody could
+/// find the end of.
 fn listed(what: &[String]) -> String {
     match what {
         [] => String::new(),

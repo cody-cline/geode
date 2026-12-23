@@ -88,6 +88,8 @@ pub struct Progress {
     current: Arc<AtomicU64>,
     total: Arc<AtomicU64>,
     last_emit: Arc<Mutex<Instant>>,
+    /// Whether this job has said anything yet. See [`Self::settle`].
+    reported: Arc<AtomicBool>,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -109,6 +111,7 @@ impl Progress {
             current: Arc::new(AtomicU64::new(0)),
             total: Arc::new(AtomicU64::new(0)),
             last_emit: Arc::new(Mutex::new(Instant::now() - Duration::from_secs(1))),
+            reported: Arc::new(AtomicBool::new(false)),
             cancelled: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -167,6 +170,22 @@ impl Progress {
             .await;
     }
 
+    /// Close this job with how it went.
+    ///
+    /// A job refused before it had said anything was never on screen, so there
+    /// is nothing to close, and its id may be another's: a second backup of
+    /// one world is refused *because* the first is still going, and both are
+    /// `world-backup:…` of the same thing. Failing the second put "Failed" on
+    /// the first and turned Play back on for the rest of it. Whoever asked has
+    /// the refusal as their answer either way.
+    pub async fn settle<T>(&self, result: &Result<T>) {
+        match result {
+            Ok(_) => self.finish().await,
+            Err(e) if self.reported.load(Ordering::Relaxed) => self.fail(&e.to_string()).await,
+            Err(_) => {}
+        }
+    }
+
     /// Tell the user a [`Notice`]. Not throttled and not tied to a stage: it
     /// is said once per thing that happened, and a job that said one still
     /// finishes or fails as it would have.
@@ -185,6 +204,7 @@ impl Progress {
         if self.sink.is_none() {
             return;
         }
+        self.reported.store(true, Ordering::Relaxed);
         let ev = ProgressEvent {
             id: self.id.clone(),
             stage: self.stage.lock().await.clone(),

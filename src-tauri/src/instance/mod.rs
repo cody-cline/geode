@@ -613,6 +613,7 @@ mod tests {
             "./",
             "...",
             ".. ",
+            "survival/",
             "../instances",
             "survival/../..",
             "../../../../../../tmp",
