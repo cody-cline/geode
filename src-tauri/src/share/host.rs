@@ -198,7 +198,9 @@ const OUTGOING_LIMIT: u64 = 8 << 30;
 /// player's Geode asks each time they press Play, so without this a server past
 /// the limit is hashed, compressed and thrown away whole for every one of them.
 /// It cannot be remembered for good for the same reason: nothing else would
-/// notice the admin taking mods out until sharing next started.
+/// notice the admin taking mods out until sharing next started. Stopping
+/// `config/` or a file being sent from the Share tab does not wait for this:
+/// see [`Gate::revoke`].
 const TOO_BIG_FOR: Duration = Duration::from_secs(60);
 
 /// How long a server's description is answered from the one last worked out.
@@ -724,9 +726,14 @@ impl Gate {
     /// server that may well still be shared. Another server's unreadable file
     /// says nothing about this one. A share that was changed is always known
     /// for what it is.
+    ///
+    /// Also forgets every pack found too big to send, since a change to what
+    /// is shared is the likeliest thing to have made one fit. Every server's,
+    /// whichever was changed: all it costs the others is one more build.
     fn revoke(&self, shared: &Shared) {
         let mut occupancy = self.lock();
         occupancy.revocations += 1;
+        occupancy.too_big.clear();
         let still_opens =
             |proof: &Proof| match shared.servers.iter().find(|(id, _)| *id == proof.server) {
                 Some((_, share)) => *share == proof.share,
@@ -1306,6 +1313,9 @@ async fn pack(
     if let Some(bytes) = gate.too_big(&server.id) {
         return Err(too_big(bytes));
     }
+    // Read before the build reads the share, so a change it may have missed is
+    // told from one it cannot have.
+    let revocations = gate.revocations();
     let dir = outgoing(paths);
     tokio::fs::create_dir_all(&dir).await?;
     let path = dir.join(format!("{}-{}.geodepack", server.id, uuid::Uuid::new_v4()));
@@ -1325,10 +1335,15 @@ async fn pack(
             super::pack::export_server(&paths, &server, path.clone(), &Progress::silent("share"))
                 .await?;
             // Here rather than where the pack is sent, so it is known before
-            // the turn is given up, and known even if nobody is waiting.
+            // the turn is given up, and known even if nobody is waiting. Not
+            // if shares were checked again meanwhile: this may be the size of
+            // what the admin has just stopped sending.
             let len = tokio::fs::metadata(&path).await?.len();
             if len > limit {
-                gate.lock().too_big.insert(server.id, (Instant::now(), len));
+                let mut occupancy = gate.lock();
+                if occupancy.revocations == revocations {
+                    occupancy.too_big.insert(server.id, (Instant::now(), len));
+                }
                 return Err(too_big(len));
             }
             Ok(cleanup)
@@ -3231,6 +3246,50 @@ pub(super) mod tests {
         let mods = scratch.paths.server_run(&server.id).join("mods");
         tokio::fs::remove_file(mods.join("filler.jar")).await.unwrap();
         assert!(queued.await.is_err(), "the pack was built again for a request in the queue");
+    }
+
+    /// What makes a pack too big is most likely files sent as bytes, so what
+    /// the admin does about it is most likely on the Share tab — which Geode is
+    /// told about there and then, and need not wait to find out. That goes for
+    /// a build the change overtook as well: what it found is about the share as
+    /// it was.
+    #[tokio::test]
+    async fn a_pack_too_big_to_send_is_built_again_once_its_share_is_changed() {
+        let scratch = Scratch::new("host-too-large-changed");
+        let (server, code) = share_a_server(&scratch.paths, 0).await;
+        let mut filler = vec![0u8; 2 * 1024 * 1024];
+        getrandom::fill(&mut filler).unwrap();
+        let config = scratch.paths.server_run(&server.id).join("config");
+        tokio::fs::create_dir_all(&config).await.unwrap();
+        tokio::fs::write(config.join("filler.dat"), filler).await.unwrap();
+        let builds = Arc::new(Semaphore::new(1));
+        let gate = keeping(1 << 20);
+        let (paths, id) = (&scratch.paths, &server.id);
+        let build = || pack(paths, &server, &builds, &gate);
+        let send_config = |include_config: bool| {
+            let share = ServerShare {
+                include_config,
+                ..shared_with(&code)
+            };
+            async move { crate::server::share::save(paths, id, &share).await.unwrap() }
+        };
+        let told = || async { gate.revoke(&crate::server::share::list(paths).await.unwrap()) };
+
+        send_config(true).await;
+        assert!(build().await.is_err(), "a pack past the limit was sent");
+        send_config(false).await;
+        told().await;
+        assert!(build().await.is_ok(), "refused for a config/ no longer sent");
+
+        // Told of a change with a build already begun, which goes on to find
+        // the pack as it was before it.
+        send_config(true).await;
+        let mut begun = pin!(build());
+        assert!(futures::poll!(begun.as_mut()).is_pending());
+        told().await;
+        assert!(begun.await.is_err(), "a pack past the limit was sent");
+        send_config(false).await;
+        assert!(build().await.is_ok(), "refused for what a build begun before the change found");
     }
 
 }
