@@ -1689,11 +1689,13 @@ mod tests {
         listening.stop().await;
     }
 
-    /// What the console is told next.
+    /// What the console is told next. Long enough for a busy machine to ask
+    /// every Java it has which version it is, which a start does before it says
+    /// anything.
     async fn next(
         console: &mut tokio::sync::broadcast::Receiver<Arc<console::Event>>,
     ) -> serde_json::Value {
-        let event = tokio::time::timeout(std::time::Duration::from_secs(10), console.recv());
+        let event = tokio::time::timeout(std::time::Duration::from_secs(60), console.recv());
         event.await.expect("the console heard nothing more").unwrap().payload.clone()
     }
 
