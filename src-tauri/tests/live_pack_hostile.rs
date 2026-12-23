@@ -1311,41 +1311,27 @@ async fn bytes_that_do_not_match_the_index_hash_refuse_the_import_and_name_the_f
     );
 }
 
-/// **A hole, pinned as it is.** An index entry's declared size is not checked
-/// against what arrives, so a pack that says a file weighs seven bytes may
-/// hand over as many as it likes.
+/// An index entry with no hash is held to the size it declares.
 ///
-/// `net::Download::size` is read in exactly one place — `already_valid`, which
-/// decides whether a file *already on disk* can be skipped, and only when no
-/// hash was given. `try_fetch` streams the body into a `.part` file with no
-/// byte counter and nothing to compare against, so `fileSize` is a hint about
-/// files the recipient already has and never a ceiling on the one coming in.
-///
-/// The index's hashes are the real protection, and an entry carrying one is
-/// safe: see
+/// `MrFile::hashes` defaults to empty on purpose — "one entry missing the key
+/// makes an index unparsable" — so an entry with no `sha1` is a pack this
+/// reader accepts, and its declared size is the only thing left that bounds
+/// what a stranger's host may send for it. An entry carrying a hash is held to
+/// that instead: see
 /// [`bytes_that_do_not_match_the_index_hash_refuse_the_import_and_name_the_file`].
-/// But `MrFile::hashes` defaults to empty on purpose — "one entry missing the
-/// key makes an index unparsable" — so an entry with no `sha1` is a pack this
-/// reader accepts, and for that entry nothing anywhere bounds the download.
-/// `extract_trees` has a budget for the bytes a pack *unpacks* to
-/// (`an_override_bomb_is_stopped_before_it_fills_the_disk`, instance/modpack.rs);
-/// the files it *downloads* have none, which is the asymmetry here.
 ///
 /// Kept small on purpose: a few hundred kilobytes against a declared seven
 /// bytes makes the point as well as a gigabyte would, and a test that really
 /// tried to fill a disk would be a worse test.
-///
-/// **When this is fixed** this becomes a refusal naming `mods/fat.jar`, and
-/// loses its `_today`.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "binds a loopback port and writes a scratch GEODE_HOME"]
-async fn a_declared_size_is_never_checked_against_what_arrives_today() {
+async fn a_file_bigger_than_the_index_says_refuses_the_import_and_is_named() {
     let scratch = Scratch::new("fatsize");
     let paths = &scratch.paths;
     paths.ensure_all().await.unwrap();
 
     let fat = vec![b'x'; 512 * 1024];
-    let host = serving(vec![("/fat.jar", 200, fat.clone())]).await;
+    let host = serving(vec![("/fat.jar", 200, fat)]).await;
 
     let archive = paths.root.join("fatsize.geodepack");
     write_archive(
@@ -1366,7 +1352,7 @@ async fn a_declared_size_is_never_checked_against_what_arrives_today() {
     );
 
     let mut inst = fresh(paths, "Fat Size").await;
-    pack::import(
+    let refused = pack::import(
         &only_loopback(),
         paths,
         &mut inst,
@@ -1375,16 +1361,15 @@ async fn a_declared_size_is_never_checked_against_what_arrives_today() {
         &Progress::silent("hostile-fatsize"),
     )
     .await
-    .expect("a lying fileSize does not stop an import, today");
+    .expect_err("a file that is not the size it said was taken")
+    .to_string();
+    assert!(refused.contains("mods/fat.jar should be 7 bytes"), "{refused}");
 
-    // THE HOLE. A size check would have refused this, or truncated at seven.
-    let landed = paths.game_dir(&inst.id).join("mods/fat.jar");
-    assert_eq!(
-        std::fs::metadata(&landed).unwrap().len(),
-        fat.len() as u64,
-        "the declared size is now being enforced — make this a refusal naming mods/fat.jar \
-         and rename the test, the hole is closed"
-    );
+    let mods = paths.game_dir(&inst.id).join("mods");
+    let left: Vec<_> = std::fs::read_dir(&mods)
+        .map(|dir| dir.flatten().map(|e| e.file_name()).collect())
+        .unwrap_or_default();
+    assert!(left.is_empty(), "left behind: {left:?}");
 }
 
 /// One index entry that cannot be fetched fails the whole import, and the file
