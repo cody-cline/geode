@@ -25,12 +25,16 @@ import { api, errorMessage } from "../lib/api";
 import { providerLabel, releaseDates, titleCase } from "../lib/format";
 import {
   chosenTarget,
+  editPlan,
   inTurn,
   lastPicked,
   modKey,
+  openScreens,
   planModFromProject,
+  putBack,
   targetKey,
 } from "../lib/plan";
+import type { PlanScreen } from "../lib/plan";
 import { useBackHandler } from "../lib/useBackHandler";
 import { useStore } from "../lib/store";
 import { LOADERS } from "../lib/types";
@@ -127,7 +131,8 @@ export default function PlanView({ id }: { id: string }) {
   // The plan as it is now, for the undo a removal leaves behind: that undo
   // outlives the render that made it, and reading `plan` out of the closure it
   // was created in would make it a snapshot. Two removals in a row and the
-  // first Undo would write back a list that still held the second mod.
+  // first Undo would write back a list that still held the second mod. It
+  // outlives the whole screen too, which is what `openScreens` below is for.
   const latest = useRef<Plan | null>(null);
   useEffect(() => {
     latest.current = plan;
@@ -228,6 +233,25 @@ export default function PlanView({ id }: { id: string }) {
     [id, resolve, reportError],
   );
 
+  useEffect(() => {
+    const screen: PlanScreen = {
+      edit: (change) => {
+        const now = latest.current;
+        const next = now && change(now);
+        if (next) void commit(next, true);
+        return now !== null;
+      },
+      show: (saved) => {
+        setPlan(saved);
+        void resolve();
+      },
+    };
+    openScreens.set(id, screen);
+    return () => {
+      if (openScreens.get(id) === screen) openScreens.delete(id);
+    };
+  }, [id, commit, resolve]);
+
   const addMods = (incoming: PlanMod[]) => {
     if (!plan) return;
     const present = new Set(plan.mods.map(modKey));
@@ -246,7 +270,7 @@ export default function PlanView({ id }: { id: string }) {
    * with a mod built out of a verdict, which has neither, so the entry is
    * looked up here rather than taken from the argument. And it inserts into
    * the list as it is at the moment Undo is pressed, not into the one that was
-   * on screen when the toast was written.
+   * on screen when the toast was written, which by then may be another screen's.
    */
   const removeMod = (mod: PlanMod) => {
     if (!plan) return;
@@ -263,13 +287,10 @@ export default function PlanView({ id }: { id: string }) {
       title: `Removed ${removed.name}`,
       action: {
         label: "Undo",
-        run: () => {
-          const now = latest.current;
-          if (!now || now.mods.some((m) => modKey(m) === key)) return;
-          const mods = [...now.mods];
-          mods.splice(index, 0, removed);
-          void commit({ ...now, mods }, true);
-        },
+        run: () =>
+          void editPlan(id, (now) => putBack(now, removed, index), api).catch(
+            (e) => reportError(`Could not put ${removed.name} back`, e),
+          ),
       },
     });
   };

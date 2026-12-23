@@ -184,6 +184,15 @@ pub struct UpdateStatus {
     pub blocked: Option<String>,
 }
 
+/// Put a crash in the window in Geode's own log.
+///
+/// The window has a console, which nobody with a bug to report has open, and
+/// the log is the file they are asked for.
+#[tauri::command]
+pub fn log_window_failure(message: String) {
+    crate::ownlog::from_window(&message);
+}
+
 /// The updater, or `None` in a build with no public key to verify against.
 ///
 /// Every route to the plugin goes through here. `updater_builder` reads state
@@ -643,6 +652,9 @@ pub async fn set_server_image(
     Ok(server_view(server, &state).await)
 }
 
+const STILL_HELD: &str = "Wait for Geode to finish with this instance first. It is still copying \
+                          or changing its files.";
+
 /// Hold a whole instance still while a command copies or rewrites it, or say
 /// why it cannot be.
 ///
@@ -657,12 +669,7 @@ pub async fn set_server_image(
 fn hold_instance(state: &AppState, id: &str, stop_first: &str) -> Result<crate::state::Hold> {
     // The hold and then the questions, a launch before a game — the order
     // `worlds::only_when_stopped` asks in, for its reasons.
-    let held = state.games.hold(id, None).ok_or_else(|| {
-        Error::msg(
-            "Wait for Geode to finish with this instance first. It is still copying or changing \
-             its files.",
-        )
-    })?;
+    let held = state.games.hold(id, None).ok_or_else(|| Error::msg(STILL_HELD))?;
     if state.games.is_launching(id) {
         return Err(Error::msg("Wait for the game to finish starting"));
     }
@@ -670,6 +677,21 @@ fn hold_instance(state: &AppState, id: &str, stop_first: &str) -> Result<crate::
         return Err(Error::msg(stop_first));
     }
     Ok(held)
+}
+
+/// Refuse to change one mod while a job is copying or rewriting all of them: a
+/// duplicate, a re-target or a pack's update. Each works from the list of mods
+/// it read when it began, so a change made meanwhile is missed by the copy or
+/// written over when the job saves.
+///
+/// A question and not a hold, because people add mods while they play, and two
+/// at once. So it does not keep one of those jobs from beginning while a mod
+/// that was asked for earlier is still downloading.
+fn not_while_held(state: &AppState, id: &str) -> Result<()> {
+    if state.games.is_held_whole(id) {
+        return Err(Error::msg(STILL_HELD));
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -793,6 +815,7 @@ pub async fn set_content_enabled(
     file: String,
     enabled: bool,
 ) -> Result<String> {
+    not_while_held(&state, &id)?;
     let kind = parse_kind(&kind)?;
     instance::content::set_enabled(&state.paths, &id, kind, &file, enabled).await
 }
@@ -812,6 +835,7 @@ pub async fn set_content_ignore_game_version(
     file: String,
     ignore: bool,
 ) -> Result<()> {
+    not_while_held(&state, &id)?;
     let kind = parse_kind(&kind)?;
     let mut inst = instance::load(&state.paths, &id).await?;
     instance::content::set_ignore_game_version(&mut inst.content, kind, &file, ignore)?;
@@ -902,6 +926,7 @@ pub async fn remove_content(
     kind: String,
     file: String,
 ) -> Result<()> {
+    not_while_held(&state, &id)?;
     let kind = parse_kind(&kind)?;
     let mut inst = instance::load(&state.paths, &id).await?;
     instance::content::remove(&state.paths, &mut inst, kind, &file).await?;
@@ -916,6 +941,7 @@ pub async fn add_local_content(
     kind: String,
     files: Vec<String>,
 ) -> Result<usize> {
+    not_while_held(&state, &id)?;
     let kind = parse_kind(&kind)?;
     add_local_files(&state.paths, &id, kind, &files).await
 }
@@ -1003,6 +1029,7 @@ pub async fn install_content(
     // `instance::content::ContentRecord::ignore_game_version`.
     ignore_game_version: Option<bool>,
 ) -> Result<crate::install::content::InstallReport> {
+    not_while_held(&state, &id)?;
     let provider = Provider::parse(&provider).ok_or_else(|| Error::msg("unknown provider"))?;
     let cf_key = state.cf_key().await;
 
@@ -1489,6 +1516,7 @@ pub async fn link_untracked_content(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<crate::install::content::LinkReport> {
+    not_while_held(&state, &id)?;
     let mut inst = instance::load(&state.paths, &id).await?;
     let cf_key = state.cf_key().await;
     let progress = Progress::new(crate::desktop::sink(app), format!("link:{id}"));
@@ -5671,6 +5699,51 @@ mod tests {
             let works = body.find(".await").expect("it does something");
             assert!(held < works, "{command} starts work before it holds the instance");
         }
+    }
+
+    /// Changing one mod waits for a job that is on all of them, and for nothing
+    /// else: people add mods while they play, and while a world is backed up.
+    #[test]
+    fn one_mod_is_not_changed_while_all_of_them_are() {
+        let scratch = crate::paths::Scratch::new("commands-one-mod");
+        let state = AppState::new(scratch.paths.clone(), crate::config::Config::default());
+        let change = || not_while_held(&state, "survival");
+        change().expect("nothing is in its way");
+
+        let held = hold_instance(&state, "survival", "Stop the game first").unwrap();
+        let refused = change().expect_err("a re-target is under way");
+        assert!(refused.to_string().contains("still copying or changing its files"), "{refused}");
+        assert!(not_while_held(&state, "creative").is_ok(), "another instance is not held");
+        drop(held);
+
+        let _world = state.games.hold("survival", Some("home")).unwrap();
+        change().expect("a world being backed up has no mods in it");
+        state
+            .games
+            .insert("survival".into(), crate::launch::RunningGame::none_really());
+        change().expect("the game is open, which is when people add mods");
+    }
+
+    /// Read here for the reason the one above it is.
+    #[test]
+    fn every_command_that_changes_one_mod_asks_whether_all_of_them_are_being_changed() {
+        for command in [
+            "set_content_enabled",
+            "set_content_ignore_game_version",
+            "remove_content",
+            "add_local_content",
+            "install_content",
+            "link_untracked_content",
+        ] {
+            let body = body_of(&format!("pub async fn {command}("));
+            let asked = body
+                .find("not_while_held(&state, &id)?")
+                .unwrap_or_else(|| panic!("{command} changes a mod under a re-target"));
+            let works = body.find(".await").expect("it does something");
+            assert!(asked < works, "{command} starts work before it asks");
+        }
+        // The seventh reads the record and leaves the rest to one of those.
+        assert!(body_of("pub async fn apply_content_update(").contains("install_content("));
     }
 
     /// "Stop skipping this one" has to arrive as `Some(None)`, which a plain

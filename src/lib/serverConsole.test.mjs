@@ -13,6 +13,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 
 import { parseLine } from "./serverConsole.ts";
 
@@ -38,6 +39,41 @@ test("a labelled warning or error is still read off the label", () => {
   assert.equal(parseLine(line("[1] [main/WARN]: slow", "out")).level, "warn");
   assert.equal(parseLine(line("[1] [main/SEVERE]: bad", "out")).level, "error");
   assert.equal(parseLine(line("[1] [main/FATAL]: worse", "err")).level, "error");
+});
+
+// Paper's console pattern puts the level in with the time and names no thread,
+// and Velocity's is the same with the plugin after it. Read as a line with no
+// front at all, every warning was drawn as ordinary output and every line that
+// came down stderr as an error.
+test("the short front Paper writes is a label like any other", () => {
+  const said = parseLine(line("[12:00:00 INFO]: Done (5.1s)!", "out"));
+  assert.equal(said.time, "12:00:00");
+  assert.equal(said.thread, undefined);
+  assert.equal(said.level, "info");
+  assert.equal(said.message, "Done (5.1s)!");
+  assert.deepEqual(parseLine(line("[12:00:00 INFO]: Done (5.1s)!", "err")), said);
+
+  assert.equal(parseLine(line("[12:00:00 WARN]: slow", "out")).level, "warn");
+  assert.equal(parseLine(line("[12:00:00 ERROR]: bad", "out")).level, "error");
+  assert.deepEqual(parseLine(line("[12:00:00 INFO] [luckperms]: Loading", "out")), {
+    time: "12:00:00",
+    level: "info",
+    message: "[luckperms]: Loading",
+  });
+
+  // A plugin that prints its own name in brackets has not said a level.
+  const loud = "[Shop SALE]: half price";
+  assert.deepEqual(parseLine(line(loud, "out")), { level: "info", message: loud });
+});
+
+// The console draws a line back out of its parts, so a part it was not told to
+// draw is gone from the screen. The level of a short front is one: there is no
+// thread beside it to print it with.
+test("the console prints a short front's level, and does not call the line stderr", async () => {
+  const view = await readFile(new URL("../views/ServerView.tsx", import.meta.url), "utf8");
+  const drawn = view.slice(view.indexOf("function ConsoleLine("), view.indexOf("pieces(parsed.message)"));
+  assert.match(drawn, /\[\{parsed\.time\}\s*\{!parsed\.thread && ` \$\{parsed\.level\.toUpperCase\(\)\}`\}\]/);
+  assert.match(drawn, /!parsed\.time &&\s*entry\.stream === "err"/);
 });
 
 test("a line with no prefix of its own takes its level from the stream", () => {

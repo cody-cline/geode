@@ -1,4 +1,4 @@
-import type { PlanMod, PlanTarget, Project } from "./types";
+import type { Plan, PlanMod, PlanTarget, Project } from "./types";
 
 /** Identity for a plan entry — the same key the backend de-duplicates on. */
 export function modKey(mod: { provider: string; projectId: string }): string {
@@ -50,6 +50,51 @@ export function inTurn<T>(id: string, job: () => Promise<T>): Promise<T> {
     turn.catch(() => {}),
   );
   return turn;
+}
+
+/** What a plan becomes, or null when there is nothing to change. */
+type PlanEdit = (plan: Plan) => Plan | null;
+
+/** Puts a mod back in the place it had, unless it is on the plan already. */
+export function putBack(plan: Plan, mod: PlanMod, index: number): Plan | null {
+  if (plan.mods.some((m) => modKey(m) === modKey(mod))) return null;
+  const mods = [...plan.mods];
+  mods.splice(index, 0, mod);
+  return { ...plan, mods };
+}
+
+export interface PlanScreen {
+  /** Make a change as one of its own, or false while the plan is still being read. */
+  edit: (change: PlanEdit) => boolean;
+  /** Show the plan as it was just saved. */
+  show: (plan: Plan) => void;
+}
+
+/** The screen open on each plan. */
+export const openScreens = new Map<string, PlanScreen>();
+
+/**
+ * Changes a plan from outside its screen: an Undo outlives the screen that
+ * offered it, and by the time it is pressed the plan may be open again with
+ * other changes made to it, or not be open at all.
+ *
+ * Through the open screen where there is one, because its list is ahead of the
+ * file until a save lands. Otherwise in the file, in turn.
+ */
+export async function editPlan(
+  id: string,
+  change: PlanEdit,
+  file: {
+    getPlan: (id: string) => Promise<Plan>;
+    savePlan: (plan: Plan) => Promise<Plan>;
+  },
+): Promise<void> {
+  if (openScreens.get(id)?.edit(change)) return;
+  const saved = await inTurn(id, async () => {
+    const next = change(await file.getPlan(id));
+    return next && file.savePlan(next);
+  });
+  if (saved) openScreens.get(id)?.show(saved);
 }
 
 /**

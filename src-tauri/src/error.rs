@@ -5,7 +5,7 @@ use serde::{Serialize, Serializer};
 /// user-facing — keep it readable, not a debug dump.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("network request failed: {0}")]
+    #[error("network request failed: {0}{why}", why = because(.0))]
     Http(#[from] reqwest::Error),
 
     #[error("filesystem error: {0}")]
@@ -80,6 +80,26 @@ impl Error {
     }
 }
 
+/// Why `e` happened, to go after its own words; nothing when they say it.
+///
+/// `reqwest` says that a request failed and to which address, and leaves
+/// "Connection refused" to the errors behind that one. The last of them is the
+/// reason. The ones between are its layers: "client error (Connect)".
+///
+/// Nothing when the reason is that an answer could not be read, because what
+/// says so quotes the answer, and the answer to a sign-in is a token.
+fn because(e: &(dyn std::error::Error + 'static)) -> String {
+    let mut last = e;
+    while let Some(cause) = last.source() {
+        last = cause;
+    }
+    let why = last.to_string();
+    if last.is::<serde_json::Error>() || e.to_string().contains(&why) {
+        return String::new();
+    }
+    format!(": {why}")
+}
+
 impl From<serde_json::Error> for Error {
     fn from(source: serde_json::Error) -> Self {
         Error::Json {
@@ -109,8 +129,8 @@ pub trait Context<T> {
     fn ctx(self, what: impl std::fmt::Display) -> Result<T>;
 }
 
-impl<T, E: std::fmt::Display> Context<T> for std::result::Result<T, E> {
+impl<T, E: std::error::Error + 'static> Context<T> for std::result::Result<T, E> {
     fn ctx(self, what: impl std::fmt::Display) -> Result<T> {
-        self.map_err(|e| Error::Msg(format!("{what}: {e}")))
+        self.map_err(|e| Error::Msg(format!("{what}: {e}{}", because(&e))))
     }
 }

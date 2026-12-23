@@ -1,6 +1,10 @@
 import { Component } from "react";
 import type { ErrorInfo, ReactNode } from "react";
 import { TriangleAlert } from "lucide-react";
+
+import { api } from "../lib/api";
+import { crashLine } from "../lib/crash";
+
 import styles from "./ErrorBoundary.module.css";
 
 /**
@@ -41,9 +45,10 @@ export default class ErrorBoundary extends Component<
   componentDidCatch(error: Error, info: ErrorInfo) {
     // The component stack is the only thing that says *which* screen threw,
     // and it exists nowhere else — React logs the error itself but this is
-    // the half that names the file. The devtools console is where a bug
-    // report comes from, since the frontend has no route into Geode's own log.
+    // the half that names the file. The console has all of it, for whoever is
+    // working on this; the log has the start of it, for whoever is not.
     console.error("A screen stopped while drawing:", error, info.componentStack);
+    void api.logWindowFailure(crashLine(error, info.componentStack));
   }
 
   render() {

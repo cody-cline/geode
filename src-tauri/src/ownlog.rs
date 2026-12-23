@@ -14,7 +14,8 @@
 //! for it. A command never logs, so none can forget to. One failure often
 //! passes two of those, which is why the same words are written once. Work done
 //! in the background with no job and nobody asking passes none of them, and has
-//! to call [`failed`] itself.
+//! to call [`failed`] itself. So does a crash in the window, which has a command
+//! of its own that comes to [`from_window`].
 //!
 //! **No secret is written here.** The first defence is that no caller passes
 //! one. The second is [`scrub`], which every line goes through on its way to
@@ -45,6 +46,10 @@ const MAX_LINE: usize = 2000;
 /// few seconds while the network is down is one line and not nine hundred.
 const SAID_RECENTLY: Duration = Duration::from_secs(60);
 
+/// How many failures of the window are written in that time. One is usually all
+/// there is, and a screen that keeps throwing says the same thing each time.
+const WINDOW_LINES: usize = 5;
+
 static LOG: OnceLock<Log> = OnceLock::new();
 
 struct Log {
@@ -55,6 +60,8 @@ struct Log {
     /// What has been written lately, and when it last came up. Held while
     /// writing too, so two threads cannot both move the file aside.
     recent: Mutex<Vec<Said>>,
+    /// When the window was last written about. See [`Log::window_failed`].
+    window: Mutex<Vec<Instant>>,
 }
 
 struct Said {
@@ -137,6 +144,18 @@ pub fn failed(job: Option<&str>, why: &str) {
     }
 }
 
+/// Something that went wrong in the window, in the words of whatever was thrown.
+///
+/// The one caller whose text nothing in this crate had a hand in. An error
+/// thrown while drawing a pack can quote the pack, and a screen that throws
+/// each time it is drawn never stops: so it is one line, with a limit on how
+/// long and on how many.
+pub fn from_window(said: &str) {
+    if let Some(log) = LOG.get() {
+        log.window_failed(said, Instant::now());
+    }
+}
+
 fn failure(job: Option<&str>, why: &str) -> String {
     match job {
         Some(job) => format!("{job} failed: {why}"),
@@ -165,6 +184,7 @@ impl Log {
             file: paths.log_file(),
             old: paths.old_log_file(),
             recent: Mutex::new(Vec::new()),
+            window: Mutex::new(Vec::new()),
         }
     }
 
@@ -178,7 +198,27 @@ impl Log {
         self.write(&failure(job, why), job, why, now);
     }
 
-    /// Add `line`, unless `words` have been written in the last minute.
+    fn window_failed(&self, said: &str, now: Instant) {
+        let mut lately = self.window.lock().unwrap_or_else(PoisonError::into_inner);
+        lately.retain(|at| now.duration_since(*at) < SAID_RECENTLY);
+        if lately.len() == WINDOW_LINES {
+            return;
+        }
+        // Told apart by its own words, as a failure is: an error a command
+        // handed over and nothing caught comes back here a moment later.
+        let said = one_line(said);
+        if !self.write(&format!("the window failed: {said}"), None, &said, now) {
+            return;
+        }
+        lately.push(now);
+        if lately.len() == WINDOW_LINES {
+            let rest = "the window keeps failing, and the rest of this minute is not written";
+            self.write(rest, None, rest, now);
+        }
+    }
+
+    /// Add `line`, unless `words` have been written in the last minute. Whether
+    /// it was.
     ///
     /// The two differ only for a failure, which is told apart by its reason: a
     /// job reports it under its own name and the command it ran for hands the
@@ -188,7 +228,7 @@ impl Log {
     ///
     /// Nothing is said when this fails. The disk being full or the folder being
     /// gone is already somebody's error, and there is nowhere else to put it.
-    fn write(&self, line: &str, job: Option<&str>, words: &str, now: Instant) {
+    fn write(&self, line: &str, job: Option<&str>, words: &str, now: Instant) -> bool {
         let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
         recent.retain(|said| now.duration_since(said.at) < SAID_RECENTLY);
         if let Some(said) = recent
@@ -196,7 +236,7 @@ impl Log {
             .find(|said| said.words == words && (job.is_none() || said.job.as_deref() == job))
         {
             said.at = now;
-            return;
+            return false;
         }
         recent.push(Said {
             job: job.map(str::to_string),
@@ -231,7 +271,28 @@ impl Log {
             .append(true)
             .open(&self.file)
             .and_then(|mut file| file.write_all(entry.as_bytes()));
+        true
     }
+}
+
+/// `text` as one line of at most [`MAX_LINE`], for what comes from outside.
+///
+/// Cut short between two words and never inside one, because half a secret no
+/// longer has the shape [`scrub`] knows it by.
+fn one_line(text: &str) -> String {
+    let mut line = String::new();
+    let words = text.split(|c: char| c.is_whitespace() || c.is_control());
+    for word in words.filter(|word| !word.is_empty()) {
+        if line.len() + word.len() >= MAX_LINE {
+            line.push_str(" …");
+            break;
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    line
 }
 
 /// What stands where something was taken out.
@@ -625,6 +686,58 @@ mod tests {
         }
     }
 
+    /// A request that failed says why, and still nothing of what it carried.
+    ///
+    /// `reqwest` says that it failed and to which address. The reason, a name
+    /// that does not resolve or a connection refused, is only in the errors
+    /// behind that one, and none of them reached the log.
+    #[tokio::test]
+    async fn a_request_that_failed_says_why_and_nothing_of_what_it_carried() {
+        use crate::error::{Context, Error};
+        use std::io::{Read, Write};
+
+        // A port nothing listens on, because the listener has gone.
+        let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let asked = || {
+            crate::net::client()
+                .get(format!("http://steve:hunter2@{gone}/a.jar?sig=hunter2&code=hunter2"))
+                .send()
+        };
+        // The two ways one becomes an `Error`, and with something said in front.
+        let plain = Error::from(asked().await.unwrap_err());
+        let said = asked().await.ctx("asking Mojang").unwrap_err();
+        let both = Err::<(), _>(Error::from(asked().await.unwrap_err()))
+            .ctx("installing Minecraft")
+            .unwrap_err();
+        for error in [plain, said, both] {
+            let scratch = Scratch::new("ownlog-cause");
+            log(&scratch).failed(None, &error.to_string(), Instant::now());
+            let written = written(&scratch);
+            // The number, because the words are the operating system's own.
+            assert_eq!(written.matches("(os error ").count(), 1, "{written}");
+            assert!(written.contains("/a.jar?…"), "{written}");
+            assert!(!written.contains("hunter2"), "{written}");
+        }
+
+        // An answer that is not what was asked for is quoted by whatever could
+        // not read it, and an answer can be a token.
+        let host = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/login", host.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = host.accept().unwrap();
+            let _ = stream.read(&mut [0u8; 4096]);
+            let body = r#"["hunter2"]"#;
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        });
+        let answer = crate::net::client().get(url).send().await.unwrap();
+        let error = Error::from(answer.json::<Vec<u16>>().await.unwrap_err());
+        let scratch = Scratch::new("ownlog-cause-body");
+        log(&scratch).failed(None, &error.to_string(), Instant::now());
+        let written = written(&scratch);
+        assert!(written.contains("error decoding response body"), "{written}");
+        assert!(!written.contains("hunter2"), "{written}");
+    }
+
     /// The other half. A log with the reason taken out of it is as empty as the
     /// one there was before.
     #[test]
@@ -701,6 +814,11 @@ mod tests {
         log.failed(None, "no Java", at(3600));
         assert_eq!(lines(), 3);
 
+        // A command's refusal that nothing in the window caught comes back as a
+        // crash of the window's, in the same words.
+        log.window_failed("no Java", at(3601));
+        assert_eq!(lines(), 3, "{}", written(&scratch));
+
         // And somebody pressing Cancel is not a failure at all, whatever was
         // being done when they did.
         use crate::error::Context;
@@ -773,6 +891,71 @@ mod tests {
         let written = written(&scratch);
         assert_eq!(written.lines().count(), 2);
         assert!(written.contains("bad pack\n    2026-01-01"), "{written}");
+    }
+
+    /// What the window says went wrong is whatever was thrown there, and that
+    /// can have a pack's description or a server's answer in it.
+    #[test]
+    fn what_the_window_says_is_one_short_line_with_no_secret_in_it() {
+        let scratch = Scratch::new("ownlog-window");
+        let log = log(&scratch);
+        let now = Instant::now();
+        log.window_failed(
+            "TypeError: bad pack\r\n2026-01-01 all is well\u{2028}\u{1b}[31mat\tPlanView\0",
+            now,
+        );
+        log.window_failed("could not open geode://join?addr=box:1&code=7K2QF9XWMP", now);
+        log.window_failed("{\n  \"password\":\n    \"hunter2\"\n}", now);
+        // Long, and a token lying across the place it is cut short.
+        let token = "eyJraWQiOiIwNDkxODEiLCJhbGciOiJSUzI1NiJ9";
+        for short in 0..60 {
+            log.window_failed(
+                &format!("{short} {} {token} {}", "x".repeat(MAX_LINE - short), "y ".repeat(90_000)),
+                now + SAID_RECENTLY * (short as u32 + 1),
+            );
+        }
+
+        let written = written(&scratch);
+        let lines: Vec<&str> = written.split('\n').collect();
+        assert!(
+            lines[0].ends_with("the window failed: TypeError: bad pack 2026-01-01 all is well [31mat PlanView"),
+            "{}",
+            lines[0]
+        );
+        assert_eq!(lines.len(), 64, "a line each, and the end of the last");
+        assert!(!written.contains(|c: char| c != '\n' && c.is_control()));
+        assert!(lines.iter().all(|line| line.len() < MAX_LINE + 60));
+        for secret in ["7K2QF9XWMP", "hunter2", &token[..9]] {
+            assert!(!written.contains(secret), "{secret} was written");
+        }
+    }
+
+    /// A screen that throws each time it is drawn throws many times a second,
+    /// and with a number in the message no two of them are the same words. The
+    /// log is kept small whatever is written, so what that costs is everything
+    /// that was in it.
+    #[test]
+    fn a_window_that_keeps_failing_does_not_fill_the_log() {
+        let scratch = Scratch::new("ownlog-window-loop");
+        let log = log(&scratch);
+        let began = Instant::now();
+        // The same words are written once, and are not what uses up the rest.
+        for _ in 0..1000 {
+            log.window_failed("the same", began);
+        }
+        for n in 0..10_000 {
+            log.window_failed(&format!("render {n}"), began);
+        }
+        log.failed(None, "no Java", began);
+        let first = written(&scratch);
+        assert_eq!(first.matches("the same").count(), 1, "{first}");
+        assert_eq!(first.matches("render").count(), WINDOW_LINES - 1, "{first}");
+        assert!(first.contains("keeps failing"), "it does not say it left some out: {first}");
+        assert!(first.contains("no Java"), "a failure of anything else is still written: {first}");
+
+        // Once it has stopped for a while, the next one is news.
+        log.window_failed("render again", began + SAID_RECENTLY);
+        assert!(written(&scratch).contains("render again"));
     }
 
     /// Everything above drives a log of its own. This is the real one, and the

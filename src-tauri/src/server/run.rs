@@ -1458,7 +1458,7 @@ enum Pipe {
 /// printing Latin-1 silenced a server's console until its next start. Here
 /// that byte is a `\u{fffd}` in a line that is otherwise as it was printed,
 /// less its colours.
-pub(super) async fn next_line<R>(reader: &mut R) -> Option<String>
+pub(crate) async fn next_line<R>(reader: &mut R) -> Option<String>
 where
     R: AsyncBufRead + Unpin,
 {

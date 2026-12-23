@@ -10,7 +10,14 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 
-import { chosenTarget, inTurn, targetKey } from "./plan.ts";
+import {
+  chosenTarget,
+  editPlan,
+  inTurn,
+  openScreens,
+  putBack,
+  targetKey,
+} from "./plan.ts";
 
 const target = (loader, gameVersion) => ({ loader, gameVersion });
 
@@ -83,6 +90,61 @@ test("a slow save does not land after the one made after it", async () => {
   await slow;
 });
 
+// The Undo on a removed mod stays up for twelve seconds, and leaving the plan
+// and opening it again takes two. The screen that offered it is gone by then,
+// and it went on working from that screen's copy of the plan: whatever had been
+// added since was written over, and the screen now open never heard of it.
+test("an Undo pressed after the plan was opened again undoes one thing", async () => {
+  const mod = (projectId) => ({ provider: "modrinth", projectId, name: projectId });
+  const names = (plan) => plan.mods.map((m) => m.projectId);
+  const plan = (...ids) => ({ id: "p", name: "P", mods: ids.map(mod) });
+  const undo = (now) => putBack(now, mod("jade"), 1);
+  let disk = plan("create", "sodium");
+  const file = {
+    getPlan: async () => disk,
+    savePlan: async (next) => (disk = next),
+  };
+
+  // Nothing open on it: what is on disk is the plan.
+  await editPlan("p", undo, file);
+  assert.deepEqual(names(disk), ["create", "jade", "sodium"]);
+  // Pressed when the mod has been added again by hand, it is not there twice.
+  await editPlan("p", undo, file);
+  assert.deepEqual(names(disk), ["create", "jade", "sodium"]);
+
+  // A screen open on it has a list that may not have been saved yet, and makes
+  // the change as it would one of its own.
+  let shown = plan("create", "sodium", "lithium");
+  let loaded = true;
+  const screen = {
+    edit: (change) => {
+      if (loaded) shown = change(shown) ?? shown;
+      return loaded;
+    },
+    show: (next) => (shown = next),
+  };
+  openScreens.set("p", screen);
+  disk = plan("untouched");
+  await editPlan("p", undo, file);
+  assert.deepEqual(names(shown), ["create", "jade", "sodium", "lithium"]);
+  assert.deepEqual(names(disk), ["untouched"]);
+
+  // One still reading the plan has no list to change. It is shown the result.
+  loaded = false;
+  disk = plan("create", "sodium");
+  await editPlan("p", undo, file);
+  assert.deepEqual(names(disk), ["create", "jade", "sodium"]);
+  assert.equal(shown, disk);
+  openScreens.delete("p");
+
+  // A plan deleted meanwhile is not written back by an Undo of one of its mods.
+  file.getPlan = async () => {
+    throw new Error("no plan called p");
+  };
+  file.savePlan = async () => assert.fail("a deleted plan was saved");
+  await assert.rejects(editPlan("p", undo, file), /no plan called p/);
+});
+
 // The functions above are only worth testing if the screen is what calls them.
 test("the plan screen holds the pick by name, and saves in turn", async () => {
   const view = await readFile(new URL("../views/PlanView.tsx", import.meta.url), "utf8");
@@ -105,6 +167,13 @@ test("the plan screen holds the pick by name, and saves in turn", async () => {
   assert.match(view, /await allSaved\(\);\s*const report = await api\.createServerFromPlan\(/);
   // An older save's answer still holds the mod taken off after it was sent.
   assert.match(view, /if \(seq === saveSeq\.current\) setPlan\(saved\);/);
+
+  // The way back from a removal goes to whichever screen is open when it is
+  // pressed, so it holds nothing of the screen that offered it.
+  const removal = view.slice(view.indexOf("const removeMod ="), view.indexOf("const openMod ="));
+  assert.match(removal, /editPlan\(id, \(now\) => putBack\(now, removed, index\), api\)/);
+  assert.doesNotMatch(removal, /latest\.current/);
+  assert.match(view, /openScreens\.set\(id, screen\);/);
 
   // A new plan can be given a deleted one's id, so a pick that outlived its
   // plan would open somebody else's list on a target nobody chose for it. And

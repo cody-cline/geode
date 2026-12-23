@@ -92,6 +92,9 @@ export const api = {
   setConfig: (patch: Partial<Record<string, unknown>>) =>
     invoke<Config>("set_config", { patch }),
   appInfo: () => invoke<AppInfo>("app_info"),
+  /** Put a crash in the window in Geode's own log. Never rejects: a rejection nobody caught is one of the things this reports. */
+  logWindowFailure: (message: string) =>
+    invoke<void>("log_window_failure", { message }).catch(() => {}),
 
   // Updating Geode itself. `checkForUpdate` reaches the network and says
   // nothing more than what is waiting; `installUpdate` is the only call that

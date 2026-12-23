@@ -25,6 +25,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
+import { crashLine } from "./crash.ts";
+
 async function source(path) {
   return readFile(new URL(path, import.meta.url), "utf8");
 }
@@ -81,4 +83,61 @@ test("the panel says what is true and names a way forward", async () => {
     !/Try again/.test(drawn),
     "a retry on a render that threw would repeat the throw",
   );
+});
+
+// The log is the file somebody sends in with a bug, and for months the one kind
+// of failure that is certainly Geode's own never reached it: the panel said it
+// had what a bug report needs, on a screen, once, and the console it also went
+// to is one nobody has open.
+test("a crash says what was thrown and where, whatever was thrown", () => {
+  // As WebKit writes a stack on Linux and macOS, and as WebView2 does.
+  const thrown = new TypeError("null is not an object");
+  thrown.stack = "PlanView@tauri://localhost/assets/index.js:9:41\nmap@[native code]\n";
+  assert.equal(
+    crashLine(thrown),
+    "TypeError: null is not an object · PlanView@tauri://localhost/assets/index.js:9:41 map@[native code]",
+  );
+  thrown.stack = "TypeError: null is not an object\n    at PlanView (http://tauri.localhost/a.js:9:41)";
+  assert.equal(
+    crashLine(thrown),
+    "TypeError: null is not an object · at PlanView (http://tauri.localhost/a.js:9:41)",
+  );
+
+  // React knows which screens it was inside, which the error itself does not.
+  assert.equal(
+    crashLine(thrown, "\n    at PlanView (a.js:1:2)\n    at main\n    at App (a.js:3:4)"),
+    "TypeError: null is not an object · at PlanView (a.js:1:2) at main at App (a.js:3:4)",
+  );
+  // The nearest few say where. The rest are React.
+  const deep = Array.from({ length: 40 }, (_, n) => `at F${n} (a.js:1:${n})`).join("\n");
+  assert.ok(crashLine(thrown, deep).endsWith("at F5 (a.js:1:5)"));
+
+  // A command's refusal nobody caught is a string, and is passed on in its own
+  // words: the log has it already, and that is how it can tell.
+  assert.equal(crashLine("no room on disk"), "no room on disk");
+  assert.equal(crashLine(undefined), "undefined");
+  // Not something the handler for a crash may throw at.
+  assert.equal(crashLine(Object.create(null)), "something that cannot be printed");
+});
+
+test("every crash in the window is handed to Geode's own log", async () => {
+  const boundary = await source("../components/ErrorBoundary.tsx");
+  assert.match(boundary, /api\.logWindowFailure\(crashLine\(error, info\.componentStack\)\);/);
+
+  // What no boundary sees: a press, a timer, a promise nobody waited for.
+  const main = await source("../main.tsx");
+  const drawn = main.indexOf(".render(");
+  for (const [event, thrown] of [
+    ["error", "e.error ?? e.message"],
+    ["unhandledrejection", "e.reason"],
+  ]) {
+    const at = main.indexOf(`window.addEventListener("${event}", (e) =>`);
+    assert.ok(at > 0 && at < drawn, `nothing listens for ${event} before the first render`);
+    assert.ok(main.slice(at, drawn).includes(`api.logWindowFailure(crashLine(${thrown}))`), event);
+  }
+
+  // It fails quietly. A rejection nobody caught is what brought us here, and
+  // reporting that one the same way would never end.
+  const api = await source("./api.ts");
+  assert.match(api, /invoke<void>\("log_window_failure", \{ message \}\)\.catch\(\(\) => \{\}\)/);
 });

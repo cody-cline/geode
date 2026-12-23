@@ -119,6 +119,14 @@ impl GameRegistry {
             .unwrap_or(false)
     }
 
+    /// Whether `id` is held whole, which a world of it being copied is not.
+    pub fn is_held_whole(&self, id: &str) -> bool {
+        self.held
+            .lock()
+            .map(|held| held.iter().any(|(other, world)| other == id && world.is_none()))
+            .unwrap_or(false)
+    }
+
     /// How many instances something holds, counted once each however many of
     /// their worlds it is.
     pub fn held_count(&self) -> usize {

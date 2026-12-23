@@ -127,7 +127,7 @@ function commonPrefix(items: string[]): string {
  * few things inside it worth picking out — quoted strings, addresses, numbers,
  * the word Exception — lifted from it.
  *
- * A line with no `[thread/LEVEL]` prefix has no level of its own to print, and
+ * A line with no prefix has no level of its own to print, and
  * that is exactly the stderr case — a JVM crash arrives with no prefix at all.
  * So the stream is named instead, and named as Geode's own word rather than
  * dressed as the bracketed prefix a server writes, because the server did not
@@ -139,12 +139,19 @@ function ConsoleLine({ entry }: { entry: ServerLine }) {
   const parsed = parseLine(entry);
   return (
     <div className={clsx(styles.line, styles[parsed.level])}>
-      {parsed.time && <span className={styles.time}>[{parsed.time}] </span>}
+      {/* Paper names no thread and writes its level in here: `[12:00:00 INFO]`. */}
+      {parsed.time && (
+        <span className={styles.time}>
+          [{parsed.time}
+          {!parsed.thread && ` ${parsed.level.toUpperCase()}`}]{" "}
+        </span>
+      )}
       {parsed.thread ? (
         <span className={styles.thread}>
           [{parsed.thread}/{parsed.level.toUpperCase()}]{" "}
         </span>
       ) : (
+        !parsed.time &&
         entry.stream === "err" && <span className={styles.stream}>stderr · </span>
       )}
       {pieces(parsed.message).map((piece, i) =>
