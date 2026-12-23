@@ -52,6 +52,7 @@ import {
   complete as completeWith,
 } from "../lib/serverConsole";
 import { fileSize, hashHue, relativeTime } from "../lib/format";
+import { RESTORING_SAYS, serverRestoring } from "../lib/held";
 import { rovingKey } from "../lib/rovingFocus";
 import { useStore } from "../lib/store";
 import type {
@@ -175,6 +176,7 @@ export default function ServerView({ id }: { id: string }) {
     lastTab.set(id, active);
   }, [id, active]);
   const [busy, setBusy] = useState(false);
+  const restoring = useStore((s) => serverRestoring(s.progress, id));
   const [askEula, setAskEula] = useState(false);
   const [command, setCommand] = useState("");
   const [history, setHistory] = useState<string[]>([]);
@@ -640,11 +642,13 @@ export default function ServerView({ id }: { id: string }) {
             <button
               className="btn btn-primary"
               onClick={() => void start(server)}
-              disabled={busy || !server.installed}
+              disabled={busy || restoring || !server.installed}
               title={
-                server.installed
-                  ? undefined
-                  : "This server has no software installed yet"
+                restoring
+                  ? RESTORING_SAYS
+                  : server.installed
+                    ? undefined
+                    : "This server has no software installed yet"
               }
             >
               {busy ? (
@@ -793,7 +797,7 @@ export default function ServerView({ id }: { id: string }) {
           ]}
         />
       ) : active === "backups" ? (
-        <BackupsPane server={server} />
+        <BackupsPane server={server} starting={busy} />
       ) : active === "share" ? (
         <ShareTab server={server} />
       ) : (
@@ -857,7 +861,16 @@ export default function ServerView({ id }: { id: string }) {
  * A server's backups: taking them, putting them back, and not keeping them
  * forever.
  */
-function BackupsPane({ server }: { server: Server }) {
+function BackupsPane({
+  server,
+  starting,
+}: {
+  server: Server;
+  /** A start pressed on this screen that has no process to show for it yet. */
+  starting: boolean;
+}) {
+  // Off the job rather than `busy` below, which a look at another tab forgets.
+  const restoring = useStore((s) => serverRestoring(s.progress, server.id));
   const reportError = useStore((s) => s.reportError);
   const toast = useStore((s) => s.toast);
   const refreshServers = useStore((s) => s.refreshServers);
@@ -988,9 +1001,9 @@ function BackupsPane({ server }: { server: Server }) {
         <button
           className="btn btn-sm btn-primary"
           onClick={take}
-          disabled={busy}
+          disabled={busy || restoring}
         >
-          {busy ? <Loader2 size={13} className="spin" /> : <Plus size={13} />}
+          {busy || restoring ? <Loader2 size={13} className="spin" /> : <Plus size={13} />}
           Back up now
         </button>
       </div>
@@ -1046,11 +1059,13 @@ function BackupsPane({ server }: { server: Server }) {
               <button
                 className="btn btn-sm"
                 onClick={() => setConfirming({ kind: "restore", info })}
-                disabled={busy || server.running}
+                disabled={busy || restoring || starting || server.running}
                 title={
                   server.running
                     ? "Stop the server before restoring"
-                    : "Put these files back"
+                    : starting
+                      ? "Wait for the server to finish starting, then stop it"
+                      : "Put these files back"
                 }
               >
                 Restore

@@ -3339,20 +3339,19 @@ pub async fn delete_server_backup(
     crate::server::backup::delete(&state.paths, &id, &name).await
 }
 
-/// Unpack a backup over the server's files.
-///
-/// Refused while it is running: restoring underneath a live server would have
-/// it writing over what was just put back.
+/// Unpack a backup over the server's files. When that is refused is
+/// [`crate::server::backup::restore`]'s to say.
 #[tauri::command]
 pub async fn restore_server_backup(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: String,
     name: String,
 ) -> Result<()> {
-    if state.servers.is_running(&id) {
-        return Err(Error::msg("stop the server before restoring a backup"));
-    }
-    crate::server::backup::restore(&state.paths, &id, &name).await
+    let progress = Progress::new(crate::desktop::sink(app), format!("server-restore:{id}"));
+    let result =
+        crate::server::backup::restore(&state.paths, &state.servers, &id, &name, &progress).await;
+    finish(&progress, result).await
 }
 
 // ---------------------------------------------------------------------------

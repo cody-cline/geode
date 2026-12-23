@@ -12,7 +12,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 
-import { instanceHeld } from "./held.ts";
+import { instanceHeld, serverRestoring } from "./held.ts";
 
 const at = (path) => new URL(path, import.meta.url);
 const source = (path) => readFile(at(path), "utf8");
@@ -85,4 +85,33 @@ test("every button that starts the game asks", async () => {
     }
   }
   assert.ok(pressed.length >= 4, `only found ${pressed.join(", ")}`);
+});
+
+test("a server is not offered a start while a backup is going back over it", async () => {
+  // The id is the core's to choose, so it is read off the core.
+  const commands = await source("../../src-tauri/src/commands.rs");
+  const id = commands.match(/format!\("(server-restore:\{id\})"\)/)?.[1].replace("{id}", "smp");
+  assert.ok(id, "restoring a server backup no longer reports a job this can name");
+  const map = jobs(id);
+  assert.equal(serverRestoring(map, "smp"), true);
+  assert.equal(serverRestoring(map, "smp-2"), false);
+  assert.equal(serverRestoring(jobs("server-backup:smp"), "smp"), false);
+  map[id].done = true;
+  assert.equal(serverRestoring(map, "smp"), false);
+
+  for (const [view, press] of [
+    ["ServerView.tsx", "void start(server)"],
+    ["Servers.tsx", "data-launch\n"],
+  ]) {
+    const text = await source(`../views/${view}`);
+    assert.match(text, /const restoring = useStore\(\(s\) => serverRestoring\(/, view);
+    // The button the press is in, from its tag to the end of its `title`.
+    const from = text.lastIndexOf("<button", text.indexOf(press));
+    const button = text.slice(from, text.indexOf("</button>", from));
+    const disabled = button.match(/disabled=\{([^}]*)\}/)?.[1] ?? "";
+    assert.ok(
+      disabled.split("||").some((part) => part.trim() === "restoring"),
+      `${view} leaves Start on through a restore: disabled={${disabled}}`,
+    );
+  }
 });

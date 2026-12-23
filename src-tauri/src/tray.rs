@@ -330,10 +330,11 @@ fn warning(what: &[String], a_world_is_open: bool) -> String {
 /// A list the way a sentence takes it: `a and b`, but `a, b and c` once there
 /// are three.
 ///
-/// `what_is_running` can name six things — games, servers, servers still
-/// starting, launches still preparing, instances still being copied or
-/// changed, installs still running — and joining them all with " and " produced one breathless clause nobody could find the
-/// end of.
+/// `what_is_running` can name seven things — games, servers, servers still
+/// starting, servers being backed up or restored, launches still preparing,
+/// instances still being copied or changed, installs still running — and
+/// joining them all with " and " produced one breathless clause nobody could
+/// find the end of.
 fn listed(what: &[String]) -> String {
     match what {
         [] => String::new(),

@@ -32,6 +32,21 @@ export function instanceHeld(
   });
 }
 
-/** Why a Play button is off while that is so. */
+/**
+ * The same question of a server: whether a backup is being put back over it,
+ * which the backend refuses a start for (`ServerRegistry::claim_restore`).
+ */
+export function serverRestoring(
+  progress: Record<string, ProgressEvent>,
+  serverId: string,
+): boolean {
+  return progress[`server-restore:${serverId}`]?.done === false;
+}
+
+/** Why a Play button is off while an instance is held. */
 export const HELD_SAYS =
   "Geode is still copying or changing this instance's files. Play when it has finished.";
+
+/** Why a Start button is off while a server is being restored. */
+export const RESTORING_SAYS =
+  "A backup is still being restored over this server. Start it when that has finished.";

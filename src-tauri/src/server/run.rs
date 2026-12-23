@@ -308,7 +308,12 @@ pub struct ServerRegistry {
     /// spends the time before that moving mods, pruning logs and fetching a
     /// JDK — so without this a second start passes [`Self::is_running`] and
     /// spawns a second JVM on the same world. See [`Self::claim_start`].
-    starting: Arc<Mutex<HashSet<String>>>,
+    starting: Claims,
+    /// Servers a backup is being unpacked over, and servers one is being taken
+    /// of. Neither has a process either, and both last as long as the world is
+    /// big. See [`Self::claim_restore`] and [`Self::claim_backup`].
+    restoring: Claims,
+    archiving: Claims,
     /// Set once Geode is going away, and never cleared.
     ///
     /// A server Geode stopped on its way out asked for nothing and must stay
@@ -328,15 +333,75 @@ impl ServerRegistry {
     /// as [`crate::state::GameRegistry::claim_launch`], and for the same reason:
     /// two of these at once rewrite the very files the other is reading, and
     /// then both spawn.
-    pub fn claim_start(&self, id: &str) -> Option<StartClaim> {
-        let mut starting = self.starting.lock().ok()?;
-        if !starting.insert(id.to_string()) {
-            return None;
+    pub fn claim_start(&self, id: &str) -> Option<Claim> {
+        self.starting.take_alone(id)
+    }
+
+    /// Take a server to put a backup back over, or say what is in its way.
+    ///
+    /// A process is only the last thing that can be using `run/`. A start
+    /// reads and rewrites it for as long as it takes to build a jar or fetch
+    /// a JDK, with nothing for [`Self::is_running`] to see, and a backup being
+    /// taken reads all of it — so a restore let in beside either leaves a
+    /// world, or an archive of one, that is half of each.
+    ///
+    /// Claimed before anything is asked, and a start asks about this only once
+    /// it has claimed itself, so of two that begin at once at least one sees
+    /// the other. A start is asked about before a process because it registers
+    /// one before it lets go.
+    pub fn claim_restore(&self, id: &str) -> Result<Claim> {
+        let claim = self.restoring.take_alone(id).ok_or_else(|| {
+            Error::msg("a backup of this server is already being restored")
+        })?;
+        if self.starting.holds(id) {
+            return Err(Error::msg(
+                "Wait for the server to finish starting, then stop it before restoring a backup. \
+                 A start reads and rewrites the files a restore puts back.",
+            ));
         }
-        Some(StartClaim {
-            starting: self.starting.clone(),
-            id: id.to_string(),
-        })
+        if self.is_running(id) {
+            return Err(Error::msg("stop the server before restoring a backup"));
+        }
+        if self.archiving.holds(id) {
+            return Err(Error::msg(
+                "Wait for the backup being taken of this server to finish before restoring one. \
+                 It would hold half of what is there now and half of what was put back.",
+            ));
+        }
+        Ok(claim)
+    }
+
+    /// Whether a backup is being unpacked over this server right now.
+    pub fn is_restoring(&self, id: &str) -> bool {
+        self.restoring.holds(id)
+    }
+
+    /// Say a backup of `id` is being taken, or refuse because one is being put
+    /// back: an archive of a server half restored reads as fine, and retention
+    /// then deletes an older one that was.
+    ///
+    /// Any number at once, unlike the other two. Each has a name of its own,
+    /// and a running server is backed up without stopping it.
+    pub fn claim_backup(&self, id: &str) -> Result<Claim> {
+        let claim = self.archiving.take(id);
+        if self.is_restoring(id) {
+            return Err(Error::msg(
+                "Wait for the backup being restored to finish before taking another. It would \
+                 hold half of what was there before and half of what is being put back.",
+            ));
+        }
+        Ok(claim)
+    }
+
+    /// How many stopped servers a backup is being taken of or put back over.
+    ///
+    /// For [`crate::state::AppState::what_is_running`], and leaving out the
+    /// running ones for the reason [`Self::starting_count`] does.
+    pub fn archiving_count(&self) -> usize {
+        let mut ids = self.restoring.ids();
+        ids.extend(self.archiving.ids());
+        ids.retain(|id| !self.is_running(id));
+        ids.into_iter().collect::<HashSet<_>>().len()
     }
 
     pub fn insert(&self, id: String, mut running: RunningServer) {
@@ -377,17 +442,13 @@ impl ServerRegistry {
     ///
     /// Already-running ids are left out because a start is briefly in both:
     /// the process is registered inside [`spawn`] while the start still holds
-    /// its [`StartClaim`], which would otherwise be read out as "a server and
+    /// its [`Claim`], which would otherwise be read out as "a server and
     /// a server that is still starting". The two maps are never locked at the
     /// same time — one snapshot, then the lookups — because nothing else here
     /// nests them and this is not the place to start.
     pub fn starting_count(&self) -> usize {
-        let starting: Vec<String> = self
-            .starting
-            .lock()
-            .map(|starting| starting.iter().cloned().collect())
-            .unwrap_or_default();
-        starting
+        self.starting
+            .ids()
             .into_iter()
             .filter(|id| !self.is_running(id))
             .count()
@@ -602,19 +663,60 @@ impl ServerRegistry {
     }
 }
 
-/// One server's start, held from [`ServerRegistry::claim_start`] until dropped.
+/// The servers one kind of work is being done to, an entry for each doing.
+#[derive(Clone, Default)]
+struct Claims(Arc<Mutex<Vec<String>>>);
+
+impl Claims {
+    fn take(&self, id: &str) -> Claim {
+        if let Ok(mut ids) = self.0.lock() {
+            ids.push(id.to_string());
+        }
+        Claim {
+            claims: self.clone(),
+            id: id.to_string(),
+        }
+    }
+
+    /// [`Self::take`], or `None` when this is being done to `id` already.
+    fn take_alone(&self, id: &str) -> Option<Claim> {
+        let mut ids = self.0.lock().ok()?;
+        if ids.iter().any(|other| other == id) {
+            return None;
+        }
+        ids.push(id.to_string());
+        Some(Claim {
+            claims: self.clone(),
+            id: id.to_string(),
+        })
+    }
+
+    fn holds(&self, id: &str) -> bool {
+        self.ids().iter().any(|other| other == id)
+    }
+
+    fn ids(&self) -> Vec<String> {
+        self.0.lock().map(|ids| ids.clone()).unwrap_or_default()
+    }
+}
+
+/// One server's start, restore or backup, held from the [`ServerRegistry`]
+/// call that handed it out until dropped.
 ///
 /// A guard rather than a pair of calls, so a start that returns early — no
 /// jar, no Java, an EULA nobody accepted — still frees the server.
-pub struct StartClaim {
-    starting: Arc<Mutex<HashSet<String>>>,
+#[must_use = "nothing is claimed once this is dropped"]
+pub struct Claim {
+    claims: Claims,
     id: String,
 }
 
-impl Drop for StartClaim {
+impl Drop for Claim {
     fn drop(&mut self) {
-        if let Ok(mut starting) = self.starting.lock() {
-            starting.remove(&self.id);
+        if let Ok(mut ids) = self.claims.0.lock() {
+            if let Some(at) = ids.iter().position(|other| *other == self.id) {
+                ids.swap_remove(at);
+            }
         }
     }
 }
@@ -896,6 +998,12 @@ async fn start_again(
         .ok_or_else(|| Error::msg("that server is already starting"))?;
     if registry.is_running(id) {
         return Err(Error::msg("that server is already running"));
+    }
+    if registry.is_restoring(id) {
+        return Err(Error::msg(
+            "Wait for the backup to finish being restored before starting this server. Half of \
+             its world is still the one being replaced.",
+        ));
     }
     let mut server = super::load(paths, id).await?;
 

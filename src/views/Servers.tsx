@@ -19,6 +19,7 @@ import { useActionShortcut } from "../lib/useActionShortcut";
 import TransferServerModal from "../components/TransferServerModal";
 import { api } from "../lib/api";
 import { hashHue, relativeTime } from "../lib/format";
+import { RESTORING_SAYS, serverRestoring } from "../lib/held";
 import { OLD_ADDRESS_LABEL, linksPointAtOldAddress } from "../lib/share";
 import { term } from "../lib/glossary";
 import { useStore } from "../lib/store";
@@ -300,6 +301,7 @@ function ServerCard({
       s.progress[`server:${server.id}`] ??
       s.progress[`server-install:${server.id}`],
   );
+  const restoring = useStore((s) => serverRestoring(s.progress, server.id));
   const shareStatus = useStore((s) => s.shareStatus);
 
   const [busy, setBusy] = useState(false);
@@ -450,13 +452,15 @@ function ServerCard({
           <button
             className="btn btn-sm btn-primary"
             onClick={() => void toggle()}
-            disabled={busy || installing || !server.installed}
+            disabled={busy || installing || restoring || !server.installed}
             tabIndex={-1}
             data-launch
             title={
-              server.installed
-                ? undefined
-                : "This server has no software installed yet"
+              restoring
+                ? RESTORING_SAYS
+                : server.installed
+                  ? undefined
+                  : "This server has no software installed yet"
             }
           >
             {busy || installing ? (

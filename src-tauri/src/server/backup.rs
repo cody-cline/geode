@@ -229,6 +229,8 @@ async fn flush_world(servers: &ServerRegistry, id: &str) {
 }
 
 /// Zip the run directory into a new backup.
+///
+/// Refused while one is being restored — see [`ServerRegistry::claim_backup`].
 pub async fn create(
     paths: &Paths,
     servers: &ServerRegistry,
@@ -239,6 +241,7 @@ pub async fn create(
     if tokio::fs::metadata(&run).await.is_err() {
         return Err(Error::msg("this server has no files to back up yet"));
     }
+    let _claim = servers.claim_backup(id)?;
 
     flush_world(servers, id).await;
 
@@ -385,7 +388,21 @@ fn unpack_budget(archive_bytes: u64) -> u64 {
 /// Files the backup does not contain are left alone rather than the directory
 /// being wiped first: a restore should not also be a delete of whatever was
 /// added since, and anything genuinely unwanted is one folder away.
-pub async fn restore(paths: &Paths, id: &str, name: &str) -> Result<()> {
+///
+/// Refused while anything else is using those files, and nothing may start
+/// using them until it is done: restoring underneath a live server would have
+/// it writing over what was just put back, and a server started half-way
+/// through boots on a world that is half of each. Both are
+/// [`ServerRegistry::claim_restore`]'s to say, and it is asked here rather than
+/// beside each caller for the reason the flush is in [`create`].
+pub async fn restore(
+    paths: &Paths,
+    servers: &ServerRegistry,
+    id: &str,
+    name: &str,
+    progress: &Progress,
+) -> Result<()> {
+    let _claim = servers.claim_restore(id)?;
     let archive = resolve(paths, id, name)?;
     if tokio::fs::metadata(&archive).await.is_err() {
         return Err(Error::msg(format!("no backup called {name}")));
@@ -393,6 +410,7 @@ pub async fn restore(paths: &Paths, id: &str, name: &str) -> Result<()> {
     let run = paths.server_run(id);
     tokio::fs::create_dir_all(&run).await?;
 
+    progress.stage("Restoring a backup", 1).await;
     tokio::task::spawn_blocking(move || -> Result<()> {
         use std::io::Read;
 
@@ -437,6 +455,7 @@ pub async fn restore(paths: &Paths, id: &str, name: &str) -> Result<()> {
     .await
     .map_err(|e| Error::msg(format!("restore panicked: {e}")))??;
 
+    progress.advance(1, name).await;
     Ok(())
 }
 
@@ -500,6 +519,120 @@ mod tests {
         create(&paths, &servers, "survival", &Progress::silent("test"))
             .await
             .expect("a backup of a stopped server");
+    }
+
+    /// A restore writes over `run/`, so nothing else may be using it. A process
+    /// is only the last thing that can be: a start is minutes of moving mods
+    /// and building jars before there is one, and a backup being taken reads
+    /// the lot.
+    #[tokio::test]
+    async fn a_restore_waits_for_whatever_is_using_the_servers_files() {
+        use crate::server::ServerKind;
+
+        let scratch = crate::paths::Scratch::new("restore-refused");
+        let paths = scratch.paths.clone();
+        let level = paths.server_run("survival").join("level.dat");
+        tokio::fs::create_dir_all(level.parent().unwrap()).await.unwrap();
+        tokio::fs::write(&level, b"THEN").await.unwrap();
+        let servers = ServerRegistry::default();
+        let quiet = Progress::silent("test");
+        let info = create(&paths, &servers, "survival", &quiet).await.unwrap();
+        tokio::fs::write(&level, b"NOW").await.unwrap();
+        let restore = || restore(&paths, &servers, "survival", &info.name, &quiet);
+
+        let starting = servers.claim_start("survival").expect("nothing holds it");
+        let said = restore().await.expect_err("a start is under way").to_string();
+        assert!(said.starts_with("Wait for the server to finish starting"), "{said}");
+
+        // The start registers its process before it lets go.
+        let _console = servers.fake_start("survival", ServerKind::Paper);
+        drop(starting);
+        let said = restore().await.expect_err("the server is running").to_string();
+        assert_eq!(said, "stop the server before restoring a backup");
+        servers.remove("survival");
+
+        // Two at once, and it is the last of them that lets go.
+        let first = servers.claim_backup("survival").unwrap();
+        let second = servers.claim_backup("survival").unwrap();
+        drop(first);
+        let said = restore().await.expect_err("a backup is being taken").to_string();
+        assert!(said.starts_with("Wait for the backup being taken"), "{said}");
+        assert_eq!(tokio::fs::read(&level).await.unwrap(), b"NOW", "refused, and written anyway");
+
+        drop(second);
+        restore().await.expect("nothing is using it now");
+        assert_eq!(tokio::fs::read(&level).await.unwrap(), b"THEN");
+    }
+
+    /// And the other way round: while a backup is going back over a server,
+    /// that server cannot be started, and nothing takes a backup of the half
+    /// that has landed.
+    ///
+    /// A pipe standing where one of its files goes holds the restore open
+    /// part-way through, for as long as nothing reads the other end.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_server_is_not_started_on_half_a_restored_world() {
+        use std::os::unix::ffi::OsStrExt;
+
+        use crate::server::{run, ServerKind};
+
+        let scratch = crate::paths::Scratch::new("restore-in-flight");
+        let paths = scratch.paths.clone();
+        let id = crate::server::create(
+            &paths,
+            "Survival".into(),
+            ServerKind::Paper,
+            "1.21.1".into(),
+        )
+        .await
+        .unwrap()
+        .id;
+        let level = paths.server_run(&id).join("level.dat");
+        tokio::fs::create_dir_all(level.parent().unwrap()).await.unwrap();
+        tokio::fs::write(&level, b"LEVEL").await.unwrap();
+        let servers = ServerRegistry::default();
+        let info = create(&paths, &servers, &id, &Progress::silent("test")).await.unwrap();
+
+        std::fs::remove_file(&level).unwrap();
+        let name = std::ffi::CString::new(level.as_os_str().as_bytes()).unwrap();
+        // SAFETY: a valid, NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "no pipe was made");
+        let job = tokio::spawn({
+            let (paths, servers, id) = (paths.clone(), servers.clone(), id.clone());
+            async move { restore(&paths, &servers, &id, &info.name, &Progress::silent("test")).await }
+        });
+        for _ in 0..2000 {
+            if servers.is_restoring(&id) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        let sink: crate::events::EventSink =
+            std::sync::Arc::new(crate::events::Recorder::default());
+        let http = crate::net::client();
+        let start = || run::start(&sink, &paths, &http, &servers, &id, None);
+        let started = start().await;
+        let in_flight = !job.is_finished();
+        let archived = create(&paths, &servers, &id, &Progress::silent("test")).await;
+
+        // Opened both ways because that never waits, and before anything is
+        // asserted: a panic with the restore still blocked on the pipe would
+        // hang the test rather than fail it.
+        let _reader = std::fs::OpenOptions::new().read(true).write(true).open(&level).unwrap();
+        job.await.unwrap().unwrap();
+
+        assert!(in_flight, "the restore was over before anything raced it");
+        let said = started.expect_err("started on half a world").to_string();
+        assert!(said.starts_with("Wait for the backup to finish being restored"), "{said}");
+        let said = archived.expect_err("archived half a world").to_string();
+        assert!(said.starts_with("Wait for the backup being restored"), "{said}");
+        assert_eq!(list(&paths, &id).await.unwrap().len(), 1);
+
+        // Then the server goes, as far as one with no jar ever gets.
+        let said = start().await.expect_err("a server with no jar").to_string();
+        assert!(said.contains("install one before starting it"), "{said}");
     }
 
     /// Error text is the frontend's copy, so a second Delete must read like a
@@ -763,7 +896,7 @@ mod tests {
              would have allowed what it unpacks to"
         );
 
-        let err = restore(&paths, "survival", "2026-01-01T00-00-00.zip")
+        let err = restore(&paths, &ServerRegistry::default(), "survival", "2026-01-01T00-00-00.zip", &Progress::silent("test"))
             .await
             .expect_err("a backup that unpacks past its budget is refused");
         assert!(

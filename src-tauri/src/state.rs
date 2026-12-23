@@ -318,6 +318,11 @@ impl AppState {
             1 => what.push("a server that is still starting".to_string()),
             n => what.push(format!("{n} servers that are still starting")),
         }
+        match self.servers.archiving_count() {
+            0 => {}
+            1 => what.push("a server Geode is still backing up or restoring".to_string()),
+            n => what.push(format!("{n} servers Geode is still backing up or restoring")),
+        }
         match self.games.launching_count() {
             0 => {}
             1 => what.push("a launch that is still preparing".to_string()),
@@ -552,6 +557,22 @@ mod tests {
 
         drop(claim);
         assert_eq!(state.what_is_running(), vec!["a server".to_string()]);
+
+        // A backup of a running server is the running server. Of a stopped
+        // one, or going back over one, it is the only thing there is to name.
+        let taking = state.servers.claim_backup("survival").unwrap();
+        assert_eq!(state.what_is_running(), vec!["a server".to_string()]);
+        state.servers.remove("survival");
+        assert_eq!(
+            state.what_is_running(),
+            vec!["a server Geode is still backing up or restoring".to_string()]
+        );
+        drop(taking);
+        let _restoring = state.servers.claim_restore("survival").unwrap();
+        assert_eq!(
+            state.what_is_running(),
+            vec!["a server Geode is still backing up or restoring".to_string()]
+        );
     }
 
     /// The offer belongs to the failure that left it: the launch of one

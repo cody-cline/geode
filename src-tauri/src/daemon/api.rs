@@ -776,18 +776,17 @@ async fn back_up(host: &Arc<Host>, id: &str) -> Response<Body> {
     accepted()
 }
 
-/// Unpack a backup over the server's files.
-///
-/// Refused while it is running: restoring underneath a live server would have
-/// it writing over what was just put back.
+/// Unpack a backup over the server's files. When that is refused is
+/// [`server::backup::restore`]'s to say.
 async fn restore(host: &Arc<Host>, id: &str, name: &str) -> Response<Body> {
-    if host.state.servers.is_running(id) {
-        return message(
-            StatusCode::BAD_REQUEST,
-            "stop the server before restoring a backup",
-        );
+    let progress = Progress::new(host.sink.clone(), format!("server-restore:{id}"));
+    let done =
+        server::backup::restore(&host.state.paths, &host.state.servers, id, name, &progress).await;
+    match &done {
+        Ok(()) => progress.finish().await,
+        Err(e) => progress.fail(&e.to_string()).await,
     }
-    answer(server::backup::restore(&host.state.paths, id, name).await)
+    answer(done)
 }
 
 /// Which of the two a caller asked for.
