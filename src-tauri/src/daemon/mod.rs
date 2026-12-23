@@ -102,7 +102,7 @@ pub struct Host {
     /// make this host allocate, so the ceiling on one arriving server is only
     /// a ceiling if there is one of them: see [`api`]'s header.
     pub transfers: Arc<Semaphore>,
-    /// The installs and backups under way.
+    /// The installs and backups requests have started and not waited for.
     pub jobs: Arc<Jobs>,
 }
 
@@ -113,6 +113,12 @@ pub struct Host {
 /// more download, or one more archive of the whole world, for every request it
 /// sent. So each is held to one at a time for each server, by the name it
 /// reports its progress under.
+///
+/// Only that work, and not every install or backup there is. A scheduled
+/// backup, and the software a start puts back when it is missing, take no
+/// place here and can run beside one that did. Neither can pile up: the ticker
+/// waits for the backup it took, and a server already starting refuses a
+/// second start.
 #[derive(Default)]
 pub struct Jobs {
     under_way: Mutex<HashSet<String>>,

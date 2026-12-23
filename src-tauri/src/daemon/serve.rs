@@ -10,13 +10,14 @@
 //!
 //! What it serves is [`super::api`]'s. This file is the part below that: the
 //! accept loop, and the ceilings on anything a stranger can make it allocate.
-//! Those are `share/host.rs`'s, less the ones that need a server's share code
-//! to mean anything: a cap on connections being served, checked before
-//! anything is spent on one; a deadline on reading request headers, so an
-//! opened socket that says nothing holds a place for only so long; and, when
-//! every place is held, room made for a newcomer by closing a connection that
-//! has not shown the token — see [`Gate::admit`] — so holding them all keeps
-//! nobody out.
+//! Those are three of `share/host.rs`'s: a cap on connections being served,
+//! checked before anything is spent on one; a deadline on reading request
+//! headers, so an opened socket that says nothing holds a place for only so
+//! long; and, when every place is held, room made for a newcomer by closing a
+//! connection that has not shown the token, so holding them all keeps nobody
+//! out. Two kinds of its ceilings are not here: the ones that need a server's
+//! share code to mean anything, and its cap on what one address may hold,
+//! which [`Gate::admit`] says why this port goes without.
 
 use std::cmp::Reverse;
 use std::net::{IpAddr, SocketAddr};
@@ -83,12 +84,13 @@ impl Gate {
     /// newcomer is closed unread.
     ///
     /// `share::host` also refuses a source its ninth connection, and that half
-    /// is left out on purpose rather than overlooked. It exempts loopback and
-    /// the local network from it, because one address there can be a crowd —
-    /// and those are the only addresses this port is meant to be reached from.
-    /// Through a published container port or a reverse proxy the admin and
-    /// everybody else arrive as *one* address, so a share small enough to stop
-    /// a stranger would be the admin's share too.
+    /// is left out on purpose rather than overlooked. Through a published
+    /// container port, a tunnel or a reverse proxy the admin and everybody
+    /// else arrive as *one* address, so a share small enough to stop a
+    /// stranger would be the admin's share too. `share::host` gets around that
+    /// by exempting loopback and the local network, which is where most of
+    /// what reaches this port comes from: with the same exemption here the cap
+    /// would seldom apply to anybody.
     fn admit(self: &Arc<Self>, peer: IpAddr) -> Option<Admitted> {
         let mut places = self.lock();
         if places.len() >= MAX_CONNECTIONS {
@@ -536,6 +538,81 @@ pub(super) mod tests {
         assert!(gate.admit(from(4)).is_none(), "past the ceiling");
         drop(newcomer);
         assert!(gate.admit(from(4)).is_some(), "a place given back is a place");
+    }
+
+    /// One IPv6 home can connect from more addresses than there are places here,
+    /// each of them once — which counted by address is a crowd of strangers
+    /// with nothing between them and the oldest connection there is.
+    #[test]
+    fn a_home_connecting_from_many_ipv6_addresses_is_one_crowd() {
+        let gate = Arc::new(Gate::default());
+        let home = |n: u16| IpAddr::from([0x2001, 0xdb8, 2, n, 0, 0, 0, 1]);
+
+        let slow = gate.admit(IpAddr::from([203, 0, 113, 1])).expect("room");
+        let crowd: Vec<Admitted> = (1..MAX_CONNECTIONS)
+            .map(|n| gate.admit(home(n as u16)).expect("room"))
+            .collect();
+        let _newcomer = gate.admit(home(0)).expect("room is made for it");
+        assert!(slow.prove(), "a lone connection went before a home's sixty-three");
+        assert!(!crowd[0].prove(), "the home's oldest is what should have gone");
+    }
+
+    /// A connection can lose its place in the instant before its token is
+    /// read, and is about to be dropped by then — so nothing may be started on
+    /// it. Served here without the cut, because over a real socket which of the
+    /// two comes first is a race.
+    #[tokio::test]
+    async fn a_request_whose_place_has_gone_starts_nothing() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let scratch = Scratch::new("daemon-place-gone");
+        crate::server::create(
+            &scratch.paths,
+            "Survival".into(),
+            crate::server::ServerKind::Paper,
+            "1.21.1".into(),
+        )
+        .await
+        .expect("a scratch directory to write into");
+        let host = host(&scratch);
+
+        let gate = Arc::new(Gate::default());
+        let peer = IpAddr::from([203, 0, 113, 1]);
+        let place = Arc::new(gate.admit(peer).expect("room"));
+        let _crowd: Vec<Admitted> = (0..MAX_CONNECTIONS)
+            .map(|_| gate.admit(peer).expect("room is made for it"))
+            .collect();
+
+        let (mut client, served) = tokio::io::duplex(4096);
+        let service = hyper::service::service_fn(move |request| {
+            let (host, place) = (host.clone(), place.clone());
+            async move {
+                Ok::<_, std::convert::Infallible>(api::respond(&host, &place, request).await)
+            }
+        });
+        tokio::spawn(
+            hyper::server::conn::http1::Builder::new()
+                .serve_connection(TokioIo::new(served), service),
+        );
+        client
+            .write_all(
+                format!(
+                    "DELETE /v1/servers/survival HTTP/1.1\r\nHost: localhost\r\n\
+                     Authorization: Bearer {TOKEN}\r\nConnection: close\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut answer = String::new();
+        client.read_to_string(&mut answer).await.unwrap();
+
+        assert!(answer.starts_with("HTTP/1.1 503 "), "{answer}");
+        assert_eq!(
+            crate::server::list(&scratch.paths).await.unwrap().len(),
+            1,
+            "a server was deleted on a connection that had lost its place"
+        );
     }
 
     /// The admin's own connection is never the one closed to make room.

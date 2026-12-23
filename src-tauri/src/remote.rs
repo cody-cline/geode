@@ -880,10 +880,10 @@ mod tests {
 
     /// What a host sends is held to a size before it is held in memory.
     ///
-    /// Compressed, because that is the cheap way to do it: this is forty
-    /// kilobytes on the wire. It parses, too — so without a ceiling this is an
-    /// empty list and forty megabytes nobody meant to allocate, and with a
-    /// longer one it is the launcher killed for its memory.
+    /// Compressed, because that is the cheap way to do it: this is a couple
+    /// of hundred kilobytes on the wire. It parses, too — so without a ceiling
+    /// this is an empty list and forty megabytes nobody meant to allocate, and
+    /// with a longer one it is the launcher killed for its memory.
     #[tokio::test]
     async fn an_answer_that_inflates_without_end_is_not_held() {
         use std::io::Write;
@@ -925,6 +925,15 @@ mod tests {
         assert_eq!(lines, "the cupboard: stop the server first");
         // Nothing said is not a sentence either.
         assert!(said("  ".into()).await.contains("400"));
+
+        // And an answer that is not what was asked for is quoted by the error
+        // from reading it, however long it is.
+        let (host, _) =
+            answering(|_| reply("200 OK", "", format!("{:?}", "no ".repeat(100_000)).as_bytes()))
+                .await;
+        let unread = servers(&host).await.expect_err("not a list").to_string();
+        assert!(unread.contains("did not answer with a list"), "{unread}");
+        assert!(unread.len() < 1_000, "{} characters reached the screen", unread.len());
     }
 
     /// The same for the name on a row Geode will not take, which is the host's
