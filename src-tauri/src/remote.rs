@@ -16,8 +16,11 @@
 //! a scheme is assumed to be `http://`, and the UI says plainly what that
 //! means: over plain HTTP the token crosses the network in the clear, and the
 //! thing in front of the host is the admin's to choose. An `https://` address
-//! is taken at its word and verified the ordinary way, against the system's
-//! roots.
+//! is taken at its word and verified against the public certificate
+//! authorities, by the list of them built into Geode. This machine's own list
+//! is not consulted, so a certificate from an authority the admin runs is
+//! refused even where a browser accepts it — [`unreachable`] says that, rather
+//! than leaving a refused certificate looking like a port that is shut.
 //!
 //! # The token
 //!
@@ -544,6 +547,41 @@ async fn refusal_or(
 }
 
 fn unreachable(host: &Host, e: reqwest::Error) -> Error {
+    use rustls::CertificateError::UnknownIssuer;
+
+    // Before the question of whether anything answered, because something did:
+    // `reqwest` calls a failed handshake a failure to connect, and an admin
+    // told to check a port when the certificate was refused is one whose next
+    // try is `http://`, with the token in the clear.
+    let (name, address) = (&host.name, &host.address);
+    match tls_error(&e) {
+        Some(rustls::Error::InvalidCertificate(UnknownIssuer)) => {
+            return Error::msg(format!(
+                "{name} answered at {address} with a certificate no public authority signed, so \
+                 Geode did not send it the token — one signed by your own authority is not \
+                 accepted, even when this machine trusts it"
+            ))
+        }
+        Some(rustls::Error::InvalidCertificate(why)) => {
+            return Error::msg(format!(
+                "{name} answered at {address} with a certificate Geode cannot accept, so it was \
+                 not sent the token: {why}"
+            ))
+        }
+        // The first bytes back were not TLS at all.
+        Some(rustls::Error::InvalidMessage(_)) => {
+            return Error::msg(format!(
+                "{name} answered at {address}, but not in https — an https:// address has to be \
+                 the proxy or tunnel in front of the host, not the host's own port"
+            ))
+        }
+        Some(other) => {
+            return Error::msg(format!(
+                "{name} answered at {address} but would not agree a secure connection: {other}"
+            ))
+        }
+        None => {}
+    }
     if e.is_connect() || e.is_timeout() {
         return Error::msg(format!(
             "could not reach {} at {} — check it is running, and that the port is open to this machine",
@@ -551,6 +589,25 @@ fn unreachable(host: &Host, e: reqwest::Error) -> Error {
         ));
     }
     Error::msg(format!("could not talk to {}: {e}", host.name))
+}
+
+/// What ended a TLS handshake, if that is what went wrong.
+///
+/// It arrives wrapped in an `io::Error`, sometimes inside another, and
+/// `io::Error::source` answers with what is *behind* the error it wraps — so
+/// those are opened by hand or the one being looked for is stepped over.
+fn tls_error(e: &reqwest::Error) -> Option<&rustls::Error> {
+    let mut next: Option<&(dyn std::error::Error + 'static)> = Some(e);
+    while let Some(e) = next {
+        if let Some(tls) = e.downcast_ref() {
+            return Some(tls);
+        }
+        next = match e.downcast_ref::<std::io::Error>() {
+            Some(io) => io.get_ref().map(|inner| inner as _),
+            None => e.source(),
+        };
+    }
+    None
 }
 
 #[cfg(test)]
@@ -835,6 +892,54 @@ mod tests {
         let refused = servers(&host).await.expect_err("that is not an id").to_string();
         assert!(refused.contains("Geode cannot use"), "{refused}");
         assert!(refused.len() < 2_000, "{} characters reached the screen", refused.len());
+    }
+
+    /// A certificate Geode will not accept is not a port that is shut.
+    ///
+    /// Both fail while connecting, and both used to be reported as the second:
+    /// an admin who had put a proxy with its own certificate in front of the
+    /// host, which is what this module asks for, was sent to check a firewall
+    /// — and the one address that then worked was the `http://` one, with the
+    /// token in the clear.
+    #[tokio::test]
+    async fn a_certificate_geode_does_not_trust_is_not_reported_as_a_closed_port() {
+        let rcgen::CertifiedKey { cert, signing_key } =
+            rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.der().clone()],
+                rustls::pki_types::PrivateKeyDer::Pkcs8(signing_key.serialize_der().into()),
+            )
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let _ = acceptor.accept(socket).await;
+            }
+        });
+        let host = |port: u16| Host {
+            id: "cupboard".into(),
+            name: "the cupboard".into(),
+            address: format!("https://localhost:{port}"),
+            token: "f3a9c1d7e5b204860000".into(),
+        };
+
+        let refused = servers(&host(port)).await.expect_err("nobody signed it").to_string();
+        assert!(refused.contains("no public authority signed"), "{refused}");
+        assert!(!refused.contains("port is open"), "{refused}");
+
+        // And a port that really is shut is still reported as one.
+        let shut = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let nobody = shut.local_addr().unwrap().port();
+        drop(shut);
+        let refused = servers(&host(nobody)).await.expect_err("nobody there").to_string();
+        assert!(refused.contains("port is open"), "{refused}");
     }
 
     /// A push can fail from the inside: the bundle is the request body, and

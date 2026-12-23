@@ -2071,6 +2071,26 @@ mod tests {
         listening.stop().await;
     }
 
+    /// `https://` pointed straight at `geoded`, which serves plain HTTP. An
+    /// easy way to get the address wrong, since the app asks for an `https://`
+    /// one — and not a port that is shut, which is what it was reported as.
+    ///
+    /// Here rather than beside `remote`'s own tests because what it turns on
+    /// is what this listener really says to a TLS handshake.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_https_address_for_the_hosts_own_port_is_told_what_it_reached() {
+        let scratch = Scratch::new("daemon-https");
+        let listening = started(host(&scratch)).await;
+        let mut cupboard = a_host(listening.local_addr);
+        cupboard.address = cupboard.address.replace("http://", "https://");
+
+        let refused = crate::remote::servers(&cupboard).await.expect_err("not TLS").to_string();
+        assert!(refused.contains("not in https"), "{refused}");
+        assert!(!refused.contains("port is open"), "{refused}");
+
+        listening.stop().await;
+    }
+
     /// A host, as the app would hold one, pointed at a listener in this test.
     fn a_host(addr: std::net::SocketAddr) -> crate::remote::Host {
         crate::remote::Host {
