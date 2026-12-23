@@ -113,6 +113,13 @@ fn version_key(v: &str) -> (u32, u32, u32) {
     )
 }
 
+/// Sortable form of a loader's own build number, however many parts it has.
+/// Forge's `14.21.1.2443` and NeoForge's `26.1.2.130` both count in the fourth.
+fn build_key(build: &str) -> Vec<u32> {
+    let number = build.split('-').next().unwrap_or_default();
+    number.split('.').map(|p| p.parse().unwrap_or(0)).collect()
+}
+
 /// A plain release, not a candidate or a snapshot. Every publisher here marks
 /// those the same way — with a suffix — so one rule covers them all.
 fn is_release(v: &str) -> bool {
@@ -477,17 +484,15 @@ async fn forge_versions(client: &reqwest::Client) -> Result<Vec<String>> {
     ))
 }
 
-async fn forge_installer(client: &reqwest::Client, game: &str) -> Result<ServerJar> {
-    let builds = forge_builds(client).await?;
-    let mut matching: Vec<String> = builds
+fn newest_forge(builds: Vec<String>, game: &str) -> Option<String> {
+    builds
         .into_iter()
         .filter(|b| forge_mc_of(b) == Some(game))
-        .collect();
-    matching.sort_by_key(|b| {
-        version_key(b.split_once('-').map(|(_, f)| f).unwrap_or_default())
-    });
-    let build = matching
-        .pop()
+        .max_by_key(|b| build_key(b.split_once('-').map(|(_, f)| f).unwrap_or_default()))
+}
+
+async fn forge_installer(client: &reqwest::Client, game: &str) -> Result<ServerJar> {
+    let build = newest_forge(forge_builds(client).await?, game)
         .ok_or_else(|| Error::msg(format!("Forge has no build for Minecraft {game}")))?;
 
     Ok(ServerJar {
@@ -518,7 +523,9 @@ fn neoforge_mc_candidates(version: &str) -> Vec<String> {
     if p.len() >= 4 {
         // 26.1.2.109 -> 26.1.2, and 26.2.0.87 -> 26.2
         out.push(p[..3].join("."));
-        out.push(p[..2].join("."));
+        if p[2] == "0" {
+            out.push(p[..2].join("."));
+        }
     }
     if p.len() >= 3 {
         // 21.8.54 -> 1.21.8
@@ -551,16 +558,16 @@ async fn neoforge_versions(client: &reqwest::Client) -> Result<Vec<String>> {
     Ok(out)
 }
 
-async fn neoforge_installer(client: &reqwest::Client, game: &str) -> Result<ServerJar> {
-    let builds = neoforge_builds(client).await?;
-    let mut matching: Vec<String> = builds
+fn newest_neoforge(builds: Vec<String>, game: &str) -> Option<String> {
+    builds
         .into_iter()
         .filter(|b| !b.contains("-beta"))
         .filter(|b| neoforge_mc_candidates(b).iter().any(|c| c == game))
-        .collect();
-    matching.sort_by_key(|b| version_key(b));
-    let build = matching
-        .pop()
+        .max_by_key(|b| build_key(b))
+}
+
+async fn neoforge_installer(client: &reqwest::Client, game: &str) -> Result<ServerJar> {
+    let build = newest_neoforge(neoforge_builds(client).await?, game)
         .ok_or_else(|| Error::msg(format!("NeoForge has no build for Minecraft {game}")))?;
 
     Ok(ServerJar {
@@ -1029,6 +1036,39 @@ mod tests {
         assert_eq!(forge_mc_of("1.20.1-47.3.0"), Some("1.20.1"));
         assert_eq!(forge_mc_of("26.2-65.1.3"), Some("26.2"));
         assert_eq!(forge_mc_of("nonsense"), None);
+    }
+
+    /// Forge counts its builds in the fourth number and lists them in no one
+    /// order, so reading three numbers left the feed's last line to win.
+    #[test]
+    fn a_forge_server_gets_the_newest_build_wherever_the_feed_lists_it() {
+        let feed = |builds: &[&str]| builds.iter().map(|b| b.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            newest_forge(
+                feed(&["1.12-14.21.1.2443", "1.12-14.21.1.2387", "1.12.2-14.23.5.2860"]),
+                "1.12"
+            )
+            .as_deref(),
+            Some("1.12-14.21.1.2443")
+        );
+        // Some builds carry the game's version again at the end.
+        assert_eq!(
+            newest_forge(
+                feed(&["1.7.10-10.13.4.1614-1.7.10", "1.7.10-10.13.4.1558-1.7.10"]),
+                "1.7.10"
+            )
+            .as_deref(),
+            Some("1.7.10-10.13.4.1614-1.7.10")
+        );
+    }
+
+    /// `26.1.2.130` is a build for 26.1.2 and does not run on 26.1.
+    #[test]
+    fn a_neoforge_server_is_not_given_a_later_patchs_build() {
+        let feed = ["26.1.0.21", "26.1.0.19", "26.1.2.130", "26.1.2.109"];
+        let newest = |game| newest_neoforge(feed.iter().map(|b| b.to_string()).collect(), game);
+        assert_eq!(newest("26.1").as_deref(), Some("26.1.0.21"));
+        assert_eq!(newest("26.1.2").as_deref(), Some("26.1.2.130"));
     }
 
     #[test]
