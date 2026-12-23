@@ -116,7 +116,8 @@ async fn installs_and_launches_minecraft() {
 
     let features = install::launch_features();
     let classpath =
-        install::classpath(&paths, &installed.version, &installed.client_jar, &features);
+        install::classpath(&paths, &installed.version, &installed.client_jar, &features)
+            .expect("every library stays inside the store");
     assert!(!classpath.is_empty(), "empty classpath");
 
     // Loaders that use BootstrapLauncher exclude the unpatched client jar by

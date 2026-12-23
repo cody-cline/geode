@@ -177,13 +177,12 @@ pub async fn install(
     java_exe: &Path,
     progress: &Progress,
 ) -> Result<VersionJson> {
+    let installer_path = paths.loader_installer(flavor_slug(flavor), loader)?;
+    let work_dir = paths.loader_work(loader)?;
+
     progress.stage("Fetching installer", 1).await;
 
     let url = installer_url(flavor, mc_version, loader);
-    let installer_path = paths
-        .cache()
-        .join("installers")
-        .join(format!("{}-{loader}.jar", flavor_slug(flavor)));
     crate::net::fetch_one(client, &Download::new(url, installer_path.clone())).await?;
     progress.advance(1, "installer").await;
 
@@ -191,7 +190,6 @@ pub async fn install(
     // tens of megabytes.
     let installer_for_read = installer_path.clone();
     let libraries_dir = paths.libraries();
-    let work_dir = paths.cache().join("forge-work").join(loader);
     let work_for_extract = work_dir.clone();
 
     let unpacked = tokio::task::spawn_blocking(move || {
@@ -215,7 +213,7 @@ pub async fn install(
         .await;
     let mut downloads = Vec::new();
     for lib in &profile.libraries {
-        if let Some(d) = library_download(lib, paths) {
+        if let Some(d) = library_download(lib, paths)? {
             downloads.push(d);
         }
     }
@@ -230,7 +228,7 @@ pub async fn install(
     for (key, value) in &profile.data {
         tokens.insert(
             key.clone(),
-            resolve_data_value(&value.client, paths, &extracted),
+            resolve_data_value(&value.client, paths, &extracted)?,
         );
     }
     tokens.insert("SIDE".into(), "client".into());
@@ -254,7 +252,7 @@ pub async fn install(
 
     for (i, proc) in client_processors.iter().enumerate() {
         progress.check_cancelled()?;
-        if outputs_valid(&proc.outputs, &tokens, paths).await {
+        if outputs_valid(&proc.outputs, &tokens, paths).await? {
             progress.advance(1, "already patched").await;
             continue;
         }
@@ -267,7 +265,7 @@ pub async fn install(
     // `path` names the loader jar itself, which some installers only ship
     // inside the installer's embedded maven tree (already extracted above).
     if let Some(p) = &profile.path {
-        let jar = paths.maven(p);
+        let jar = paths.maven(p)?;
         if !jar.exists() {
             return Err(Error::msg(format!(
                 "loader jar {p} missing after install — the installer may have changed format"
@@ -389,22 +387,26 @@ fn unpack_installer(
 
 /// A `data` entry is one of: a maven coordinate in brackets, a path into the
 /// installer jar, or a literal string.
-fn resolve_data_value(raw: &str, paths: &Paths, extracted: &HashMap<String, PathBuf>) -> String {
+fn resolve_data_value(
+    raw: &str,
+    paths: &Paths,
+    extracted: &HashMap<String, PathBuf>,
+) -> Result<String> {
     if let Some(coord) = raw.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-        return path_str(&paths.maven(coord));
+        return Ok(path_str(&paths.maven(coord)?));
     }
     if raw.starts_with('/') {
         if let Some(p) = extracted.get(raw) {
-            return path_str(p);
+            return Ok(path_str(p));
         }
     }
-    raw.to_string()
+    Ok(raw.to_string())
 }
 
 /// Expand `{TOKEN}` and `[maven:coord]` in a processor argument.
-fn expand_arg(raw: &str, tokens: &HashMap<String, String>, paths: &Paths) -> String {
+fn expand_arg(raw: &str, tokens: &HashMap<String, String>, paths: &Paths) -> Result<String> {
     if let Some(coord) = raw.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-        return path_str(&paths.maven(coord));
+        return Ok(path_str(&paths.maven(coord)?));
     }
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
@@ -412,7 +414,7 @@ fn expand_arg(raw: &str, tokens: &HashMap<String, String>, paths: &Paths) -> Str
         out.push_str(&rest[..start]);
         let Some(end) = rest[start..].find('}') else {
             out.push_str(&rest[start..]);
-            return out;
+            return Ok(out);
         };
         let key = &rest[start + 1..start + end];
         match tokens.get(key) {
@@ -424,29 +426,29 @@ fn expand_arg(raw: &str, tokens: &HashMap<String, String>, paths: &Paths) -> Str
         rest = &rest[start + end + 1..];
     }
     out.push_str(rest);
-    out
+    Ok(out)
 }
 
 async fn outputs_valid(
     outputs: &HashMap<String, String>,
     tokens: &HashMap<String, String>,
     paths: &Paths,
-) -> bool {
+) -> Result<bool> {
     if outputs.is_empty() {
-        return false;
+        return Ok(false);
     }
     for (path_tpl, sha_tpl) in outputs {
-        let path = PathBuf::from(expand_arg(path_tpl, tokens, paths));
-        let expected = expand_arg(sha_tpl, tokens, paths);
+        let path = PathBuf::from(expand_arg(path_tpl, tokens, paths)?);
+        let expected = expand_arg(sha_tpl, tokens, paths)?;
         if expected.is_empty() {
-            return false;
+            return Ok(false);
         }
         match sha1_file(&path).await {
             Ok(actual) if actual.eq_ignore_ascii_case(&expected) => {}
-            _ => return false,
+            _ => return Ok(false),
         }
     }
-    true
+    Ok(true)
 }
 
 async fn run_processor(
@@ -455,22 +457,22 @@ async fn run_processor(
     paths: &Paths,
     java_exe: &Path,
 ) -> Result<()> {
-    let jar_path = paths.maven(&proc.jar);
+    let jar_path = paths.maven(&proc.jar)?;
     let main_class = read_main_class(&jar_path).await?;
 
     let sep = if cfg!(windows) { ";" } else { ":" };
     let mut cp: Vec<String> = proc
         .classpath
         .iter()
-        .map(|c| path_str(&paths.maven(c)))
-        .collect();
+        .map(|c| Ok(path_str(&paths.maven(c)?)))
+        .collect::<Result<_>>()?;
     cp.push(path_str(&jar_path));
 
     let args: Vec<String> = proc
         .args
         .iter()
         .map(|a| expand_arg(a, tokens, paths))
-        .collect();
+        .collect::<Result<_>>()?;
 
     let mut command = tokio::process::Command::new(java_exe);
     // A Forge processor is a jar from Forge's own manifest, run here on this
@@ -522,34 +524,37 @@ async fn read_main_class(jar: &Path) -> Result<String> {
 
 /// Build a download for a library entry, preferring the explicit artifact URL
 /// and falling back to the manifest's maven base.
-fn library_download(lib: &Library, paths: &Paths) -> Option<Download> {
+fn library_download(lib: &Library, paths: &Paths) -> Result<Option<Download>> {
     if let Some(dl) = &lib.downloads {
         if let Some(art) = &dl.artifact {
-            let rel = art
-                .path
-                .clone()
-                .map(PathBuf::from)
-                .unwrap_or_else(|| maven_relative_path(&lib.name));
             if art.url.is_empty() {
                 // Supplied by the installer's embedded maven tree.
-                return None;
+                return Ok(None);
             }
-            return Some(
-                Download::new(art.url.clone(), paths.libraries().join(rel))
+            let dest = match &art.path {
+                Some(path) => paths.library(path)?,
+                None => paths.maven(&lib.name)?,
+            };
+            return Ok(Some(
+                Download::new(art.url.clone(), dest)
                     .sha1(art.sha1.clone())
                     .size(art.size)
                     .label(lib.name.clone()),
-            );
+            ));
         }
     }
-    let base = lib.url.clone()?;
-    let rel = maven_relative_path(&lib.name);
+    let Some(base) = lib.url.clone() else {
+        return Ok(None);
+    };
+    let rel = maven_relative_path(&lib.name)?;
     let url = format!(
         "{}/{}",
         base.trim_end_matches('/'),
         rel.to_string_lossy().replace('\\', "/")
     );
-    Some(Download::new(url, paths.libraries().join(rel)).label(lib.name.clone()))
+    Ok(Some(
+        Download::new(url, paths.libraries().join(rel)).label(lib.name.clone()),
+    ))
 }
 
 #[cfg(test)]
@@ -642,7 +647,7 @@ mod tests {
         let mut tokens = HashMap::new();
         tokens.insert("SIDE".to_string(), "client".to_string());
         assert_eq!(
-            expand_arg("--side={SIDE}", &tokens, &paths),
+            expand_arg("--side={SIDE}", &tokens, &paths).unwrap(),
             "--side=client"
         );
     }
@@ -653,7 +658,7 @@ mod tests {
             root: PathBuf::from("/root"),
         };
         let tokens = HashMap::new();
-        assert_eq!(expand_arg("{NOPE}", &tokens, &paths), "{NOPE}");
+        assert_eq!(expand_arg("{NOPE}", &tokens, &paths).unwrap(), "{NOPE}");
     }
 
     #[test]
@@ -674,7 +679,7 @@ mod tests {
             .join("1.20.1")
             .join("client-1.20.1-slim.jar");
         assert_eq!(
-            expand_arg("[net.minecraft:client:1.20.1:slim]", &tokens, &paths),
+            expand_arg("[net.minecraft:client:1.20.1:slim]", &tokens, &paths).unwrap(),
             expected.to_string_lossy()
         );
     }
@@ -742,6 +747,51 @@ mod tests {
             !libraries.join("../climbed.jar").exists()
                 && !scratch.paths.root.join("climbed.jar").exists(),
             "normalising a name let it climb out of libraries/"
+        );
+    }
+
+    /// A client that can reach nothing, so a test about what happens before a
+    /// request cannot make one when it goes wrong.
+    fn offline() -> reqwest::Client {
+        reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all("http://127.0.0.1:9").unwrap())
+            .build()
+            .unwrap()
+    }
+
+    /// A loader version a pack made up is refused before it is a path.
+    ///
+    /// It names the installer in the cache and the directory the installer is
+    /// unpacked into, and that directory is deleted whole at the end. Fetching
+    /// made the first one's parents before it asked for anything, so a version
+    /// that no server would ever answer for still made directories.
+    #[tokio::test]
+    async fn a_loader_version_that_is_a_path_is_refused_before_anything_is_made() {
+        let scratch = crate::paths::Scratch::new("forge-loader-path");
+        let paths = Paths {
+            root: scratch.paths.root.join("geode"),
+        };
+        for loader in ["../../../escaped/x", "..", "/tmp/x", "."] {
+            let refused = install(
+                &offline(),
+                &paths,
+                Flavor::NeoForge,
+                "1.21.1",
+                loader,
+                Path::new("client.jar"),
+                Path::new("java"),
+                &Progress::silent("forge"),
+            )
+            .await
+            .expect_err("a loader version that is a path was installed");
+            assert!(
+                refused.to_string().contains("is not a version name"),
+                "refused {loader:?} for some other reason: {refused}"
+            );
+        }
+        assert!(
+            !scratch.paths.root.exists(),
+            "a refused loader version still made directories"
         );
     }
 }

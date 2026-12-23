@@ -155,7 +155,8 @@ async fn merges_a_fabric_profile_onto_vanilla() {
 
     // And the classpath must actually contain the game plus the loader.
     let client_jar = paths.version_jar(&game_version).expect("a real version id");
-    let paths_on_cp = geode_lib::install::classpath(&paths, &merged, &client_jar, &features);
+    let paths_on_cp = geode_lib::install::classpath(&paths, &merged, &client_jar, &features)
+        .expect("every library stays inside the store");
     assert!(
         paths_on_cp
             .iter()
