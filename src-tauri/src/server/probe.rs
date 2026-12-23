@@ -114,10 +114,9 @@ async fn ensure(paths: &Paths) -> Option<PathBuf> {
     }
     // Written beside and renamed, so a server can never start against a
     // half-written jar — which the JVM would refuse to open, and refuse
-    // loudly enough to stop the server.
-    let tmp = jar.with_extension("jar.tmp");
-    tokio::fs::write(&tmp, AGENT).await.ok()?;
-    tokio::fs::rename(&tmp, &jar).await.ok()?;
+    // loudly enough to stop the server. Under a name of its own each time,
+    // because two servers starting together both come through here.
+    super::write_atomic(&jar, AGENT).await.ok()?;
 
     opens_as_archive(&jar).then_some(jar)
 }
@@ -446,6 +445,29 @@ mod tests {
         tree.resize(crate::server::SERVER_FILE_LIMIT as usize + 1, b' ');
         std::fs::write(&file, &tree).unwrap();
         assert!(read(&paths, "survival").await.is_empty(), "all of it was read");
+    }
+
+    /// Two servers starting at once, on the first run after an update, both
+    /// put the agent out. They did it through one temporary file, so either
+    /// could cut short what the other was about to rename into place — and
+    /// the one that lost the rename started with no probe at all.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn servers_starting_together_each_get_a_whole_agent() {
+        for round in 0..20 {
+            let scratch = Scratch::new("probe-together");
+            let starts: Vec<_> = (0..8)
+                .map(|n| {
+                    let paths = scratch.paths.clone();
+                    tokio::spawn(async move { agent_arg(&paths, &format!("server-{n}")).await })
+                })
+                .collect();
+            for start in starts {
+                assert!(
+                    start.await.unwrap().is_some(),
+                    "a server started without its probe in round {round}"
+                );
+            }
+        }
     }
 
     /// `/execute` redirects to itself, so a real tree nests without end. The
