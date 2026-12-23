@@ -1261,50 +1261,54 @@ pub async fn install_modpack(
         .primary_file()
         .ok_or_else(|| Error::msg(format!("{} has no downloadable file", project.name)))?;
 
+    let archive = state.paths.pack_archive(&file.filename)?;
+
     let progress = Progress::new(crate::desktop::sink(app), format!("pack:{}", project.id));
     state.register_cancel(progress.id(), progress.cancel_flag());
 
-    let archive = state.paths.pack_archive(&file.filename)?;
-    progress.stage("Downloading pack", 1).await;
-    let downloaded = crate::net::fetch_one(
-        &state.http,
-        &crate::net::Download::new(file.url.clone(), archive.clone())
-            .sha1(file.sha1.clone())
-            .size(file.size)
-            .label(project.name.clone()),
-    )
+    let made = async {
+        progress.stage("Downloading pack", 1).await;
+        crate::net::fetch_one(
+            &state.http,
+            &crate::net::Download::new(file.url.clone(), archive.clone())
+                .sha1(file.sha1.clone())
+                .size(file.size)
+                .label(project.name.clone()),
+        )
+        .await?;
+        progress.advance(1, &file.filename).await;
+
+        let preview = share::pack::preview(&archive).await?;
+        if preview.needs_curseforge_key && cf_key.is_none() {
+            return Err(Error::msg(
+                "CurseForge is off in this build, so what this pack holds cannot be looked up",
+            ));
+        }
+
+        let display_name = name
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| project.name.clone());
+
+        let inst = instance::create(
+            &state.paths,
+            display_name,
+            preview.mc_version,
+            preview.loader,
+            preview.loader_version,
+        )
+        .await?;
+        Ok((inst, preview.format))
+    }
     .await;
-
-    if let Err(e) = downloaded {
-        state.clear_cancel(progress.id());
-        progress.fail(&e.to_string()).await;
-        return Err(e);
-    }
-    progress.advance(1, &file.filename).await;
-
-    let preview = share::pack::preview(&archive).await?;
-    if preview.needs_curseforge_key && cf_key.is_none() {
-        state.clear_cancel(progress.id());
-        let e = Error::msg(
-            "CurseForge is off in this build, so what this pack holds cannot be looked up",
-        );
-        progress.fail(&e.to_string()).await;
-        return Err(e);
-    }
-
-    let display_name = name
-        .map(|n| n.trim().to_string())
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| project.name.clone());
-
-    let mut inst = instance::create(
-        &state.paths,
-        display_name,
-        preview.mc_version,
-        preview.loader,
-        preview.loader_version,
-    )
-    .await?;
+    let (mut inst, format) = match made {
+        Ok(made) => made,
+        Err(e) => {
+            state.clear_cancel(progress.id());
+            progress.fail(&e.to_string()).await;
+            return Err(e);
+        }
+    };
 
     // Both halves, exactly as a pack file the user picked themselves gets. A
     // `.geodepack` can be published on a provider like any other pack, and
@@ -1328,7 +1332,7 @@ pub async fn install_modpack(
     ));
     // And which files are the pack's rather than the player's, which is the
     // only thing a later update has to tell them apart by.
-    instance::pack_update::record_what_arrived(&state.paths, &mut inst, &archive, &preview.format)
+    instance::pack_update::record_what_arrived(&state.paths, &mut inst, &archive, &format)
         .await;
 
     state.clear_cancel(progress.id());
@@ -1851,25 +1855,27 @@ pub async fn build_plan(
     let progress = Progress::new(crate::desktop::sink(app), format!("plan-build:{id}"));
     state.register_cancel(progress.id(), progress.cancel_flag());
 
-    let (resolution, chosen) = resolved_target(
-        &state,
-        &plan,
-        &loader,
-        &game_version,
-        cf_key.as_deref(),
-        &progress,
-    )
-    .await?;
-
-    let result = crate::plan::build::build(
-        &state.http,
-        &state.paths,
-        &plan,
-        &resolution.targets[chosen],
-        name,
-        cf_key.as_deref(),
-        &progress,
-    )
+    let result = async {
+        let (resolution, chosen) = resolved_target(
+            &state,
+            &plan,
+            &loader,
+            &game_version,
+            cf_key.as_deref(),
+            &progress,
+        )
+        .await?;
+        crate::plan::build::build(
+            &state.http,
+            &state.paths,
+            &plan,
+            &resolution.targets[chosen],
+            name,
+            cf_key.as_deref(),
+            &progress,
+        )
+        .await
+    }
     .await;
 
     state.clear_cancel(progress.id());
@@ -2150,25 +2156,27 @@ pub async fn create_server_from_plan(
     let progress = Progress::new(crate::desktop::sink(app), format!("plan-server:{id}"));
     state.register_cancel(progress.id(), progress.cancel_flag());
 
-    let (resolution, chosen) = resolved_target(
-        &state,
-        &plan,
-        &loader,
-        &game_version,
-        cf_key.as_deref(),
-        &progress,
-    )
-    .await?;
-
-    let result = crate::server::from_plan::from_plan(
-        &state.http,
-        &state.paths,
-        &plan,
-        &resolution.targets[chosen],
-        name,
-        cf_key.as_deref(),
-        &progress,
-    )
+    let result = async {
+        let (resolution, chosen) = resolved_target(
+            &state,
+            &plan,
+            &loader,
+            &game_version,
+            cf_key.as_deref(),
+            &progress,
+        )
+        .await?;
+        crate::server::from_plan::from_plan(
+            &state.http,
+            &state.paths,
+            &plan,
+            &resolution.targets[chosen],
+            name,
+            cf_key.as_deref(),
+            &progress,
+        )
+        .await
+    }
     .await;
 
     state.clear_cancel(progress.id());
@@ -5602,6 +5610,27 @@ mod tests {
 
     use super::*;
     use crate::instance::jar::tests::fabric_jar;
+
+    /// An install is on the list `restart_would_interrupt` reads from when it is
+    /// registered until it is cleared. A `?` between the two leaves it there,
+    /// and Geode then refuses to update itself for an install that ended long
+    /// ago. What may fail goes in a block whose result is looked at after.
+    #[test]
+    fn no_command_gives_up_with_its_install_still_listed() {
+        // In two pieces, or this would find itself.
+        let listing = concat!("state.register_", "cancel(");
+        let mut seen = 0;
+        for after in include_str!("commands.rs").split(listing).skip(1) {
+            seen += 1;
+            let command = after.split("\n}").next().unwrap();
+            let (listed, _) = command.rsplit_once("state.clear_cancel(").expect("never cleared");
+            for line in listed.lines() {
+                let own = line.starts_with("    ") && !line.starts_with("     ");
+                assert!(!(own && line.ends_with("?;")), "leaves its install listed: {line}");
+            }
+        }
+        assert!(seen > 20, "found {seen}");
+    }
 
     /// A re-target, a duplicate or a delete is a job of minutes on files the
     /// game would open, so it and a launch each keep the other out for as long
