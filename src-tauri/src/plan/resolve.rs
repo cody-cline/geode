@@ -586,7 +586,10 @@ pub async fn resolve(
                 provider: plan_mod.provider.clone(),
                 project_id: plan_mod.project_id.clone(),
                 name: plan_mod.name.clone(),
-                reason: "publishes no downloadable file for any loader".into(),
+                reason: match &plan_mod.version {
+                    Some(v) => format!("version {} has no file a plan can use", v.number),
+                    None => "publishes no downloadable file for any loader".into(),
+                },
             }),
             Ok(support) => resolved.push((plan_mod, support)),
             Err(e) => unresolved.push(UnresolvedMod {
@@ -638,10 +641,11 @@ async fn support_for(
     curseforge_key: Option<&str>,
 ) -> (PlanMod, Result<Support>) {
     let result = cache
-        .support(
+        .support_of(
             client,
             &plan_mod.provider,
             &plan_mod.project_id,
+            plan_mod.version.as_ref().map(|v| v.id.as_str()),
             curseforge_key,
         )
         .await;
@@ -654,8 +658,11 @@ async fn support_for(
 /// lot — without this, a 40-mod plan would spend 40 requests to answer a
 /// question that changed for one of them.
 pub struct SupportCache {
-    inner: RwLock<HashMap<(String, String), (Instant, Support)>>,
+    inner: RwLock<HashMap<SupportKey, (Instant, Support)>>,
 }
+
+/// A provider, a project, and one version of it where only that one counts.
+type SupportKey = (String, String, Option<String>);
 
 /// Long enough that editing a plan is instant, short enough that a mod
 /// publishing a new build shows up within one sitting.
@@ -683,16 +690,45 @@ impl SupportCache {
         project_id: &str,
         curseforge_key: Option<&str>,
     ) -> Result<Support> {
-        let key = (provider.to_ascii_lowercase(), project_id.to_string());
+        self.support_of(client, provider, project_id, None, curseforge_key)
+            .await
+    }
+
+    /// The same, or what one version of it supports: a mod with a version
+    /// picked runs where that file does and nowhere else.
+    async fn support_of(
+        &self,
+        client: &reqwest::Client,
+        provider: &str,
+        project_id: &str,
+        version_id: Option<&str>,
+        curseforge_key: Option<&str>,
+    ) -> Result<Support> {
+        let key = (
+            provider.to_ascii_lowercase(),
+            project_id.to_string(),
+            version_id.map(str::to_string),
+        );
         if let Some(hit) = self.get(&key).await {
             return Ok(hit);
         }
         let parsed = Provider::parse(provider)
             .ok_or_else(|| crate::error::Error::msg("unknown provider"))?;
-        // Everything the project has ever shipped, not a recent page of it:
-        // what a plan can target is defined by the whole history.
-        let pairs = providers::support_pairs(client, parsed, project_id, curseforge_key).await?;
-        let support = Support::from_pairs(pairs);
+        let support = match version_id {
+            Some(id) => Support::from_versions(&[providers::version(
+                client,
+                parsed,
+                project_id,
+                id,
+                curseforge_key,
+            )
+            .await?]),
+            // Everything the project has ever shipped, not a recent page of it:
+            // what a plan can target is defined by the whole history.
+            None => Support::from_pairs(
+                providers::support_pairs(client, parsed, project_id, curseforge_key).await?,
+            ),
+        };
         self.put(key, support.clone()).await;
         Ok(support)
     }
@@ -702,19 +738,19 @@ impl SupportCache {
     #[cfg(test)]
     pub(crate) async fn seed(&self, provider: &str, project_id: &str, support: Support) {
         self.put(
-            (provider.to_ascii_lowercase(), project_id.to_string()),
+            (provider.to_ascii_lowercase(), project_id.to_string(), None),
             support,
         )
         .await;
     }
 
-    async fn get(&self, key: &(String, String)) -> Option<Support> {
+    async fn get(&self, key: &SupportKey) -> Option<Support> {
         let map = self.inner.read().await;
         let (at, support) = map.get(key)?;
         (at.elapsed() < TTL).then(|| support.clone())
     }
 
-    async fn put(&self, key: (String, String), support: Support) {
+    async fn put(&self, key: SupportKey, support: Support) {
         self.inner
             .write()
             .await
@@ -749,6 +785,7 @@ mod tests {
             name: name.into(),
             slug: None,
             icon_url: None,
+            version: None,
         }
     }
 
@@ -1098,6 +1135,45 @@ mod tests {
             published.sort_unstable();
             assert_eq!(offered, published, "a plan of {names:?}");
         }
+    }
+
+    /// A picked version is the file that will be installed, so a target only
+    /// some other version of the mod runs on is one this mod is missing from.
+    #[tokio::test]
+    async fn a_picked_version_runs_only_where_that_version_does() {
+        let cache = SupportCache::new();
+        let all = support(&[("neoforge", "1.21.1"), ("forge", "1.20.1")]);
+        cache.seed("modrinth", "create", all.clone()).await;
+        cache.seed("modrinth", "other", all).await;
+        cache
+            .put(
+                ("modrinth".into(), "create".into(), Some("old".into())),
+                support(&[("forge", "1.20.1")]),
+            )
+            .await;
+        let mut create = plan_mod("create");
+        create.version = Some(crate::plan::PlanVersion {
+            id: "old".into(),
+            number: "0.5.1".into(),
+        });
+
+        let found = resolve(
+            &reqwest::Client::new(),
+            &[create, plan_mod("other")],
+            &none(),
+            &empty_matrix(),
+            &cache,
+            None,
+            &Progress::silent("test"),
+        )
+        .await
+        .unwrap();
+        let missing: Vec<(&str, usize)> = found
+            .targets
+            .iter()
+            .map(|t| (t.loader.as_str(), t.missing))
+            .collect();
+        assert_eq!(missing, [("forge", 0), ("neoforge", 1)]);
     }
 
     #[test]

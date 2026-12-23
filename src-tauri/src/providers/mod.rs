@@ -510,6 +510,32 @@ pub async fn versions(
     }
 }
 
+/// One version of a project, by its id.
+///
+/// Asked for by id on CurseForge, whose list is its fifty newest files.
+pub async fn version(
+    client: &reqwest::Client,
+    provider: Provider,
+    project_id: &str,
+    version_id: &str,
+    curseforge_key: Option<&str>,
+) -> Result<Version> {
+    let gone = || crate::error::Error::msg("the version picked for it is no longer available");
+    if provider == Provider::CurseForge {
+        let key = curseforge_key.ok_or_else(|| {
+            crate::error::Error::msg("CurseForge is off in this build, so it cannot be asked")
+        })?;
+        let project = project_id.parse().map_err(|_| gone())?;
+        let file = version_id.parse().map_err(|_| gone())?;
+        return curseforge::file(client, project, file, key).await;
+    }
+    versions(client, provider, project_id, None, None, curseforge_key)
+        .await?
+        .into_iter()
+        .find(|v| v.id == version_id)
+        .ok_or_else(gone)
+}
+
 /// The (loader, game version) pairs a version list actually has files behind.
 ///
 /// Pairs, never the two arrays separately: a project listing both Fabric and

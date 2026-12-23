@@ -23,6 +23,9 @@ use super::PlanMod;
 
 /// Rewrite every CurseForge mod that turns out to also live on Modrinth.
 ///
+/// Except one with a version picked: that is a CurseForge file, and Modrinth
+/// has no version by its id.
+///
 /// Best-effort by design: a lookup that fails, or a mod that genuinely only
 /// exists on CurseForge, keeps the identity it came with. Being offline should
 /// cost you the upgrade, not the edit.
@@ -30,7 +33,7 @@ pub async fn prefer_modrinth(client: &reqwest::Client, mods: &mut [PlanMod], cac
     let pending: Vec<usize> = mods
         .iter()
         .enumerate()
-        .filter(|(_, m)| m.provider.eq_ignore_ascii_case("curseforge"))
+        .filter(|(_, m)| m.provider.eq_ignore_ascii_case("curseforge") && m.version.is_none())
         .map(|(i, _)| i)
         .collect();
     if pending.is_empty() {
@@ -175,6 +178,7 @@ mod tests {
             name: name.into(),
             slug: Some(slug.into()),
             icon_url: None,
+            version: None,
         }
     }
 
@@ -245,6 +249,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_curseforge_mod_with_a_version_picked_stays_on_curseforge() {
+        let cache = TwinCache::new();
+        let twin = PlanMod::from_project(&modrinth("create", "Create"));
+        let plain = cf("create", "Create");
+        cache.put(&plain, Some(twin.clone())).await;
+        let mut picked = plain.clone();
+        picked.version = Some(crate::plan::PlanVersion {
+            id: "5838779".into(),
+            number: "0.5.1".into(),
+        });
+
+        let mut mods = vec![plain, picked.clone()];
+        prefer_modrinth(&crate::net::client(), &mut mods, &cache).await;
+        assert_eq!(mods, [twin, picked]);
+    }
+
+    #[tokio::test]
     async fn a_plan_with_no_curseforge_mods_needs_no_lookups() {
         let mut mods = vec![PlanMod {
             provider: "modrinth".into(),
@@ -252,6 +273,7 @@ mod tests {
             name: "Sodium".into(),
             slug: Some("sodium".into()),
             icon_url: None,
+            version: None,
         }];
         let before = mods.clone();
         let cache = TwinCache::new();

@@ -948,6 +948,9 @@ pub(crate) fn folder_for(
 /// the cost of a network round trip per mod. A plan does not list one — the
 /// same plan built as an instance walks them in [`crate::plan::build`] — so a
 /// server built from a plan gets the mods the plan names and nothing else.
+///
+/// `picked` is the version somebody chose for this mod in a plan; without one
+/// it is the newest for this loader and Minecraft version.
 #[allow(clippy::too_many_arguments)] // one mod's coordinates, travelling together
 pub(crate) async fn install_one(
     client: &reqwest::Client,
@@ -955,6 +958,7 @@ pub(crate) async fn install_one(
     server: &mut Server,
     provider: &str,
     project_id: &str,
+    picked: Option<&str>,
     loader: &str,
     game_version: &str,
     curseforge_key: Option<&str>,
@@ -966,15 +970,22 @@ pub(crate) async fn install_one(
     let project = providers::project(client, provider, project_id, curseforge_key).await?;
     let kind = folder_for(&project);
 
-    let versions = providers::versions(
-        client,
-        provider,
-        project_id,
-        Some(game_version),
-        Some(loader),
-        curseforge_key,
-    )
-    .await?;
+    let versions = match picked {
+        Some(id) => {
+            vec![providers::version(client, provider, project_id, id, curseforge_key).await?]
+        }
+        None => {
+            providers::versions(
+                client,
+                provider,
+                project_id,
+                Some(game_version),
+                Some(loader),
+                curseforge_key,
+            )
+            .await?
+        }
+    };
     let best = crate::install::content::pick_best(&versions)
         .ok_or_else(|| Error::msg(format!("no build for {loader} {game_version}")))?;
 

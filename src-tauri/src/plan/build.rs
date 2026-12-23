@@ -160,6 +160,7 @@ pub async fn build(
             &target.loader,
             &fit.provider,
             &fit.project_id,
+            plan.picked(&fit.provider, &fit.project_id),
             &game_version,
             curseforge_key,
             progress,
@@ -265,6 +266,33 @@ pub(crate) async fn newest_file_for(
     Ok(None)
 }
 
+/// The same answer for a mod with a version picked: that version, and which of
+/// the loaders it could run through here it is built for.
+async fn picked_file(
+    client: &reqwest::Client,
+    fit: Fit,
+    target_loader: &str,
+    provider: &str,
+    project_id: &str,
+    version_id: &str,
+    curseforge_key: Option<&str>,
+) -> Result<Option<(Project, Version, &'static str)>> {
+    let provider = Provider::parse(provider).ok_or_else(|| Error::msg("unknown provider"))?;
+    let version =
+        providers::version(client, provider, project_id, version_id, curseforge_key).await?;
+    let Some(loader) = built_for(&version.loaders, fit, target_loader) else {
+        return Ok(None);
+    };
+    let project = providers::project(client, provider, project_id, curseforge_key).await?;
+    Ok(Some((project, version, loader)))
+}
+
+fn built_for(loaders: &[String], fit: Fit, target_loader: &str) -> Option<&'static str> {
+    loaders_to_try(fit, target_loader)
+        .into_iter()
+        .find(|want| loaders.iter().any(|l| l.eq_ignore_ascii_case(want)))
+}
+
 #[allow(clippy::too_many_arguments)] // one mod's coordinates, travelling together
 async fn install_one(
     client: &reqwest::Client,
@@ -274,20 +302,29 @@ async fn install_one(
     target_loader: &str,
     provider: &str,
     project_id: &str,
+    picked: Option<&str>,
     game_version: &str,
     curseforge_key: Option<&str>,
     progress: &Progress,
 ) -> Result<Vec<String>> {
-    let found = file_for(
-        client,
-        fit,
-        target_loader,
-        provider,
-        project_id,
-        game_version,
-        curseforge_key,
-    )
-    .await?;
+    let found = match picked {
+        Some(id) => {
+            picked_file(client, fit, target_loader, provider, project_id, id, curseforge_key)
+                .await?
+        }
+        None => {
+            file_for(
+                client,
+                fit,
+                target_loader,
+                provider,
+                project_id,
+                game_version,
+                curseforge_key,
+            )
+            .await?
+        }
+    };
     let Some((project, version, loader)) = found else {
         return Err(Error::msg(format!(
             "no installable build for Minecraft {game_version}"
@@ -338,5 +375,17 @@ mod tests {
         // The resolver counts a Fabric-only mod as native on Quilt, so the
         // install has to be able to actually find that file.
         assert_eq!(loaders_to_try(Fit::Native, "quilt"), vec!["quilt", "fabric"]);
+    }
+
+    /// Its dependencies are looked up for the loader named here, so a picked
+    /// Fabric file going onto NeoForge through Connector must say Fabric.
+    #[test]
+    fn a_picked_file_says_which_loader_it_is_built_for() {
+        let on = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let both = on(&["fabric", "neoforge"]);
+        assert_eq!(built_for(&both, Fit::Native, "neoforge"), Some("neoforge"));
+        assert_eq!(built_for(&both, Fit::Connector, "neoforge"), Some("fabric"));
+        assert_eq!(built_for(&on(&["Fabric"]), Fit::Native, "quilt"), Some("fabric"));
+        assert_eq!(built_for(&on(&["forge"]), Fit::Native, "neoforge"), None);
     }
 }

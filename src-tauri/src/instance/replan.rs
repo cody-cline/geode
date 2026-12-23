@@ -97,6 +97,7 @@ pub fn versionless(
                     name: item.name.clone(),
                     slug: item.slug.clone(),
                     icon_url: item.icon_url.clone(),
+                    version: None,
                 };
                 if item.ignore_game_version {
                     // Through `key` rather than by hand, so this and the
@@ -204,6 +205,7 @@ mod tests {
                 name: "Sodium".into(),
                 slug: Some("sodium".into()),
                 icon_url: Some("https://example.invalid/sodium.png".into()),
+                version: None,
             }]
         );
     }

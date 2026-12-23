@@ -21,9 +21,9 @@ use crate::paths::Paths;
 
 /// One mod in a plan: an identity, and enough to draw a row for it.
 ///
-/// Deliberately carries no version. A plan that pinned versions would be an
-/// instance with extra steps, and would go stale the moment either the mod or
-/// the plan's target moved.
+/// Carries no version unless somebody picked one. A plan that pinned them by
+/// itself would be an instance with extra steps, and would go stale the moment
+/// either the mod or the plan's target moved.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanMod {
@@ -35,6 +35,19 @@ pub struct PlanMod {
     pub slug: Option<String>,
     #[serde(default)]
     pub icon_url: Option<String>,
+    /// The one version of it to use, where somebody picked one. It is then the
+    /// only file the targets are ranked by and the one a build installs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<PlanVersion>,
+}
+
+/// A version picked for a mod: what to ask its provider for, and what to call
+/// it on screen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanVersion {
+    pub id: String,
+    pub number: String,
 }
 
 impl PlanMod {
@@ -51,6 +64,7 @@ impl PlanMod {
             name: project.name.clone(),
             slug: Some(project.slug.clone()),
             icon_url: project.icon_url.clone(),
+            version: None,
         }
     }
 }
@@ -88,6 +102,15 @@ impl Plan {
     pub fn dedupe(&mut self) {
         let mut seen = std::collections::HashSet::new();
         self.mods.retain(|m| seen.insert(m.key()));
+    }
+
+    /// The id of the version picked for one of its mods.
+    pub fn picked(&self, provider: &str, project_id: &str) -> Option<&str> {
+        self.mods
+            .iter()
+            .find(|m| m.provider.eq_ignore_ascii_case(provider) && m.project_id == project_id)
+            .and_then(|m| m.version.as_ref())
+            .map(|v| v.id.as_str())
     }
 
     pub async fn save(&self, paths: &Paths) -> Result<()> {
@@ -194,7 +217,30 @@ mod tests {
             name: id.into(),
             slug: None,
             icon_url: None,
+            version: None,
         }
+    }
+
+    /// Plans saved before a version could be picked have no such field, and
+    /// one with nothing picked is still written without it.
+    #[tokio::test]
+    async fn a_picked_version_is_kept_and_an_older_plan_still_reads() {
+        let old = r#"{"provider":"modrinth","projectId":"AAA","name":"A"}"#;
+        let mut one: PlanMod = serde_json::from_str(old).unwrap();
+        assert_eq!(one.version, None);
+        assert!(!serde_json::to_string(&one).unwrap().contains("version"));
+
+        let scratch = crate::paths::Scratch::new("plan-picked-version");
+        one.version = Some(PlanVersion {
+            id: "v1".into(),
+            number: "1.0".into(),
+        });
+        let mut plan = Plan::new("Test".into());
+        plan.mods = vec![one, plan_mod("modrinth", "BBB")];
+        let plan = save(&scratch.paths, plan).await.unwrap();
+        let plan = load(&scratch.paths, &plan.id).await.unwrap();
+        assert_eq!(plan.picked("Modrinth", "AAA"), Some("v1"));
+        assert_eq!(plan.picked("modrinth", "BBB"), None);
     }
 
     #[test]

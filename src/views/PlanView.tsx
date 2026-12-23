@@ -29,6 +29,7 @@ import {
   inTurn,
   lastPicked,
   modKey,
+  pickVersion,
   openScreens,
   planModFromProject,
   putBack,
@@ -40,6 +41,7 @@ import { useStore } from "../lib/store";
 import { LOADERS } from "../lib/types";
 import type {
   Fit,
+  Loader,
   ModFit,
   Plan,
   PlanMod,
@@ -312,6 +314,22 @@ export default function PlanView({ id }: { id: string }) {
   );
 
   const target: PlanTarget | undefined = resolution?.targets[chosen];
+
+  const openedKey = opened && `${opened.provider}:${opened.id}`;
+  const openedMod = plan?.mods.find((m) => modKey(m) === openedKey);
+  const openedFit = target?.fits.find((f) => modKey(f) === openedKey)?.fit;
+  // Through Connector it is the mod's Fabric builds that run here.
+  const openedLoader =
+    openedFit === "connector" || openedFit === "connectorNear"
+      ? "fabric"
+      : target?.loader;
+  const openedTarget = useMemo(
+    () =>
+      openedLoader && target
+        ? { loader: openedLoader as Loader, mcVersion: target.gameVersion }
+        : undefined,
+    [openedLoader, target?.gameVersion],
+  );
 
   // Ranked again, the chosen card can be far down a long list: bring it into
   // view there, or the pick looks forgotten. Only on a new ranking, since a
@@ -633,6 +651,11 @@ export default function PlanView({ id }: { id: string }) {
                   <span className={styles.rowText}>
                     {/* The click bubbles to the row; the button is for the keyboard. */}
                     <button className={styles.rowName}>{mod.name}</button>
+                    {mod.version && (
+                      <span className={styles.rowWhere}>
+                        Version {mod.version.number}, picked by you
+                      </span>
+                    )}
                     {verdict && fit === "missing" && (
                       <span className={styles.rowWhere}>
                         {verdict.elsewhere && verdict.elsewhere.length > 0
@@ -874,8 +897,17 @@ export default function PlanView({ id }: { id: string }) {
           project={opened}
           onClose={closeMod}
           onRequestInstall={(project) => addMods([planModFromProject(project)])}
+          target={openedTarget}
           planMode
-          added={present.has(`${opened.provider}:${opened.id}`)}
+          added={Boolean(openedMod)}
+          picked={openedMod?.version}
+          onPickVersion={
+            openedMod &&
+            ((version) => {
+              const next = pickVersion(plan, modKey(openedMod), version);
+              if (next) void commit(next, true);
+            })
+          }
         />
       )}
     </>

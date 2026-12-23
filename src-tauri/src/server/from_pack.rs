@@ -90,6 +90,7 @@ pub async fn from_modpack(
             &mut server,
             &entry.provider,
             &entry.project_id,
+            None,
             loader,
             &contents.mc_version,
             curseforge_key,

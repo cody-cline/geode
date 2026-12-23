@@ -15,6 +15,7 @@ import {
   editPlan,
   inTurn,
   openScreens,
+  pickVersion,
   putBack,
   targetKey,
 } from "./plan.ts";
@@ -180,4 +181,20 @@ test("the plan screen holds the pick by name, and saves in turn", async () => {
   // a save that landed after the delete would write the plan back.
   const list = await readFile(new URL("../views/Plans.tsx", import.meta.url), "utf8");
   assert.match(list, /await inTurn\(plan\.id, \(\) => api\.deletePlan\(plan\.id\)\);\s*lastPicked\.delete\(plan\.id\);/);
+});
+
+test("picking a version changes that mod alone, and picking none undoes it", () => {
+  const create = { provider: "modrinth", projectId: "create", name: "Create" };
+  const jade = { provider: "modrinth", projectId: "jade", name: "Jade" };
+  const plan = { id: "p", mods: [create, jade] };
+  const old = { id: "abc", number: "0.5.1" };
+
+  const picked = pickVersion(plan, "modrinth:create", old);
+  assert.deepEqual(picked.mods, [{ ...create, version: old }, jade]);
+  assert.equal(pickVersion(picked, "modrinth:create", null).mods[0].version, null);
+
+  // Nothing to save: it is on that version already, or not on the plan.
+  assert.equal(pickVersion(picked, "modrinth:create", { ...old }), null);
+  assert.equal(pickVersion(plan, "modrinth:create", null), null);
+  assert.equal(pickVersion(plan, "modrinth:gone", old), null);
 });

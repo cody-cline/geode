@@ -1,4 +1,10 @@
-import type { Plan, PlanMod, PlanTarget, Project } from "./types";
+import type {
+  Plan,
+  PlanMod,
+  PlanTarget,
+  PlanVersion,
+  Project,
+} from "./types";
 
 /** Identity for a plan entry — the same key the backend de-duplicates on. */
 export function modKey(mod: { provider: string; projectId: string }): string {
@@ -24,7 +30,7 @@ export function chosenTarget(
  * not put it back to the recommended one.
  *
  * Keyed by id, for the session only, as `InstanceView` keeps its last tab. Not
- * saved with the plan, which is defined by having no version of its own.
+ * saved with the plan, which has no Minecraft version of its own.
  */
 export const lastPicked = new Map<string, string>();
 
@@ -61,6 +67,20 @@ export function putBack(plan: Plan, mod: PlanMod, index: number): Plan | null {
   const mods = [...plan.mods];
   mods.splice(index, 0, mod);
   return { ...plan, mods };
+}
+
+/** Holds a mod to one version, or with null goes back to the newest that fits. */
+export function pickVersion(
+  plan: Plan,
+  key: string,
+  version: PlanVersion | null,
+): Plan | null {
+  const mod = plan.mods.find((m) => modKey(m) === key);
+  if (!mod || (mod.version?.id ?? null) === (version?.id ?? null)) return null;
+  return {
+    ...plan,
+    mods: plan.mods.map((m) => (m === mod ? { ...m, version } : m)),
+  };
 }
 
 export interface PlanScreen {
@@ -101,8 +121,7 @@ export async function editPlan(
  * A search hit as a plan entry.
  *
  * Deliberately drops everything version-shaped. A plan records *which* mods,
- * and pinning a version here would quietly give it the one thing it is defined
- * by not having.
+ * and a version is on one only where somebody picked it.
  */
 export function planModFromProject(project: Project): PlanMod {
   return {

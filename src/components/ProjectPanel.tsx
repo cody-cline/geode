@@ -29,9 +29,21 @@ import {
   relativeTime,
   titleCase,
 } from "../lib/format";
-import type { Instance, Project, ProjectVersion, Provider } from "../lib/types";
+import { LOADERS } from "../lib/types";
+import type {
+  Instance,
+  PlanVersion,
+  Project,
+  ProjectVersion,
+  Provider,
+} from "../lib/types";
 
 import styles from "./ProjectPanel.module.css";
+
+/** Loaders have fixed capitalisation ("NeoForge"), so never title-case them. */
+function loaderLabel(id: string): string {
+  return LOADERS.find((l) => l.id === id)?.label ?? titleCase(id);
+}
 
 export default function ProjectPanel({
   project,
@@ -43,10 +55,12 @@ export default function ProjectPanel({
   installedInstance,
   planMode,
   added,
+  picked,
+  onPickVersion,
 }: {
   project: Project;
   /** Only used to scope the version list; never an install destination. */
-  target?: Instance;
+  target?: Pick<Instance, "mcVersion" | "loader">;
   onClose: () => void;
   onRequestInstall: (project: Project, versionId?: string) => void;
   /** Modpacks only: host it rather than play it. Absent where that can't apply. */
@@ -55,10 +69,14 @@ export default function ProjectPanel({
   directInstall?: boolean;
   /** For modpacks: the instance this pack already built, if any. */
   installedInstance?: Instance;
-  /** Filling a plan: the mod is added whole, without picking a version. */
+  /** Filling a plan: the mod is added whole, and a version is picked after. */
   planMode?: boolean;
   /** Already on the plan's list. */
   added?: boolean;
+  /** The version the plan holds this mod to, if it does. */
+  picked?: PlanVersion | null;
+  /** On the plan's own list: use this version, or with null the newest. */
+  onPickVersion?: (version: PlanVersion | null) => void;
 }) {
 
   // A merged card can be installed from either platform.
@@ -91,6 +109,8 @@ export default function ProjectPanel({
    * answer that makes somebody stop looking.
    */
   const [versionsFailed, setVersionsFailed] = useState<string | null>(null);
+  /** Nothing fits the plan's target, so the list is of what fits elsewhere. */
+  const [elsewhere, setElsewhere] = useState(false);
   const [descriptionAsked, setDescriptionAsked] = useState(0);
   const [versionsAsked, setVersionsAsked] = useState(0);
   const [tab, setTab] = useState<"about" | "versions">("about");
@@ -120,21 +140,32 @@ export default function ProjectPanel({
     let cancelled = false;
     setVersions(null);
     setVersionsFailed(null);
+    setElsewhere(false);
 
     const loader =
       project.kind === "mod" && target && target.loader !== "vanilla"
         ? target.loader
         : null;
 
-    api
-      .getProjectVersions(source.provider, source.id, target?.mcVersion ?? null, loader)
-      .then((list) => !cancelled && setVersions(list))
-      .catch((e) => !cancelled && setVersionsFailed(errorMessage(e)));
+    const read = async () => {
+      let list = await api.getProjectVersions(
+        source.provider,
+        source.id,
+        target?.mcVersion ?? null,
+        loader,
+      );
+      const wider = planMode && target && list.length === 0;
+      if (wider) list = await api.getProjectVersions(source.provider, source.id);
+      if (cancelled) return;
+      setElsewhere(Boolean(wider));
+      setVersions(list);
+    };
+    read().catch((e) => !cancelled && setVersionsFailed(errorMessage(e)));
 
     return () => {
       cancelled = true;
     };
-  }, [source, target, project.kind, versionsAsked]);
+  }, [source, target, planMode, project.kind, versionsAsked]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -325,7 +356,16 @@ export default function ProjectPanel({
             </>
           ) : planMode ? (
             added ? (
-              <span className={styles.installedTag}>Already on the plan</span>
+              <>
+                <span className={styles.installedTag}>
+                  {picked ? `On the plan at ${picked.number}` : "Already on the plan"}
+                </span>
+                {picked && onPickVersion && (
+                  <button className="btn" onClick={() => onPickVersion(null)}>
+                    Use the newest instead
+                  </button>
+                )}
+              </>
             ) : (
               <button
                 className="btn btn-primary"
@@ -476,6 +516,12 @@ export default function ProjectPanel({
                   {sharedBlockedReason}
                 </p>
               )}
+              {elsewhere && target && (
+                <p className={styles.muted} style={{ paddingTop: 0 }}>
+                  Nothing for Minecraft {target.mcVersion} on{" "}
+                  {loaderLabel(target.loader)}. These are for other setups.
+                </p>
+              )}
               <ul className={styles.versionList}>
               {versions.map((version) => {
                 const file = version.files.find((f) => f.primary) ?? version.files[0];
@@ -496,6 +542,8 @@ export default function ProjectPanel({
                         </span>
                       </div>
                       <div className={styles.versionMeta}>
+                        {elsewhere &&
+                          `${version.loaders.map(loaderLabel).join(", ")} · `}
                         {version.gameVersions.slice(0, 4).join(", ")}
                         {version.gameVersions.length > 4 && " …"}
                         {version.published && ` · ${relativeTime(version.published)}`}
@@ -534,7 +582,25 @@ export default function ProjectPanel({
                     </div>
                     {isModpack && installedInstance ? (
                       <span className={styles.installedTag}>Installed</span>
-                    ) : planMode ? null : ( // A plan takes the mod, not one of its builds.
+                    ) : planMode ? (
+                      onPickVersion &&
+                      (picked?.id === version.id ? (
+                        <span className={styles.installedTag}>Picked</span>
+                      ) : (
+                        <button
+                          className="btn btn-sm"
+                          onClick={() =>
+                            onPickVersion({
+                              id: version.id,
+                              number: version.versionNumber,
+                            })
+                          }
+                          disabled={Boolean(version.blockedReason)}
+                        >
+                          Use this
+                        </button>
+                      ))
+                    ) : (
                       // A file whose author turned third-party downloads off is
                       // still worth offering: the core looks for that author's
                       // own Modrinth release of the identical bytes, installs

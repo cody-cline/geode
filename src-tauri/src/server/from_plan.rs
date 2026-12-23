@@ -111,6 +111,7 @@ pub async fn from_plan(
             &mut server,
             &fit.provider,
             &fit.project_id,
+            plan.picked(&fit.provider, &fit.project_id),
             &target.loader,
             game,
             curseforge_key,

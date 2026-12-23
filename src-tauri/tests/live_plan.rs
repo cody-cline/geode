@@ -23,7 +23,7 @@ use geode_lib::instance::content::ContentKind;
 use geode_lib::net::{self, Progress};
 use geode_lib::paths::Paths;
 use geode_lib::plan::resolve::{self, Fit, Resolution};
-use geode_lib::plan::{Plan, PlanMod};
+use geode_lib::plan::{Plan, PlanMod, PlanVersion};
 use geode_lib::providers::Provider;
 
 /// A throwaway data directory per test. Named, because these run in parallel in
@@ -46,6 +46,7 @@ fn one_mod(slug: &str) -> PlanMod {
         name: slug.into(),
         slug: Some(slug.into()),
         icon_url: None,
+        version: None,
     }
 }
 
@@ -432,6 +433,103 @@ async fn builds_a_versionless_plan_into_a_real_instance() {
         2,
         "both mods should be tracked with provenance"
     );
+
+    let _ = tokio::fs::remove_dir_all(&paths.root).await;
+}
+
+/// A picked version is the file that lands, in an instance and in a server.
+///
+/// Iris goes in first and needs Sodium, so it brings the newest one with it.
+/// The one picked has to be the only Sodium left afterwards.
+#[tokio::test]
+#[ignore = "hits the network and writes an instance and a server"]
+async fn a_picked_version_is_the_one_installed() {
+    let client = net::client();
+    let paths = scratch_paths("picked");
+    paths.ensure_all().await.expect("scratch dirs");
+    let (loader, game) = ("fabric", "1.21.1");
+
+    let published = geode_lib::providers::versions(
+        &client,
+        Provider::Modrinth,
+        "sodium",
+        Some(game),
+        Some(loader),
+        None,
+    )
+    .await
+    .expect("versions should be readable");
+    let oldest = published.last().expect("Sodium has builds for 1.21.1");
+    let wanted = oldest.primary_file().expect("a file").filename.clone();
+    assert_ne!(
+        wanted,
+        published[0].primary_file().expect("a file").filename,
+        "there has to be a newer one for this to say anything"
+    );
+
+    let mut plan = plan_of(&["iris", "sodium"]);
+    plan.mods[1].version = Some(PlanVersion {
+        id: oldest.id.clone(),
+        number: oldest.version_number.clone(),
+    });
+    let matrix = SupportCache::new().get(&client).await.expect("matrix");
+    let resolution = resolve::resolve(
+        &client,
+        &plan.mods,
+        &HashSet::new(),
+        &matrix,
+        &resolve::SupportCache::new(),
+        None,
+        &Progress::silent("test"),
+    )
+    .await
+    .expect("resolving should succeed");
+    let target = resolution
+        .targets
+        .iter()
+        .find(|t| t.loader == loader && t.game_version == game)
+        .expect("both run on Fabric 1.21.1");
+    assert_eq!(target.missing, 0);
+
+    let sodiums = |dir: std::path::PathBuf| {
+        let mut found: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .filter(|name| name.starts_with("sodium"))
+            .collect();
+        found.sort();
+        found
+    };
+
+    let built = geode_lib::plan::build::build(
+        &client,
+        &paths,
+        &plan,
+        target,
+        None,
+        None,
+        &Progress::silent("test"),
+    )
+    .await
+    .expect("building should succeed");
+    assert!(built.skipped.is_empty(), "{:?}", built.skipped);
+    let mods = paths.game_dir(&built.instance_id).join("mods");
+    assert_eq!(sodiums(mods), std::slice::from_ref(&wanted));
+
+    let served = geode_lib::server::from_plan::from_plan(
+        &client,
+        &paths,
+        &plan,
+        target,
+        None,
+        None,
+        &Progress::silent("test"),
+    )
+    .await
+    .expect("the server should be built");
+    assert!(served.skipped.is_empty(), "{:?}", served.skipped);
+    let run = paths.root.join("servers").join(&served.server_id).join("run");
+    assert_eq!(sodiums(run.join("client-mods")), [wanted]);
 
     let _ = tokio::fs::remove_dir_all(&paths.root).await;
 }

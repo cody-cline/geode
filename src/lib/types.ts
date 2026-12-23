@@ -660,13 +660,21 @@ export interface OnlinePlayers {
 // Plans
 // ---------------------------------------------------------------------------
 
-/** One mod in a plan. Carries no version — that is the point of a plan. */
+/** One mod in a plan. Carries no version unless somebody picked one. */
 export interface PlanMod {
   provider: Provider;
   projectId: string;
   name: string;
   slug?: string | null;
   iconUrl?: string | null;
+  /** The one version to use. Absent, a build takes the newest that fits. */
+  version?: PlanVersion | null;
+}
+
+/** A version picked for a mod on a plan. */
+export interface PlanVersion {
+  id: string;
+  number: string;
 }
 
 export interface Plan {
