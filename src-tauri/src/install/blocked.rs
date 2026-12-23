@@ -301,14 +301,6 @@ mod tests {
         (Progress::new(recorder.clone(), "blocked"), recorder)
     }
 
-    /// A client that cannot reach anything, for proving nothing was asked.
-    fn offline() -> reqwest::Client {
-        reqwest::Client::builder()
-            .proxy(reqwest::Proxy::all("http://127.0.0.1:9").unwrap())
-            .build()
-            .unwrap()
-    }
-
     #[tokio::test]
     async fn a_blocked_file_modrinth_knows_by_hash_comes_from_the_authors_own_release() {
         let (base, asked) = modrinth_answering(200, &version_holding(SHA1));
@@ -439,10 +431,17 @@ mod tests {
             version.blocked_reason = Some("this resource is premium".into());
 
             // Pointed at a Modrinth that would answer with a match if it were
-            // ever asked, so a request that is made cannot pass this test.
+            // ever asked, so a request that is made cannot pass this test. By
+            // a client that can reach it: this used one that could reach
+            // nothing, and so saw nothing asked whatever the code did.
             let (base, asked) = modrinth_answering(200, &version_holding(SHA1));
-            let instead =
-                instead_of(&offline(), &version, BY_HAND, Fallback::at(&base, &progress)).await;
+            let instead = instead_of(
+                &crate::net::client(),
+                &version,
+                BY_HAND,
+                Fallback::at(&base, &progress),
+            )
+            .await;
 
             let Instead::Refused(because) = instead else {
                 panic!("{provider:?} has no author opt-out to work around");
@@ -479,7 +478,13 @@ mod tests {
         let mut version = a_blocked_curseforge_file();
         version.blocked_sha1 = None;
 
-        let instead = instead_of(&offline(), &version, BY_HAND, Fallback::at(&base, &progress)).await;
+        let instead = instead_of(
+            &crate::net::client(),
+            &version,
+            BY_HAND,
+            Fallback::at(&base, &progress),
+        )
+        .await;
 
         let Instead::Refused(because) = instead else {
             panic!("with no hash there is no proof the bytes are the same file");
