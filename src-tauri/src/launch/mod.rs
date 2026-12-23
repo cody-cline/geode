@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use serde::Serialize;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::BufReader;
 
 use crate::auth::store::Session;
 use crate::events::{self, EventSink};
@@ -18,6 +18,8 @@ use crate::instance::Instance;
 use crate::meta::piston::{Argument, VersionJson};
 use crate::meta::Loader;
 use crate::paths::Paths;
+// Not tokio's `lines()`: see there for the two ways that is wrong.
+use crate::server::run::next_line;
 
 pub const LAUNCHER_NAME: &str = "geode";
 
@@ -459,8 +461,8 @@ pub async fn spawn(
         let id = instance.id.clone();
         tokio::spawn(async move {
             let mut parser = log::Log4jParser::new();
-            let mut lines = BufReader::new(out).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
+            let mut out = BufReader::new(out);
+            while let Some(line) = next_line(&mut out).await {
                 for entry in parser.push(&line) {
                     events::emit(&sink, "geode://log", &entry.with_instance(&id));
                 }
@@ -475,8 +477,8 @@ pub async fn spawn(
         let sink = Some(sink.clone());
         let id = instance.id.clone();
         tokio::spawn(async move {
-            let mut lines = BufReader::new(err).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
+            let mut err = BufReader::new(err);
+            while let Some(line) = next_line(&mut err).await {
                 events::emit(&sink, "geode://log", &log::LogEntry::stderr(&id, line));
             }
         });
@@ -630,6 +632,47 @@ mod tests {
                 .any(|(k, v)| k == std::ffi::OsStr::new("GEODE_TOKEN") && v.is_none()),
             "an instance asked for a host's token and got it"
         );
+    }
+
+    /// The game prints what its mods print, in whatever encoding they print it.
+    /// One byte that was not UTF-8 ended the reading of that pipe, and the
+    /// console said nothing more for as long as the game ran.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_byte_that_is_not_utf8_does_not_end_the_games_console() {
+        let scratch = crate::paths::Scratch::new("launch-not-utf8");
+        let recorder = std::sync::Arc::new(crate::events::Recorder::default());
+        let sink: EventSink = recorder.clone();
+        let instance = Instance::new("Loud".into(), "1.21.1".into(), Loader::Vanilla, String::new());
+        let plan = LaunchPlan {
+            java: PathBuf::from("/bin/sh"),
+            args: vec![
+                "-c".into(),
+                r"printf 'caf\351\nplaying\n'; printf 'caf\351\nstill playing\n' >&2".into(),
+            ],
+            game_dir: scratch.paths.game_dir(&instance.id),
+        };
+        spawn(&sink, &scratch.paths, &instance, plan, Default::default()).await.unwrap();
+
+        let printed = || -> Vec<String> {
+            let mut said: Vec<String> = recorder
+                .events()
+                .iter()
+                .filter(|(topic, _)| topic == "geode://log")
+                .map(|(_, entry)| entry["message"].as_str().unwrap().to_string())
+                .collect();
+            said.sort();
+            said
+        };
+        // Each pipe is read by a task of its own, so neither is over when the
+        // process is.
+        for _ in 0..500 {
+            if printed().len() >= 4 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(printed(), ["caf\u{fffd}", "caf\u{fffd}", "playing", "still playing"]);
     }
 
     /// With no wrapper the JVM is the program, exactly as before.
