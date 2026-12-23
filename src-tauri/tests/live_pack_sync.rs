@@ -283,7 +283,7 @@ async fn install_from_modrinth(
         })
         .clone();
 
-    let dir = geode_lib::server::content_dir(paths, &server.id, kind).await;
+    let dir = geode_lib::server::content_dir(paths, &server.id, kind).await.expect("its folder");
     let report = geode_lib::install::content::install_with_dependencies_into(
         client,
         &dir,

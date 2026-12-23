@@ -2450,7 +2450,7 @@ pub async fn server_report(
         {
             continue;
         }
-        let dir = crate::server::content_dir(&state.paths, &id, kind).await;
+        let dir = crate::server::content_dir(&state.paths, &id, kind).await?;
         let items = crate::instance::content::list_in(&dir, &server.content, kind, &state.jars)
             .await
             .unwrap_or_default();
@@ -2847,7 +2847,7 @@ pub async fn list_server_content(
 ) -> Result<Vec<ContentItem>> {
     let kind = parse_kind(&kind)?;
     let server = crate::server::load(&state.paths, &id).await?;
-    let dir = crate::server::content_dir(&state.paths, &id, kind).await;
+    let dir = crate::server::content_dir(&state.paths, &id, kind).await?;
     instance::content::list_in(&dir, &server.content, kind, &state.jars).await
 }
 
@@ -2860,7 +2860,7 @@ pub async fn remove_server_content(
 ) -> Result<()> {
     let kind = parse_kind(&kind)?;
     let mut server = crate::server::load(&state.paths, &id).await?;
-    let dir = crate::server::content_dir(&state.paths, &id, kind).await;
+    let dir = crate::server::content_dir(&state.paths, &id, kind).await?;
     instance::content::remove_in(&dir, &mut server.content, kind, &file).await?;
     server.save(&state.paths).await
 }
@@ -2874,7 +2874,7 @@ pub async fn set_server_content_enabled(
     enabled: bool,
 ) -> Result<String> {
     let kind = parse_kind(&kind)?;
-    let dir = crate::server::content_dir(&state.paths, &id, kind).await;
+    let dir = crate::server::content_dir(&state.paths, &id, kind).await?;
     instance::content::set_enabled_in(&dir, &file, enabled).await
 }
 
@@ -2891,7 +2891,7 @@ pub async fn add_local_server_content(
     files: Vec<String>,
 ) -> Result<usize> {
     let kind = parse_kind(&kind)?;
-    let dir = crate::server::content_dir(&state.paths, &id, kind).await;
+    let dir = crate::server::content_dir(&state.paths, &id, kind).await?;
     tokio::fs::create_dir_all(&dir).await?;
 
     let mut added = 0;
@@ -2979,7 +2979,11 @@ pub async fn link_untracked_server_content(
 
     let mut folders = Vec::new();
     for kind in wanted {
-        folders.push((kind, crate::server::content_dir(&state.paths, &id, kind).await));
+        // The only one that can have no folder is a datapack, and the mods and
+        // plugins are still worth linking without it.
+        if let Ok(dir) = crate::server::content_dir(&state.paths, &id, kind).await {
+            folders.push((kind, dir));
+        }
     }
 
     let result = crate::install::content::link_untracked_in(
@@ -3112,9 +3116,9 @@ pub async fn install_server_content(
         ))
     })?;
 
+    let dir = crate::server::content_dir(&state.paths, &id, kind).await?;
     let progress = Progress::new(crate::desktop::sink(app), format!("server-content:{id}:{project_id}"));
     state.register_cancel(progress.id(), progress.cancel_flag());
-    let dir = crate::server::content_dir(&state.paths, &id, kind).await;
 
     // The same walk an instance gets, from the same code: a mod that needs
     // three others brings the three. The loader is whichever one matched the

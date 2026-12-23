@@ -672,8 +672,8 @@ export default function PlayersTab({ server }: { server: Server }) {
         <p className={styles.warn}>
           <AlertTriangle size={13} />
           Geode has not read this server's list of commands, so it will not offer
-          commands it cannot be sure the server has. Start it once with “Read
-          this server’s commands” on in Settings, or stop it and edit the lists
+          commands it cannot be sure the server has. Start it with “Read this
+          server’s commands” on in Settings, or stop it and edit the lists
           directly.
         </p>
       )}

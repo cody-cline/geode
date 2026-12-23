@@ -263,10 +263,10 @@ pub struct Change {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Online {
-    /// The names, when the reply was in the shape `/list` produces. `None`
-    /// means the reply could not be read — a plugin has replaced `/list`, or
-    /// the server answers in another language — and then `said` is all there
-    /// is to go on.
+    /// The names, when something the server said was in the shape `/list`
+    /// produces. `None` means nothing was — a plugin has replaced `/list`, the
+    /// server answers in another language, or it is older than the reply that
+    /// fits on one line — and then `said` is all there is to go on.
     pub players: Option<Vec<String>>,
     pub said: Vec<String>,
 }
@@ -330,7 +330,7 @@ impl Manager<'_> {
             return Err(Error::msg(
                 "Geode has not seen a `list` command on this server, so it will not \
                  guess at one. The list of commands is read while the server runs — \
-                 start it once with \"Read commands\" on in Settings.",
+                 start it with \"Read this server's commands\" on in Settings.",
             ));
         }
         let said = self.say(id, "list").await?;
@@ -719,8 +719,8 @@ async fn cached_profile(paths: &Paths, id: &str, name: &str) -> Option<Identity>
     }
 
     let path = paths.server_run(id).join("usercache.json");
-    let text = tokio::fs::read_to_string(&path).await.ok()?;
-    let cached: Vec<Cached> = serde_json::from_str(&text).ok()?;
+    let bytes = super::read_server_file(&path).await.ok()?;
+    let cached: Vec<Cached> = serde_json::from_slice(&bytes).ok()?;
     cached.into_iter().find_map(|row| {
         if !row.name.eq_ignore_ascii_case(name) {
             return None;
@@ -739,8 +739,8 @@ async fn cached_profile(paths: &Paths, id: &str, name: &str) -> Option<Identity>
 fn unknown_command(command: &str) -> Error {
     Error::msg(format!(
         "Geode has not seen a `{command}` command on this server, so it will not guess \
-         at one. Stop the server and change the list directly, or start it once with \
-         \"Read commands\" on in Settings so Geode learns what it has."
+         at one. Stop the server and change the list directly, or start it with \
+         \"Read this server's commands\" on in Settings so Geode learns what it has."
     ))
 }
 
@@ -751,6 +751,26 @@ fn unknown_command(command: &str) -> Error {
 pub async fn resolve_online(client: &reqwest::Client, name: &str) -> Result<Identity> {
     let name = check_name(name)?;
     from_mojang(client, &name).await
+}
+
+/// Mojang's answer about `asked`, as something these files can be keyed by.
+///
+/// Held to being a UUID, the way [`cached_profile`] holds its own answer. A
+/// row under anything else is one the server never matches, so the screen
+/// would show somebody whitelisted who still cannot get in.
+fn identified(asked: &str, id: &str, name: String) -> Result<Identity> {
+    let uuid = uuid::Uuid::parse_str(id).map_err(|_| {
+        Error::msg(format!(
+            "Mojang answered about “{asked}” without saying which account it is. Nothing \
+             was changed — try again in a moment."
+        ))
+    })?;
+    Ok(Identity {
+        // Mojang's spelling, not the admin's: this is the name the file should
+        // record, and it is the one the server would have written itself.
+        name,
+        uuid: uuid.to_string(),
+    })
 }
 
 /// Ask Mojang who owns a name.
@@ -784,12 +804,7 @@ async fn from_mojang(client: &reqwest::Client, name: &str) -> Result<Identity> {
         .json()
         .await
         .ctx(format!("reading Mojang's answer about “{name}”"))?;
-    Ok(Identity {
-        // Mojang's spelling, not the admin's: this is the name the file should
-        // record, and it is the one the server would have written itself.
-        name: profile.name,
-        uuid: crate::auth::store::dash_uuid(&profile.id),
-    })
+    identified(name, &profile.id, profile.name)
 }
 
 /// A Minecraft name, or a refusal saying what one looks like.
@@ -919,16 +934,16 @@ fn file(paths: &Paths, id: &str, list: PlayerList) -> PathBuf {
 /// One of the four files, or nothing when the server has never written it.
 async fn read_file(paths: &Paths, id: &str, list: PlayerList) -> Result<Vec<Stored>> {
     let path = file(paths, id, list);
-    let text = match tokio::fs::read_to_string(&path).await {
-        Ok(text) => text,
+    let bytes = match super::read_server_file(&path).await {
+        Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e.into()),
     };
     // An empty file is what a server that has never had an entry leaves.
-    if text.trim().is_empty() {
+    if bytes.iter().all(u8::is_ascii_whitespace) {
         return Ok(Vec::new());
     }
-    serde_json::from_str(&text).map_err(|e| Error::json(list.file_name(), e))
+    serde_json::from_slice(&bytes).map_err(|e| Error::json(list.file_name(), e))
 }
 
 /// Replace one of the four files, whole.
@@ -961,20 +976,31 @@ fn strip_log_prefix(line: &str) -> &str {
 /// Vanilla answers on one line — "There are 2 of a max of 20 players online:
 /// alice, bob" — and so do its forks. Anything else comes back `None`, and the
 /// screen shows the reply instead of a list it invented.
+///
+/// `said` is everything the console produced while the reply was awaited, and
+/// chat is on that console, so a line counts only when it *begins* as the
+/// reply does. Chat has the player in front of it, and Minecraft refuses a
+/// message with a line break in it. A mod that logs a player's text with one
+/// still in it is past helping here: what follows the break is a line like any
+/// other, with whatever front its author gave it.
 pub fn read_online(said: &[String]) -> Option<Vec<String>> {
     const MARKER: &str = "players online:";
     said.iter().find_map(|line| {
-        // Lowercased only to find the marker, and `to_ascii_lowercase` keeps
-        // byte lengths, so the index is still valid in the original.
-        let at = line.to_ascii_lowercase().find(MARKER)? + MARKER.len();
-        Some(
-            line[at..]
-                .split(',')
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-                .map(str::to_string)
-                .collect(),
-        )
+        // Lowercased only to be read, and `to_ascii_lowercase` keeps byte
+        // lengths, so the index is still valid in the original.
+        let lower = line.to_ascii_lowercase();
+        let count = lower.strip_prefix("there are ")?;
+        let count: u32 = count.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?;
+        let at = lower.find(MARKER)? + MARKER.len();
+        let names: Vec<String> = line[at..]
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+            .collect();
+        // Before 1.13 the names come on the next line, where nothing says
+        // they are names. That is a reply to show, not an empty server.
+        (names.is_empty() == (count == 0)).then_some(names)
     })
 }
 
@@ -1732,11 +1758,24 @@ mod tests {
             .await
             .expect_err("nothing may be sent to a server whose commands are unknown");
 
-        assert!(refused.to_string().contains("has not seen"), "{refused}");
+        let unasked = manager(&paths, &servers, &http)
+            .online("survival")
+            .await
+            .expect_err("nor may it be asked who is on");
         assert!(
             typed.try_recv().is_err(),
             "no command should have reached the console"
         );
+
+        // Both send somebody to a switch, so both have to call it what the
+        // screen does.
+        let switch = "Read this server's commands";
+        let screen = include_str!("../../../src/views/ServerView.tsx");
+        assert!(screen.contains(&switch.replace('\'', "&apos;")), "the switch was renamed");
+        for refused in [refused.to_string(), unasked.to_string()] {
+            assert!(refused.contains("has not seen"), "{refused}");
+            assert!(refused.contains(switch), "{refused}");
+        }
     }
 
     /// `/op` has no level argument, so a level asked for while the server runs
@@ -1849,6 +1888,70 @@ mod tests {
 
     // -- reading what the server said --------------------------------------
 
+    /// Chat is on the same console as the reply, and a player can type the
+    /// reply. Whoever that puts under "Online now" gets an Op button, and
+    /// whoever is really on is no longer there to be seen.
+    #[test]
+    fn a_player_cannot_write_the_list_of_who_is_online() {
+        const FORGED: &str = "There are 1 of a max of 20 players online: Mallory";
+        // As vanilla, Paper and Forge write one.
+        for front in [
+            "[12:00:00] [Server thread/INFO]: ",
+            "[12:00:00 INFO]: ",
+            "[02Nov2026 00:26:30.575] [Server thread/INFO] [net.minecraft.server.MinecraftServer/]: ",
+        ] {
+            let real = strip_log_prefix(&format!(
+                "{front}There are 2 of a max of 20 players online: alice, bob"
+            ))
+            .to_string();
+            for said in [
+                format!("<mallory> {FORGED}"),
+                format!("[Not Secure] <mallory> {FORGED}"),
+                format!("* mallory {FORGED}"),
+                // `/say`, and every plugin that puts a rank or a world in
+                // brackets in front of what somebody typed.
+                format!("[mallory] {FORGED}"),
+                format!("[Discord] [mallory]: {FORGED}"),
+                format!("<mallory> x]: {FORGED}"),
+            ] {
+                let forged = strip_log_prefix(&format!("{front}{said}")).to_string();
+                assert_eq!(read_online(std::slice::from_ref(&forged)), None, "{front}{said}");
+                assert_eq!(
+                    read_online(&[forged, real.clone()]),
+                    Some(vec!["alice".to_string(), "bob".to_string()]),
+                    "{front}{said}"
+                );
+            }
+        }
+    }
+
+    /// Arclight colours its console into a pipe as well as a terminal, and ends
+    /// a line's colour at the start of the next one. The `[0m` of that stood in
+    /// front of the log's own front, so the reply no longer began as one.
+    #[tokio::test]
+    async fn a_reply_printed_in_colour_is_still_read() {
+        // As its console configuration prints them, with one name in a colour
+        // of its own.
+        let mut printed: &[u8] = b"\x1b[0m[00:08:10 INFO]: <mallory> hello\n\
+            \x1b[m\x1b[0m[00:08:10 INFO]: There are 2 of a max of 20 players online: alice, \x1b[0;92mbob\x1b[m\n";
+        let mut said = Vec::new();
+        while let Some(line) = crate::server::run::next_line(&mut printed).await {
+            said.push(strip_log_prefix(&line).to_string());
+        }
+        assert_eq!(said[0], "<mallory> hello");
+        assert_eq!(read_online(&said), Some(vec!["alice".to_string(), "bob".to_string()]));
+    }
+
+    /// Before 1.13 the names came on a line of their own, after this one. That
+    /// is not an empty server, and it said it was.
+    #[test]
+    fn a_reply_that_counts_players_and_names_none_is_unreadable_not_empty() {
+        let said = ["There are 2/20 players online:".to_string(), "alice, bob".to_string()];
+        assert_eq!(read_online(&said), None);
+        let nobody = ["There are 0/20 players online:".to_string(), String::new()];
+        assert_eq!(read_online(&nobody), Some(Vec::new()));
+    }
+
     #[test]
     fn the_online_players_are_read_out_of_the_servers_own_answer() {
         let said = vec![
@@ -1885,6 +1988,38 @@ mod tests {
             "Made alice a server operator"
         );
         assert_eq!(strip_log_prefix("plain text"), "plain text");
+    }
+
+    /// What Mojang answers goes in as a key, like what the cache answers, and
+    /// is held to being one for the same reason.
+    #[test]
+    fn an_id_from_mojang_that_is_not_a_uuid_is_refused_rather_than_written() {
+        let who = identified("alice", "069a79f444e94726a5befca90e38aaf5", "Alice".into()).unwrap();
+        assert_eq!(who.uuid, "069a79f4-44e9-4726-a5be-fca90e38aaf5");
+        assert_eq!(who.name, "Alice", "Mojang's spelling is the one the file records");
+
+        for id in ["", "069a79f4", "not an id"] {
+            let said = identified("alice", id, "Alice".into())
+                .expect_err(id)
+                .to_string();
+            assert!(said.contains("alice"), "{said}");
+        }
+    }
+
+    /// A list too big to be one is refused by name. Taking it for an empty one
+    /// would write the next change over everybody in it.
+    #[tokio::test]
+    async fn a_list_too_big_to_be_one_is_refused_and_not_written_over() {
+        let scratch = Scratch::new("players-huge");
+        let paths = scratch.paths.clone();
+        let limit = crate::server::SERVER_FILE_LIMIT as usize;
+        write_run_file(&paths, "survival", "banned-ips.json", &format!("[{}]", " ".repeat(limit))).await;
+
+        let said = read_file(&paths, "survival", PlayerList::IpBans)
+            .await
+            .expect_err("it was read")
+            .to_string();
+        assert!(said.contains("banned-ips.json"), "{said}");
     }
 
     #[test]

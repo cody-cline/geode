@@ -19,7 +19,7 @@ use std::path::Path;
 use std::process::Stdio;
 
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::BufReader;
 
 use crate::error::{Error, Result};
 use crate::net::{Download, Progress};
@@ -156,8 +156,7 @@ async fn pump<R>(
 ) where
     R: tokio::io::AsyncRead + Unpin,
 {
-    let mut lines = reader.as_mut().lines();
-    while let Ok(Some(line)) = lines.next_line().await {
+    while let Some(line) = super::run::next_line(&mut reader).await {
         let line = line.trim().to_string();
         if line.is_empty() {
             continue;
@@ -338,6 +337,20 @@ mod tests {
         // argument file, and those servers must still start.
         assert!(is_loader_jar("forge-1.16.5-36.2.34.jar"));
         assert!(is_loader_jar("neoforge-21.1.95.jar"));
+    }
+
+    /// An installer that fails says why at the end, and a compiler or a git
+    /// under it prints paths in whatever encoding the machine uses. The first
+    /// such byte was the last thing read, so the reason never was.
+    #[tokio::test]
+    async fn a_byte_that_is_not_utf8_does_not_lose_the_reason_it_failed() {
+        let said: &[u8] = b"Compiling in /home/Andr\xe9\nBUILD FAILURE\n";
+        let tail = std::sync::Arc::<std::sync::Mutex<Vec<String>>>::default();
+        pump(Box::pin(BufReader::new(said)), tail.clone(), None).await;
+        assert_eq!(
+            *tail.lock().unwrap(),
+            ["Compiling in /home/Andr\u{fffd}", "BUILD FAILURE"]
+        );
     }
 
     #[test]

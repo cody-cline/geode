@@ -69,7 +69,11 @@ fn agent_jar(paths: &Paths) -> PathBuf {
 }
 
 /// Where a server's tree lives: beside Geode's own record of the server, not in
-/// the run directory, so it never looks like something the server wrote.
+/// the run directory, so no backup or pack takes it for the server's own data.
+///
+/// The one file in that folder Geode does not write itself. The agent writes
+/// it from inside the server's process, where every mod and plugin runs too
+/// and can write it as easily, so [`read`] trusts nothing about it.
 pub fn tree_file(paths: &Paths, id: &str) -> PathBuf {
     paths.server(id).join("commands.json")
 }
@@ -94,6 +98,18 @@ pub async fn agent_arg(paths: &Paths, id: &str) -> Option<String> {
     Some(format!("-javaagent:{jar}={tree}"))
 }
 
+/// Drop the tree an earlier start read, for a start with no probe in it.
+///
+/// Nothing will write another one, so this is what turning the probe off
+/// means. A tree left behind goes on being offered, and it is the one thing
+/// the Players tab decides by: a list of commands from before a plugin was
+/// taken out has it asking the server for a command that is not there.
+pub async fn forget(paths: &Paths, id: &str) {
+    // Nearly always there is none, and nothing else that can go wrong here is
+    // worth more than the start it would stand in the way of.
+    let _ = tokio::fs::remove_file(tree_file(paths, id)).await;
+}
+
 /// Write the agent out if it is missing or stale, and prove it is usable.
 async fn ensure(paths: &Paths) -> Option<PathBuf> {
     let jar = agent_jar(paths);
@@ -110,10 +126,9 @@ async fn ensure(paths: &Paths) -> Option<PathBuf> {
     }
     // Written beside and renamed, so a server can never start against a
     // half-written jar — which the JVM would refuse to open, and refuse
-    // loudly enough to stop the server.
-    let tmp = jar.with_extension("jar.tmp");
-    tokio::fs::write(&tmp, AGENT).await.ok()?;
-    tokio::fs::rename(&tmp, &jar).await.ok()?;
+    // loudly enough to stop the server. Under a name of its own each time,
+    // because two servers starting together both come through here.
+    super::write_atomic(&jar, AGENT).await.ok()?;
 
     opens_as_archive(&jar).then_some(jar)
 }
@@ -140,10 +155,10 @@ fn opens_as_archive(jar: &Path) -> bool {
 /// survives a restart is what makes the console useful before the server is
 /// up, and the agent rewrites it whenever what it sees changes.
 pub async fn read(paths: &Paths, id: &str) -> Vec<CommandNode> {
-    let Ok(text) = tokio::fs::read_to_string(tree_file(paths, id)).await else {
+    let Ok(bytes) = super::read_server_file(&tree_file(paths, id)).await else {
         return Vec::new();
     };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
         return Vec::new();
     };
     let mut roots = children_of(&value, 0);
@@ -167,6 +182,11 @@ fn children_of(node: &serde_json::Value, depth: usize) -> Vec<CommandNode> {
         // Arguments are recorded on their parent, since they are shown rather
         // than completed.
         if child.get("type").and_then(|t| t.as_str()) == Some("argument") {
+            continue;
+        }
+        // Completing a command types its name into the console, and a line
+        // break in one would be a second command nobody read.
+        if name.contains(char::is_control) {
             continue;
         }
         out.push(CommandNode {
@@ -422,6 +442,72 @@ mod tests {
     fn a_tree_that_is_missing_or_nonsense_is_simply_empty() {
         assert!(parse(r#"{"type":"root"}"#).is_empty());
         assert!(parse(r#"{}"#).is_empty());
+    }
+
+    /// The file is written from inside the server's own process, where any mod
+    /// can write it too, and is read again by every screen that shows a
+    /// player. Valid JSON all the way through, so the size is the only thing
+    /// wrong with it.
+    #[tokio::test]
+    async fn a_tree_too_big_to_be_one_is_not_read() {
+        let scratch = Scratch::new("probe-huge");
+        let paths = scratch.paths.clone();
+        let file = tree_file(&paths, "survival");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+
+        let mut tree = br#"{"type":"root","children":{"list":{"type":"literal"}}}"#.to_vec();
+        std::fs::write(&file, &tree).unwrap();
+        assert_eq!(read(&paths, "survival").await.len(), 1);
+
+        tree.resize(crate::server::SERVER_FILE_LIMIT as usize + 1, b' ');
+        std::fs::write(&file, &tree).unwrap();
+        assert!(read(&paths, "survival").await.is_empty(), "all of it was read");
+    }
+
+    /// A name is spliced into a console line when somebody completes it, and
+    /// a line break in one is a second command. Brigadier takes any name a mod
+    /// gives it, and the agent passes on what Brigadier has.
+    #[test]
+    fn a_command_whose_name_would_end_the_line_is_not_offered() {
+        let roots = parse(
+            r#"{"type":"root","children":{
+                 "spark":{"type":"literal","children":{
+                    "tps":{"type":"literal"},
+                    "tps\nop mallory":{"type":"literal"}}},
+                 "spark\rop mallory":{"type":"literal"},
+                 "spark\nop mallory":{"type":"literal"}}}"#,
+        );
+        assert_eq!(
+            roots.iter().map(|n| &n.name).collect::<Vec<_>>(),
+            vec!["spark"]
+        );
+        assert_eq!(
+            roots[0].children.iter().map(|n| &n.name).collect::<Vec<_>>(),
+            vec!["tps"]
+        );
+    }
+
+    /// Two servers starting at once, on the first run after an update, both
+    /// put the agent out. They did it through one temporary file, so either
+    /// could cut short what the other was about to rename into place — and
+    /// the one that lost the rename started with no probe at all.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn servers_starting_together_each_get_a_whole_agent() {
+        for round in 0..20 {
+            let scratch = Scratch::new("probe-together");
+            let starts: Vec<_> = (0..8)
+                .map(|n| {
+                    let paths = scratch.paths.clone();
+                    tokio::spawn(async move { agent_arg(&paths, &format!("server-{n}")).await })
+                })
+                .collect();
+            for start in starts {
+                assert!(
+                    start.await.unwrap().is_some(),
+                    "a server started without its probe in round {round}"
+                );
+            }
+        }
     }
 
     /// `/execute` redirects to itself, so a real tree nests without end. The

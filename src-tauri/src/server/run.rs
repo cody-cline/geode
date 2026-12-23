@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use crate::events::{self, EventSink};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{broadcast, mpsc};
 
 use crate::error::{Error, Result};
@@ -46,6 +46,14 @@ const REPLY_SETTLE: std::time::Duration = std::time::Duration::from_millis(400);
 /// busy server is not only the answer. A ceiling keeps that from arriving as a
 /// wall of text; what it costs is the tail of a very long `banlist`.
 const REPLY_LINES: usize = 24;
+
+/// How much of one line of output is kept.
+///
+/// The console keeps a number of lines, which is no limit on one that never
+/// ends, and a mod printing without a line break was held here whole and then
+/// sent to the screen whole. A real line can be long too: a mod that puts a
+/// config it corrected into its warning has been seen to print 16 KB of one.
+const LINE_LIMIT: usize = 64 * 1024;
 
 /// How many console lines a listener may fall behind before it loses some.
 const CONSOLE_BACKLOG: usize = 256;
@@ -266,17 +274,18 @@ pub struct RunningServer {
 }
 
 impl RunningServer {
-    /// Write a line to the server's stdin, exactly as typing it would.
+    /// Write to the server's stdin, exactly as typing it would.
     pub fn send(&self, command: &str) -> bool {
-        let line = command.trim_end_matches(['\r', '\n']);
+        let typed = command.trim_end_matches(['\r', '\n']);
         // The stop word typed into the console ends the process exactly as
         // pressing Stop does, and from the wait it looks like any other exit.
         // This is where the two are told apart, whoever did the typing — an
-        // operator, or a scheduled command.
-        if is_stop(line, self.kind) {
+        // operator, or a scheduled command. Asked of each line, because the
+        // server runs each line: a break inside what was sent is Enter.
+        if typed.split(['\r', '\n']).any(|line| is_stop(line, self.kind)) {
             self.asked_to_stop.store(true, Ordering::Relaxed);
         }
-        self.commands.send(format!("{line}\n")).is_ok()
+        self.commands.send(format!("{typed}\n")).is_ok()
     }
 
     /// Ask it to shut down the way an operator would, in the word this
@@ -1048,6 +1057,7 @@ async fn spawn(
     let agent = if server.settings.read_commands {
         super::probe::agent_arg(paths, &server.id).await
     } else {
+        super::probe::forget(paths, &server.id).await;
         None
     };
 
@@ -1261,17 +1271,78 @@ enum Pipe {
     Err(tokio::process::ChildStderr),
 }
 
+/// The next line of what a program printed, without its ending, or `None` once
+/// there is no more.
+///
+/// Not tokio's `lines()`, which is wrong for output nobody here wrote in two
+/// ways. It keeps all of a line however long that gets; this keeps
+/// [`LINE_LIMIT`] of it and says how much it left out. And a byte that is not
+/// UTF-8 is an error to it, which ends the loop reading them — so one plugin
+/// printing Latin-1 silenced a server's console until its next start. Here
+/// that byte is a `\u{fffd}` in a line that is otherwise as it was printed,
+/// less its colours.
+pub(super) async fn next_line<R>(reader: &mut R) -> Option<String>
+where
+    R: AsyncBufRead + Unpin,
+{
+    let mut kept = Vec::new();
+    let mut left_out = 0;
+    loop {
+        let read = reader.fill_buf().await.unwrap_or_default();
+        if read.is_empty() {
+            if kept.is_empty() {
+                return None;
+            }
+            break;
+        }
+        let end = read.iter().position(|b| *b == b'\n');
+        let text = &read[..end.unwrap_or(read.len())];
+        let (keep, rest) = text.split_at(text.len().min(LINE_LIMIT - kept.len()));
+        kept.extend_from_slice(keep);
+        left_out += rest.len();
+        let used = text.len() + usize::from(end.is_some());
+        reader.consume(used);
+        if end.is_some() {
+            break;
+        }
+    }
+    let line = without_colours(&String::from_utf8_lossy(&kept));
+    if left_out > 0 {
+        return Some(format!(
+            "{line}… [Geode] the other {} KB of this line are not shown",
+            left_out.div_ceil(1024)
+        ));
+    }
+    Some(line.strip_suffix('\r').unwrap_or(&line).to_string())
+}
+
+/// `line` without the escape sequences that colour it in a terminal.
+///
+/// Most servers leave those out when they are not writing to one. Arclight
+/// puts them in front of every line regardless, and nothing that reads a line
+/// here is a terminal.
+fn without_colours(line: &str) -> String {
+    let mut parts = line.split("\x1b[");
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        // Numbers and punctuation, up to the one character that ends it.
+        if let Some(end) = part.find(|c| matches!(c, '@'..='~')) {
+            out.push_str(&part[end + 1..]);
+        }
+    }
+    out
+}
+
 async fn emit_lines<R>(
     sink: EventSink,
     console: broadcast::Sender<String>,
     id: String,
     stream: String,
-    reader: BufReader<R>,
+    mut reader: BufReader<R>,
 ) where
     R: tokio::io::AsyncRead + Unpin,
 {
-    let mut lines = reader.lines();
-    while let Ok(Some(line)) = lines.next_line().await {
+    while let Some(line) = next_line(&mut reader).await {
         // No receivers is the ordinary case — nobody is waiting on a reply —
         // and an error here means exactly that, not a failure.
         let _ = console.send(line.clone());
@@ -2110,6 +2181,137 @@ mod tests {
         assert!(asked_to_stop(&registry, "survival"));
     }
 
+    /// The host's API and a scheduled command can both carry several lines,
+    /// and a server runs each of them. The last word of `say bye` and then
+    /// `stop` was read as part of one long command that stops nothing, so the
+    /// exit it caused was a crash and the server was started again.
+    #[test]
+    fn a_stop_word_on_a_line_of_its_own_counts_whatever_is_around_it() {
+        for typed in ["say bye\nstop", "stop\r\nsay bye", "say bye\r/stop\n"] {
+            let (registry, _typed, _console) = ServerRegistry::fake_running("survival");
+            assert!(registry.send("survival", typed));
+            assert!(asked_to_stop(&registry, "survival"), "{typed:?}");
+        }
+
+        let (registry, _typed, _console) = ServerRegistry::fake_running("survival");
+        assert!(registry.send("survival", "say do not\nsay stop"));
+        assert!(!asked_to_stop(&registry, "survival"), "nothing here stops it");
+    }
+
+    /// What a console is shown of `output`, one string a line.
+    async fn shown(output: &[u8]) -> Vec<String> {
+        let recorder = std::sync::Arc::new(crate::events::Recorder::default());
+        let (console, _) = broadcast::channel(CONSOLE_BACKLOG);
+        emit_lines(
+            recorder.clone(),
+            console,
+            "survival".into(),
+            "out".into(),
+            BufReader::new(output),
+        )
+        .await;
+        console_lines(&recorder)
+    }
+
+    /// A server prints what its mods print, in whatever encoding they print
+    /// it. One byte that was not UTF-8 used to end the reading there and then,
+    /// so the console went quiet for as long as the server ran, and the server
+    /// went on writing into a pipe with nobody at the other end.
+    #[tokio::test]
+    async fn a_byte_that_is_not_utf8_does_not_end_the_console() {
+        assert_eq!(
+            shown(b"before\r\nCaf\xe9\n\nafter\nunfinished").await,
+            ["before", "Caf\u{fffd}", "", "after", "unfinished"]
+        );
+    }
+
+    /// Nothing Geode shows a line in is a terminal, so the codes that colour
+    /// one there arrive on screen as `[33m` in front of the words.
+    #[tokio::test]
+    async fn a_line_is_shown_without_the_codes_that_colour_it_in_a_terminal() {
+        assert_eq!(
+            shown(b"\x1b[33m[00:08:10 WARN]: Can't keep up!\n\x1b[m\x1b[38;5;9m[Rank]\x1b[0m a [b] c\n\x1b[m").await,
+            ["[00:08:10 WARN]: Can't keep up!", "[Rank] a [b] c", ""]
+        );
+        // One cut off before the letter that ends it takes nothing else along.
+        assert_eq!(shown(b"done\x1b[3").await, ["done"]);
+    }
+
+    /// The console keeps so many lines, which is no limit at all on one that
+    /// never ends.
+    #[tokio::test]
+    async fn a_line_that_goes_on_forever_is_cut_and_says_so() {
+        let mut output = vec![b'x'; LINE_LIMIT * 3];
+        output.extend_from_slice(b"\nDone (5.1s)!\n");
+        let lines = shown(&output).await;
+
+        assert_eq!(lines.len(), 2, "the next line is still a line of its own");
+        assert!(
+            lines[0].len() < LINE_LIMIT + 100,
+            "{} bytes of one line were kept",
+            lines[0].len()
+        );
+        assert!(lines[0].starts_with("xxx"));
+        assert!(
+            lines[0].ends_with("[Geode] the other 128 KB of this line are not shown"),
+            "{}",
+            &lines[0][LINE_LIMIT..]
+        );
+        assert_eq!(lines[1], "Done (5.1s)!");
+
+        // One that is exactly as long as is kept has lost nothing.
+        let whole = "y".repeat(LINE_LIMIT);
+        assert_eq!(shown(whole.as_bytes()).await, [whole]);
+    }
+
+    /// Off means off: the commands Geode learned while the probe was on are a
+    /// thing read out of that server, and the setting says the console falls
+    /// back to no suggestions from the next start. The file outlived it, so
+    /// they went on being offered, and more out of date with every mod.
+    #[tokio::test]
+    async fn a_start_with_the_probe_off_forgets_what_the_probe_read() {
+        let scratch = crate::paths::Scratch::new("run-probe-off");
+        let mut server = super::super::create(
+            &scratch.paths,
+            "Survival".into(),
+            ServerKind::Paper,
+            "1.21.1".into(),
+        )
+        .await
+        .unwrap();
+        server.jar = "server.jar".into();
+        server.eula_accepted = true;
+        tokio::fs::write(scratch.paths.server_run(&server.id).join("server.jar"), b"")
+            .await
+            .unwrap();
+        let tree = r#"{"type":"root","children":{"list":{"type":"literal"}}}"#;
+        std::fs::write(super::super::probe::tree_file(&scratch.paths, &server.id), tree).unwrap();
+
+        let recorder = std::sync::Arc::new(crate::events::Recorder::default());
+        let sink: EventSink = recorder.clone();
+        for (on, left) in [(true, 1), (false, 0)] {
+            server.settings.read_commands = on;
+            // As far as a start gets with no Java, which is past this.
+            spawn(
+                &sink,
+                &scratch.paths,
+                &crate::net::client(),
+                &server,
+                std::path::PathBuf::from("/nonexistent/geode-test-java"),
+                &ServerRegistry::default(),
+                None,
+                0,
+            )
+            .await
+            .expect_err("there is no java there");
+            assert_eq!(
+                super::super::probe::read(&scratch.paths, &server.id).await.len(),
+                left,
+                "read commands: {on}"
+            );
+        }
+    }
+
     /// The stop word is a fact about the software, not a list of every word
     /// that has ever stopped something: Velocity ignores `stop`, so a proxy
     /// that exits after being handed one did so for some other reason.
@@ -2232,7 +2434,7 @@ mod tests {
         server.settings.auto_restart = true;
         server.save(&paths).await.unwrap();
 
-        let mods = super::super::content_dir(&paths, &server.id, ContentKind::Mod).await;
+        let mods = super::super::content_dir(&paths, &server.id, ContentKind::Mod).await.unwrap();
         tokio::fs::create_dir_all(&mods).await.unwrap();
         tokio::fs::write(mods.join("minimap.jar"), fabric_jar("minimap", "client"))
             .await
@@ -2263,7 +2465,7 @@ mod tests {
         );
 
         let client_mods =
-            super::super::content_dir(&paths, &server.id, ContentKind::ClientMod).await;
+            super::super::content_dir(&paths, &server.id, ContentKind::ClientMod).await.unwrap();
         assert!(
             client_mods.join("minimap.jar").is_file(),
             "a restart has to move client-only mods out of the way, as a start does"

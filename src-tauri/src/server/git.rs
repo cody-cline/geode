@@ -197,13 +197,19 @@ const MANAGERS: &[(&str, &str)] = &[
 
 #[cfg(target_os = "linux")]
 async fn package_manager_command() -> Option<String> {
-    let mut present = Vec::new();
-    for (program, _) in MANAGERS {
-        if which(program).await.is_some() {
-            present.push(*program);
-        }
-    }
-    pick_manager(&present).map(str::to_string)
+    package_manager_on(&std::env::var_os("PATH").unwrap_or_default()).map(str::to_string)
+}
+
+/// The same, for a PATH a test can choose — the machine this is developed on
+/// has only the one, and only the one answer.
+#[cfg(target_os = "linux")]
+fn package_manager_on(path: &std::ffi::OsStr) -> Option<&'static str> {
+    let present: Vec<&str> = MANAGERS
+        .iter()
+        .map(|(program, _)| *program)
+        .filter(|program| which(program, path).is_some())
+        .collect();
+    pick_manager(&present)
 }
 
 /// The install command for the best of the package managers a machine has.
@@ -220,30 +226,25 @@ async fn package_manager_command() -> Option<String> {
     None
 }
 
-/// Whether a program can be found on PATH, by asking the system to find it.
+/// Where a program is on `path`, looked for the way the system would look.
 ///
-/// Linux-only, like both its callers — [`package_manager_command`] and
+/// By reading the directories rather than by running something to ask:
+/// `command -v` is the usual question and `command` is a shell's own word, so
+/// there is no file of that name to run except where a distribution ships one.
+///
+/// Linux-only, like both its callers — [`package_manager_on`] and
 /// [`elevated`]. Windows unpacks MinGit and macOS asks for the command line
 /// tools, so neither goes looking for a package manager or `pkexec` first,
 /// and compiled there this is dead code: a warning, which is a failure.
 #[cfg(target_os = "linux")]
-async fn which(program: &str) -> Option<PathBuf> {
-    let out = tokio::process::Command::new("command")
-        .arg("-v")
-        .arg(program)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .await
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let first = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .next()?
-        .trim()
-        .to_string();
-    (!first.is_empty()).then(|| PathBuf::from(first))
+fn which(program: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+
+    std::env::split_paths(path)
+        .map(|dir| dir.join(program))
+        .find(|file| {
+            std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
 }
 
 /// Do whatever [`status`] said confirming would do.
@@ -295,7 +296,7 @@ pub async fn install(
 /// about to run as root. Geode never sees the password.
 #[cfg(target_os = "linux")]
 async fn elevated(command: &str) -> Result<()> {
-    if which("pkexec").await.is_none() {
+    if which("pkexec", &std::env::var_os("PATH").unwrap_or_default()).is_none() {
         return Err(Error::msg(format!(
             "Installing Git needs administrator rights, and this system has no graphical \
              way to ask for them. Run `sudo {command}` in a terminal instead."
@@ -480,19 +481,43 @@ mod tests {
         assert_eq!(pick_manager(&[]), None);
     }
 
-    /// This machine's real answer, whatever it is: either Geode knows how to
-    /// offer the install, or it says it cannot and points at the manual route.
+    /// A machine is offered the install for the package manager it has, on
+    /// nothing but its PATH.
+    ///
+    /// The lookup used to run a program called `command`, which is a word the
+    /// shell knows and not usually a file. Fedora does ship one of that name
+    /// in `/usr/bin`; on a machine without it, every lookup failed and Geode
+    /// said it did not recognise a package manager that was right there. The
+    /// test that was here asked only the machine it ran on — a Fedora — and
+    /// printed a line instead of failing when there was no answer.
     #[cfg(target_os = "linux")]
-    #[tokio::test]
-    async fn this_machine_gets_a_coherent_answer() {
-        let found = package_manager_command().await;
-        match &found {
-            Some(command) => assert!(
-                command.contains("git"),
-                "{command} does not install git"
-            ),
-            None => println!("no recognised package manager here"),
+    #[test]
+    fn a_package_manager_on_the_path_is_offered_without_a_helper_to_find_it() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let scratch = Scratch::new("git-managers");
+        let empty = scratch.paths.root.join("empty");
+        let bin = scratch.paths.root.join("bin");
+        for dir in [&empty, &bin] {
+            std::fs::create_dir_all(dir).unwrap();
         }
+        let put = |name: &str, mode: u32| {
+            let file = bin.join(name);
+            std::fs::write(&file, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        // The whole of this machine's PATH: nothing on it but what is put here.
+        let path = std::env::join_paths([&empty, &bin]).unwrap();
+        assert_eq!(package_manager_on(&path), None);
+
+        // Neither of these is a program, whatever it is called.
+        put("dnf", 0o644);
+        std::fs::create_dir(bin.join("pacman")).unwrap();
+        assert_eq!(package_manager_on(&path), None);
+
+        put("apt-get", 0o755);
+        assert_eq!(package_manager_on(&path), Some("apt-get install -y git"));
+        assert_eq!(which("apt-get", &path), Some(bin.join("apt-get")));
     }
 
     /// Whichever way this machine answers, the answer has to be usable: a

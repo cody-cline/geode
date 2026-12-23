@@ -5,6 +5,12 @@
 //! and stripped — which is both rude and a nuisance to diff. So edits are
 //! applied line by line, and anything we do not understand is copied through
 //! untouched.
+//!
+//! It is also not always the same encoding. Minecraft loads it with
+//! `java.util.Properties`, which used to be handed the bytes and read them as
+//! Latin-1, writing anything else as `\uXXXX`; it now reads UTF-8, falls back
+//! to Latin-1 for a file that is not, and saves UTF-8. So a file here may be
+//! either, and [`decode`] tells them apart the way Minecraft does.
 
 use serde::{Deserialize, Serialize};
 
@@ -39,10 +45,100 @@ pub fn parse(text: &str) -> Vec<Property> {
         };
         out.push(Property {
             key: key.trim().to_string(),
-            // Values are kept verbatim: a MOTD's trailing space is a choice,
-            // and section signs and colons are ordinary characters here.
-            value: value.to_string(),
+            // Values are otherwise kept verbatim: a MOTD's trailing space is a
+            // choice, and section signs and colons are ordinary characters
+            // here.
+            value: without_javas_escapes(value),
         });
+    }
+    out
+}
+
+/// A value without the escapes Java added when it saved the file.
+///
+/// Java writes `level-type=minecraft\:normal`, and `motd=Caf\u00E9` where the
+/// file is Latin-1. Shown like that, the first is a backslash nobody typed and
+/// the second is not a word.
+///
+/// Only those two kinds are undone. A `\n` is how this file spells a MOTD of
+/// two lines, and it is what an admin types into the box to get one, so it and
+/// `\\` are left exactly as they are.
+fn without_javas_escapes(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(at) = rest.find('\\') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let after = rest[1..].chars().next();
+        if let Some((c, len)) = numbered(rest) {
+            out.push(c);
+            rest = &rest[len..];
+        } else if let Some(c @ (':' | '=' | '#' | '!')) = after {
+            out.push(c);
+            rest = &rest[2..];
+        } else {
+            // Taken together, or the second half of `\\` would be read as the
+            // start of an escape of its own.
+            let len = 1 + after.map_or(0, char::len_utf8);
+            out.push_str(&rest[..len]);
+            rest = &rest[len..];
+        }
+    }
+    out + rest
+}
+
+/// The character the `\uXXXX` at the front of `text` names, and how long it is
+/// written: one of them, or two for a character outside the first 65,536.
+///
+/// `None` for one that names an ASCII character. Java writes those only for
+/// control characters, which nobody could see here, and undoing `\u000A` would
+/// put a line break in the middle of a value.
+fn numbered(text: &str) -> Option<(char, usize)> {
+    let unit = |at: usize| {
+        let digits = text.get(at..at + 6)?.strip_prefix("\\u")?;
+        // `from_str_radix` would take a sign as well.
+        if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        u16::from_str_radix(digits, 16).ok()
+    };
+    let first = unit(0)?;
+    if let Some(c) = char::from_u32(first.into()) {
+        return (!c.is_ascii()).then_some((c, 6));
+    }
+    let c = char::decode_utf16([first, unit(6)?]).next()?.ok()?;
+    Some((c, 12))
+}
+
+/// A value spelled in ASCII, which is the one spelling every Minecraft reads.
+///
+/// An `é` written as UTF-8 comes up as `Ã©` on a version that reads Latin-1,
+/// and on any version at all when the rest of the file is Latin-1, because
+/// then the file as a whole is not valid UTF-8. `\u00E9` is `é` in both.
+fn in_ascii(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(mut c) = chars.next() {
+        // A backslash goes with what it escapes. In front of a letter it means
+        // nothing, so Java drops it — and kept in front of one that is about
+        // to be spelled `\u00E9`, it would escape that backslash instead.
+        if c == '\\' {
+            match chars.next() {
+                Some(next) if next.is_ascii() => {
+                    out.extend(['\\', next]);
+                    continue;
+                }
+                Some(next) => c = next,
+                None => {}
+            }
+        }
+        if c.is_ascii() {
+            out.push(c);
+        } else {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                out.push_str(&format!("\\u{unit:04X}"));
+            }
+        }
     }
     out
 }
@@ -74,7 +170,7 @@ pub fn apply(original: &str, changes: &[Property]) -> String {
         match replacement {
             Some((key, value)) => {
                 written.insert(key);
-                out.push_str(&format!("{key}={value}\n"));
+                out.push_str(&format!("{key}={}\n", in_ascii(value)));
             }
             None => {
                 out.push_str(line);
@@ -85,7 +181,7 @@ pub fn apply(original: &str, changes: &[Property]) -> String {
 
     for change in changes {
         if !written.contains(change.key.as_str()) {
-            out.push_str(&format!("{}={}\n", change.key, change.value));
+            out.push_str(&format!("{}={}\n", in_ascii(&change.key), in_ascii(&change.value)));
         }
     }
     out
@@ -107,6 +203,16 @@ fn refuse_unwritable(changes: &[Property]) -> Result<()> {
                 change.key
             )));
         }
+        // The same thing from the other end: a line ending in a backslash is
+        // joined to the one after it, which stops being a setting. Two are one
+        // backslash, escaped, and join nothing.
+        if change.value.bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 1 {
+            return Err(Error::msg(format!(
+                "{} cannot end in a single backslash: server.properties would run it into the \
+                 next setting",
+                change.key
+            )));
+        }
         if change.key.is_empty()
             || change
                 .key
@@ -125,14 +231,43 @@ fn file(paths: &Paths, id: &str) -> std::path::PathBuf {
     paths.server_run(id).join("server.properties")
 }
 
+/// Which of the two encodings a file turned out to be in.
+#[derive(Clone, Copy, PartialEq)]
+enum Encoding {
+    Utf8,
+    Latin1,
+}
+
+/// The file's text, and which encoding it was in: UTF-8, or Latin-1 when it is
+/// not valid UTF-8, which is the choice Minecraft makes.
+fn decode(bytes: Vec<u8>) -> (String, Encoding) {
+    match String::from_utf8(bytes) {
+        Ok(text) => (text, Encoding::Utf8),
+        // Latin-1 is the first 256 characters, each its own number.
+        Err(e) => (
+            e.into_bytes().into_iter().map(char::from).collect(),
+            Encoding::Latin1,
+        ),
+    }
+}
+
+/// The file as it stands, empty when the server has not written one yet. Any
+/// other failure to read it is a failure: a file taken for empty is a file
+/// about to be written over.
+async fn text(paths: &Paths, id: &str) -> Result<(String, Encoding)> {
+    match super::read_server_file(&file(paths, id)).await {
+        Ok(bytes) => Ok(decode(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Ok((String::new(), Encoding::Utf8))
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// The server's settings, or nothing at all when it has never been started —
 /// the file is written by the server on its first run, not by us.
 pub async fn read(paths: &Paths, id: &str) -> Result<Vec<Property>> {
-    match tokio::fs::read_to_string(file(paths, id)).await {
-        Ok(text) => Ok(parse(&text)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(e.into()),
-    }
+    Ok(parse(&text(paths, id).await?.0))
 }
 
 /// The port this server listens on for the game, from its own
@@ -141,10 +276,10 @@ pub async fn read(paths: &Paths, id: &str) -> Result<Vec<Property>> {
 /// A server that has never started has no such file yet, and 25565 is what it
 /// will write there on its first boot — so that, rather than nothing, is the
 /// answer for one not yet run. `None` when the file names no usable port:
-/// `server-port=0` means "any free port", and a value that is not a number
-/// names nothing at all.
+/// `server-port=0` means "any free port", a value that is not a number names
+/// nothing at all, and a file that could not be read has not been asked.
 pub async fn game_port(paths: &Paths, id: &str) -> Option<u16> {
-    let properties = read(paths, id).await.unwrap_or_default();
+    let properties = read(paths, id).await.ok()?;
     match properties.iter().find(|p| p.key == PORT) {
         Some(property) => property
             .value
@@ -225,11 +360,18 @@ pub async fn clashes(paths: &Paths, id: &str, port: Option<u16>) -> Result<Vec<S
 pub async fn write(paths: &Paths, id: &str, changes: &[Property]) -> Result<()> {
     refuse_unwritable(changes)?;
     let path = file(paths, id);
-    let original = tokio::fs::read_to_string(&path).await.unwrap_or_default();
+    let (original, encoding) = text(paths, id).await?;
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
-    tokio::fs::write(&path, apply(&original, changes)).await?;
+    let text = apply(&original, changes);
+    let bytes = match encoding {
+        Encoding::Utf8 => text.into_bytes(),
+        // Back to the bytes they came from. Nothing is cut short here: what
+        // was in the file was one byte each, and what `apply` adds is ASCII.
+        Encoding::Latin1 => text.chars().map(|c| c as u8).collect(),
+    };
+    tokio::fs::write(&path, bytes).await?;
     Ok(())
 }
 
@@ -348,6 +490,134 @@ max-players=20
         let props = parse(&out);
         assert_eq!(props[3].value, "20");
         assert_eq!(props[2].value, "Hello");
+    }
+
+    /// The file is not always UTF-8: Minecraft read and wrote it as Latin-1
+    /// for years, and still reads one that way when it is not valid UTF-8. One
+    /// `é` in it used to make this write the changed setting over the whole
+    /// file, so the world, the port and the player limit all went back to
+    /// Minecraft's defaults at the next start.
+    #[tokio::test]
+    async fn a_file_that_is_not_utf8_keeps_every_byte_nobody_changed() {
+        let scratch = Scratch::new("properties-latin1");
+        let paths = scratch.paths.clone();
+        let file = file(&paths, "survival");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            b"#Minecraft server properties\nmotd=Caf\xe9\nlevel-name=\xfcber\nserver-port=25570\nwhite-list=false\n",
+        )
+        .unwrap();
+
+        // The whitelist switch, which reads nothing first.
+        write(&paths, "survival", &[change("white-list", "true")])
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(&file).unwrap(),
+            b"#Minecraft server properties\nmotd=Caf\xe9\nlevel-name=\xfcber\nserver-port=25570\nwhite-list=true\n"
+        );
+
+        // Read as Minecraft reads it, so the screen has something to change.
+        assert_eq!(read(&paths, "survival").await.unwrap()[0].value, "Café");
+        assert_eq!(game_port(&paths, "survival").await, Some(25570));
+
+        write(&paths, "survival", &[change("motd", "Señor €")]).await.unwrap();
+        // The changed value is ASCII, so what is around it is still the
+        // Latin-1 file it was — a UTF-8 line in the middle of one is read as
+        // `SeÃ±or` by every Minecraft there is.
+        assert_eq!(
+            std::fs::read(&file).unwrap(),
+            b"#Minecraft server properties\nmotd=Se\\u00F1or \\u20AC\nlevel-name=\xfcber\nserver-port=25570\nwhite-list=true\n"
+        );
+        assert_eq!(read(&paths, "survival").await.unwrap()[0].value, "Señor €");
+    }
+
+    /// And a file that could not be read at all is not an empty one, whatever
+    /// can be written to it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_file_that_cannot_be_read_is_left_alone_and_names_no_port() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let scratch = Scratch::new("properties-unreadable");
+        let paths = scratch.paths.clone();
+        write(&paths, "survival", &[change("level-name", "earth"), change(PORT, "25570")])
+            .await
+            .unwrap();
+        let file = file(&paths, "survival");
+        let allow = |mode| {
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+        allow(0o200);
+        assert!(
+            std::fs::read(&file).is_err(),
+            "this test cannot detect the regression on this machine: it is running as \
+             somebody a file's permissions do not stop"
+        );
+
+        // 25565 is what a server that has never started will write. This one
+        // has a file, and nothing here knows what it says.
+        assert_eq!(game_port(&paths, "survival").await, None);
+        let wrote = write(&paths, "survival", &[change("pvp", "false")]).await;
+        allow(0o600);
+        assert!(wrote.is_err(), "it said it saved a file it could not read");
+        assert_eq!(std::fs::read(&file).unwrap(), b"level-name=earth\nserver-port=25570\n");
+    }
+
+    /// What Minecraft saves is not what anybody typed: Java puts a backslash
+    /// in front of every colon and, on the versions that write Latin-1, spells
+    /// a letter outside it as a number.
+    #[test]
+    fn a_value_is_shown_without_the_escapes_java_added() {
+        let of = |line: &str| parse(line).remove(0).value;
+        // Exactly what a vanilla server writes on its first boot.
+        assert_eq!(of("level-type=minecraft\\:normal"), "minecraft:normal");
+        assert_eq!(of("motd=Caf\\u00E9 \\u00a7a\\#1\\!"), "Café §a#1!");
+        // One character written as two halves.
+        assert_eq!(of("motd=\\uD83D\\uDE00!"), "😀!");
+
+        // What the admin has to be able to see and type is left as it is
+        // spelled: a two-line MOTD is a `\n`, and an escaped backslash is not
+        // the start of the escape its second half looks like.
+        assert_eq!(of("motd=one\\ntwo"), "one\\ntwo");
+        assert_eq!(of("motd=a\\\\u00E9"), "a\\\\u00E9");
+        // So is a control character, by number: undone, this line break would
+        // end the value where it stands.
+        assert_eq!(of("motd=a\\u000Aop=b\\u001Bc"), "a\\u000Aop=b\\u001Bc");
+        // Nor is anything that is only shaped like one.
+        assert_eq!(of("motd=\\u00G9 \\u+0E9 \\uD83D \\u00"), "\\u00G9 \\u+0E9 \\uD83D \\u00");
+    }
+
+    /// And the other direction. The bytes are what `java.util.Properties` was
+    /// checked to read back as the same text both ways Minecraft calls it.
+    #[test]
+    fn what_is_typed_is_written_in_ascii_and_reads_back_as_typed() {
+        for (typed, held) in [
+            ("Café §a😀", "Caf\\u00E9 \\u00A7a\\uD83D\\uDE00"),
+            // Already the file's own spelling, so there is nothing to add.
+            ("one\\ntwo: a=b #1!", "one\\ntwo: a=b #1!"),
+            ("a\\\\é", "a\\\\\\u00E9"),
+        ] {
+            let text = apply("", &[change("motd", typed)]);
+            assert_eq!(text, format!("motd={held}\n"));
+            assert_eq!(parse(&text)[0].value, typed);
+        }
+        // The one that does not come back as typed: a backslash in front of a
+        // letter is not a character of the value, to Java or to this.
+        assert_eq!(apply("", &[change("motd", "a\\é")]), "motd=a\\u00E9\n");
+    }
+
+    /// A backslash at the end of a line joins the next one onto it, so a MOTD
+    /// ending in one used to take the setting beneath it out of the file.
+    #[test]
+    fn a_value_that_would_swallow_the_next_line_is_refused() {
+        let said = refuse_unwritable(&[change("motd", "C:\\")])
+            .expect_err("a trailing backslash")
+            .to_string();
+        assert!(said.contains("motd") && said.contains("backslash"), "{said}");
+        // Two are one backslash, escaped, and end nothing but the value.
+        refuse_unwritable(&[change("motd", "C:\\\\")]).expect("an escaped backslash");
     }
 
     #[test]
