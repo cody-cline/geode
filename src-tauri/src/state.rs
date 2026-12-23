@@ -283,6 +283,15 @@ impl AppState {
         }
     }
 
+    /// Whether a mod, or anything else that goes in a folder of its own, is
+    /// being installed into the instance `id`: `install:<instance>:<project>`.
+    pub fn is_adding_content(&self, id: &str) -> bool {
+        let into = format!("install:{id}:");
+        self.cancels
+            .lock()
+            .is_ok_and(|map| map.keys().any(|job| job.starts_with(&into)))
+    }
+
     /// How many installs are in flight, counted by the cancellation flags they
     /// registered. The same question as [`GameRegistry::launching_count`], for
     /// the other kind of half-written instance a restart can leave behind.

@@ -676,6 +676,9 @@ fn hold_instance(state: &AppState, id: &str, stop_first: &str) -> Result<crate::
     if state.games.is_running(id) {
         return Err(Error::msg(stop_first));
     }
+    if state.is_adding_content(id) {
+        return Err(Error::msg("Wait for the mods being installed to finish"));
+    }
     Ok(held)
 }
 
@@ -685,8 +688,7 @@ fn hold_instance(state: &AppState, id: &str, stop_first: &str) -> Result<crate::
 /// written over when the job saves.
 ///
 /// A question and not a hold, because people add mods while they play, and two
-/// at once. So it does not keep one of those jobs from beginning while a mod
-/// that was asked for earlier is still downloading.
+/// at once. [`hold_instance`] refuses in its turn while one is on its way.
 fn not_while_held(state: &AppState, id: &str) -> Result<()> {
     if state.games.is_held_whole(id) {
         return Err(Error::msg(STILL_HELD));
@@ -1034,6 +1036,7 @@ pub async fn install_content(
     let cf_key = state.cf_key().await;
 
     let mut inst = instance::load(&state.paths, &id).await?;
+    let before = inst.content.clone();
     let project = providers::project(&state.http, provider, &project_id, cf_key.as_deref()).await?;
 
     let ignore_game_version = ignore_game_version.unwrap_or(false);
@@ -1140,6 +1143,11 @@ pub async fn install_content(
 
     let progress = Progress::new(crate::desktop::sink(app), format!("install:{id}:{project_id}"));
     state.register_cancel(progress.id(), progress.cancel_flag());
+    // Asked again now that whoever wants the whole instance can see this.
+    if let Err(e) = not_while_held(&state, &id) {
+        state.clear_cancel(progress.id());
+        return Err(e);
+    }
 
     // The runtime goes in first: a Fabric jar in a (Neo)Forge mods folder does
     // nothing on its own, and a failure here should stop before that happens.
@@ -1150,7 +1158,7 @@ pub async fn install_content(
             Ok(added) => connector_added = added,
             Err(e) => {
                 state.clear_cancel(progress.id());
-                let _ = inst.save(&state.paths).await;
+                let _ = inst.save_content_since(&state.paths, &before).await;
                 progress.fail(&e.to_string()).await;
                 return Err(e);
             }
@@ -1226,14 +1234,14 @@ pub async fn install_content(
             // Saved before that is answered: the jar is on disk either way, and
             // records that disagree with the folder are worse than a box that
             // did not stick.
-            inst.save(&state.paths).await?;
+            inst.save_content_since(&state.paths, &before).await?;
             recorded?;
             progress.finish().await;
             Ok(report)
         }
         Err(e) => {
             // Persist whatever did land so the folder and the manifest agree.
-            let _ = inst.save(&state.paths).await;
+            let _ = inst.save_content_since(&state.paths, &before).await;
             progress.fail(&e.to_string()).await;
             Err(e)
         }
@@ -1518,6 +1526,7 @@ pub async fn link_untracked_content(
 ) -> Result<crate::install::content::LinkReport> {
     not_while_held(&state, &id)?;
     let mut inst = instance::load(&state.paths, &id).await?;
+    let before = inst.content.clone();
     let cf_key = state.cf_key().await;
     let progress = Progress::new(crate::desktop::sink(app), format!("link:{id}"));
     state.register_cancel(progress.id(), progress.cancel_flag());
@@ -1535,7 +1544,7 @@ pub async fn link_untracked_content(
     state.clear_cancel(progress.id());
     match result {
         Ok(report) => {
-            inst.save(&state.paths).await?;
+            inst.save_content_since(&state.paths, &before).await?;
             Ok(report)
         }
         Err(e) => {
@@ -5664,6 +5673,14 @@ mod tests {
         assert!(hold().is_err(), "rewritten around a world being copied");
         drop(world);
 
+        // A mod on its way is written into the folder and the list when it
+        // lands, whatever has been done to either by then.
+        state.register_cancel("install:survival:sodium", Default::default());
+        let adding = hold().expect_err("a mod is still arriving");
+        assert_eq!(adding.to_string(), "Wait for the mods being installed to finish");
+        assert!(hold_instance(&state, "survival-2", "Stop the game first").is_ok());
+        state.clear_cancel("install:survival:sodium");
+
         let launch = state.games.claim_launch("survival").expect("it was let go");
         let starting = hold().expect_err("a launch is preparing");
         assert_eq!(starting.to_string(), "Wait for the game to finish starting");
@@ -5741,6 +5758,13 @@ mod tests {
                 .unwrap_or_else(|| panic!("{command} changes a mod under a re-target"));
             let works = body.find(".await").expect("it does something");
             assert!(asked < works, "{command} starts work before it asks");
+        }
+        // And the two that download between loading the record and saving it
+        // save their own part of it.
+        for command in ["install_content", "link_untracked_content"] {
+            let body = body_of(&format!("pub async fn {command}("));
+            assert!(body.contains("inst.save_content_since("), "{command} saves nothing");
+            assert!(!body.contains("inst.save("), "{command} saves the record it loaded");
         }
         // The seventh reads the record and leaves the rest to one of those.
         assert!(body_of("pub async fn apply_content_update(").contains("install_content("));

@@ -360,6 +360,36 @@ impl Instance {
         let bytes = serde_json::to_vec_pretty(self)?;
         crate::server::write_atomic(&dir.join("instance.json"), &bytes).await
     }
+
+    /// Save what a job did to the list of mods, and nothing else of this copy.
+    /// `before` is the list as it was when the job loaded it.
+    ///
+    /// For a job that downloads between loading the record and saving it. Two
+    /// mods can be on their way at once, one can be taken out while another
+    /// arrives, and the instance can be renamed meanwhile; saving this copy
+    /// whole put all of that back to how the job had found it.
+    pub async fn save_content_since(
+        &self,
+        paths: &Paths,
+        before: &[content::ContentRecord],
+    ) -> Result<()> {
+        let same = |a: &content::ContentRecord, b: &content::ContentRecord| {
+            a.kind == b.kind && a.file_name == b.file_name
+        };
+        // Two that finish together would otherwise each miss the other.
+        let _turn = crate::net::turn(&paths.instance(&self.id)).await;
+        let mut now = load(paths, &self.id).await?;
+        for gone in before.iter().filter(|b| !self.content.iter().any(|r| same(r, b))) {
+            now.content.retain(|r| !same(r, gone));
+        }
+        for record in self.content.iter().filter(|r| !before.contains(r)) {
+            match now.content.iter_mut().find(|r| same(r, record)) {
+                Some(old) => *old = record.clone(),
+                None => now.content.push(record.clone()),
+            }
+        }
+        now.save(paths).await
+    }
 }
 
 /// An id, checked to be a single safe directory name.

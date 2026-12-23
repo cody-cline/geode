@@ -86,7 +86,7 @@ impl Origin {
 }
 
 /// Provenance for one installed file.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContentRecord {
     pub file_name: String,
@@ -1188,6 +1188,53 @@ mod tests {
             ignore_game_version: false,
             provider_file_name: None,
         }
+    }
+
+    /// Two installs side by side, with a rename and a removal while they run.
+    /// Each used to save the whole record as it had loaded it, so the last to
+    /// finish won: the other mod's jar stayed in the folder with nothing to say
+    /// where it came from, the old name came back, and so did the removed mod.
+    #[tokio::test]
+    async fn an_install_saves_what_it_did_and_not_what_it_had_read() {
+        let scratch = crate::paths::Scratch::new("content-save-since");
+        let paths = scratch.paths.clone();
+        let mut inst = crate::instance::create(
+            &paths,
+            "Survival".into(),
+            "1.21.1".into(),
+            crate::instance::Loader::Fabric,
+            "0.16.9".into(),
+        )
+        .await
+        .unwrap();
+        let m = |file: &str| record(file, ContentKind::Mod, file, &[]);
+        inst.content = vec![m("old.jar"), m("unwanted.jar"), m("kept.jar")];
+        inst.save(&paths).await.unwrap();
+
+        // Both load; one brings a mod, the other updates one.
+        let before = inst.content.clone();
+        let (mut first, mut second) = (inst.clone(), inst.clone());
+        first.content.push(m("sodium.jar"));
+        second.content.retain(|r| r.file_name != "old.jar");
+        second.content.push(m("new.jar"));
+
+        let mut meanwhile = inst.clone();
+        meanwhile.name = "Hardcore".into();
+        meanwhile.content.retain(|r| r.file_name != "unwanted.jar");
+        meanwhile.save(&paths).await.unwrap();
+
+        let (a, b) = tokio::join!(
+            first.save_content_since(&paths, &before),
+            second.save_content_since(&paths, &before),
+        );
+        a.unwrap();
+        b.unwrap();
+
+        let now = crate::instance::load(&paths, &inst.id).await.unwrap();
+        let mut files: Vec<_> = now.content.iter().map(|r| r.file_name.as_str()).collect();
+        files.sort();
+        assert_eq!(files, ["kept.jar", "new.jar", "sodium.jar"]);
+        assert_eq!(now.name, "Hardcore");
     }
 
     fn meta(primary: &[&str], requires: &[&str]) -> Option<JarMeta> {
