@@ -328,11 +328,21 @@
   color: var(--text);
 }
 
+/* In a box of its own, because a popular mod runs on well over a hundred
+   targets and what stands in the way of the chosen one is said underneath.
+   Positioned so a card can be scrolled to by its place in here. */
 .othersList {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 7px;
+  max-height: 45vh;
   margin-top: 7px;
+  overflow-y: auto;
+}
+
+.othersList .target {
+  flex-shrink: 0;
 }
 
 .targetHead {

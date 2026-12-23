@@ -602,16 +602,15 @@ export default function ReplanModal({
 
                 {/* Every candidate is still reachable — this is a summary, not
                     a filter, and a target left off a list is a target nobody
-                    can choose. Collapsed rather than scrolled, and counted in
-                    the summary so the number of other answers is readable
-                    without opening it. A card can only be chosen while it is
-                    on screen, so the chosen one is never hidden behind this. */}
+                    can choose. Collapsed, and counted in the summary so the
+                    number of other answers is readable without opening it. A
+                    card can only be chosen while it is on screen, so the
+                    chosen one is never hidden behind this. */}
                 {resolution.targets.length > 1 && (
                   <details className={planStyles.others}>
                     <summary>
                       {resolution.targets.length - 1} other
-                      {resolution.targets.length === 2 ? "" : "s"} this instance
-                      could run on
+                      {resolution.targets.length === 2 ? "" : "s"}, best first
                     </summary>
                     <div className={planStyles.othersList}>
                       {resolution.targets

@@ -258,7 +258,7 @@ async fn jei_can_still_be_planned_on_forge_1_12_2() {
 
     // The whole space, not the best few: an eight-year-old target is never
     // going to be near the top of the list.
-    let targets = resolve::rank(&mods, &HashSet::new(), &matrix, 500);
+    let targets = resolve::rank(&mods, &HashSet::new(), &matrix);
     let ancient = targets
         .iter()
         .find(|t| t.loader == "forge" && t.game_version == "1.12.2")
@@ -285,11 +285,10 @@ async fn a_stranded_mod_is_not_described_by_a_truncated_hint() {
     let client = net::client();
     let matrix = SupportCache::new().get(&client).await.expect("matrix");
 
-    // Ranked over the whole target space rather than the handful `resolve`
-    // hands back. The interesting targets are the ones JEI does *not* cover,
-    // and those are never near the top — pairing it with Fabric API, which
-    // covers far more Fabric versions than JEI ever shipped Fabric builds for,
-    // guarantees some exist.
+    // The interesting targets are the ones JEI does *not* cover, and those are
+    // never near the top — pairing it with Fabric API, which covers far more
+    // Fabric versions than JEI ever shipped Fabric builds for, guarantees some
+    // exist.
     let mut mods = Vec::new();
     for slug in ["jei", "fabric-api"] {
         let versions =
@@ -301,7 +300,7 @@ async fn a_stranded_mod_is_not_described_by_a_truncated_hint() {
             resolve::Support::from_versions(&versions),
         ));
     }
-    let targets = resolve::rank(&mods, &HashSet::new(), &matrix, 500);
+    let targets = resolve::rank(&mods, &HashSet::new(), &matrix);
     println!("{} candidate targets", targets.len());
 
     let mut checked_jei = false;

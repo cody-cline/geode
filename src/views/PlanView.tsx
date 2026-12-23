@@ -294,6 +294,15 @@ export default function PlanView({ id }: { id: string }) {
 
   const target: PlanTarget | undefined = resolution?.targets[chosen];
 
+  // Ranked again, the chosen card can be far down a long list: bring it into
+  // view there, or the pick looks forgotten. Only on a new ranking, since a
+  // card somebody has just clicked is already under their pointer.
+  const othersList = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const card = othersList.current?.children[chosen - 1];
+    if (card instanceof HTMLElement) othersList.current!.scrollTop = card.offsetTop;
+  }, [resolution]);
+
   /** This target's verdict for each mod, keyed so rows can look themselves up. */
   const verdicts = useMemo(() => {
     const map = new Map<string, ModFit>();
@@ -697,12 +706,12 @@ export default function PlanView({ id }: { id: string }) {
 
                 {/* Every candidate is still reachable — this is a summary, not
                     a filter, and a target left off the rail is a target nobody
-                    can choose. Collapsed rather than scrolled, and counted in
-                    the summary so the number of other answers is readable
-                    without opening it. It opens by itself when the chosen one
-                    is in it, which removing a mod or coming back to the plan
-                    can do, and choosing the best one again leaves it as it
-                    is: whoever does that is still comparing. */}
+                    can choose. Collapsed, and counted in the summary so the
+                    number of other answers is readable without opening it. It
+                    opens by itself when the chosen one is in it, which
+                    removing a mod or coming back to the plan can do, and
+                    choosing the best one again leaves it as it is: whoever
+                    does that is still comparing. */}
                 {resolution.targets.length > 1 && (
                   <details
                     className={styles.others}
@@ -711,10 +720,9 @@ export default function PlanView({ id }: { id: string }) {
                   >
                     <summary>
                       {resolution.targets.length - 1} other
-                      {resolution.targets.length === 2 ? "" : "s"} this plan
-                      could run on
+                      {resolution.targets.length === 2 ? "" : "s"}, best first
                     </summary>
-                    <div className={styles.othersList}>
+                    <div className={styles.othersList} ref={othersList}>
                       {resolution.targets
                         .slice(1)
                         .map((option, index) => targetCard(option, index + 1))}

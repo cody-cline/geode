@@ -428,6 +428,9 @@ fn classify(
 /// drops a mod is never rescued by being on a nicer loader, and a shaky Fabric
 /// answer should lose to a clean NeoForge one.
 ///
+/// Nothing is left off the end. A target missing from this list is one nobody
+/// can choose, and one already chosen that drops out of it is a choice lost.
+///
 /// `ignore_version` holds the keys — [`PlanMod::key`]'s own shape, so the two
 /// cannot disagree about case — of the mods whose own box is ticked. It changes
 /// nothing about the ranking: which targets are offered and in what order is
@@ -442,7 +445,6 @@ pub fn rank(
     mods: &[(PlanMod, Support)],
     ignore_version: &HashSet<(String, String)>,
     matrix: &SupportMatrix,
-    limit: usize,
 ) -> Vec<Target> {
     let mut candidates: HashSet<(String, String)> = HashSet::new();
     for (_, support) in mods {
@@ -524,23 +526,8 @@ pub fn rank(
             .then_with(|| loader_rank(&a.loader).cmp(&loader_rank(&b.loader)))
             .then_with(|| version_key(&b.game_version).cmp(&version_key(&a.game_version)))
     });
-    // Past the limit, each loader's best is still kept. Every version of one
-    // loader can sort above the first of another, so a bare cut hands back one
-    // loader and hides that the rest were ever possible.
-    let mut loaders = HashSet::new();
-    let mut place = 0;
-    targets.retain(|target| {
-        place += 1;
-        loaders.insert(target.loader.clone()) || place <= limit
-    });
     targets
 }
-
-/// How many candidate targets to hand back, not counting the best of a loader
-/// that would otherwise be left out. Generous, because one loader's patch
-/// versions sort together: at six, the seven of Forge 1.20 filled the list and
-/// hid NeoForge 1.21.1, which had a build for nearly every mod.
-const TARGET_LIMIT: usize = 30;
 
 /// Read every mod's file list, then rank the targets they allow.
 ///
@@ -638,7 +625,7 @@ pub async fn resolve(
     resolved.sort_by_key(|(plan_mod, _)| plan_mod.key());
 
     Ok(Resolution {
-        targets: rank(&resolved, ignore_version, matrix, TARGET_LIMIT),
+        targets: rank(&resolved, ignore_version, matrix),
         unresolved,
         warnings,
     })
@@ -817,7 +804,7 @@ mod tests {
             entry("a", &[("fabric", "1.21.1"), ("neoforge", "1.21.1")]),
             entry("b", &[("fabric", "1.21.1"), ("neoforge", "1.21.1")]),
         ];
-        let best = &rank(&mods, &none(), &matrix(), 6)[0];
+        let best = &rank(&mods, &none(), &matrix())[0];
         assert_eq!(best.loader, "fabric");
         assert_eq!(best.game_version, "1.21.1");
         assert_eq!(best.missing, 0);
@@ -831,7 +818,7 @@ mod tests {
             entry("a", &[("fabric", "1.21.1"), ("neoforge", "1.21.1")]),
             entry("b", &[("neoforge", "1.21.1")]),
         ];
-        let best = &rank(&mods, &none(), &empty_matrix(), 6)[0];
+        let best = &rank(&mods, &none(), &empty_matrix())[0];
         assert_eq!(best.loader, "neoforge");
         assert_eq!(best.missing, 0);
     }
@@ -843,7 +830,7 @@ mod tests {
             entry("a", &[("fabric", "1.21.3"), ("neoforge", "1.21.1")]),
             entry("b", &[("fabric", "1.21.1"), ("neoforge", "1.21.1")]),
         ];
-        let best = &rank(&mods, &none(), &empty_matrix(), 6)[0];
+        let best = &rank(&mods, &none(), &empty_matrix())[0];
         assert_eq!(best.loader, "neoforge");
         assert_eq!(best.cost, 0);
     }
@@ -854,7 +841,7 @@ mod tests {
             entry("native", &[("neoforge", "1.21.1")]),
             entry("fabric-only", &[("fabric", "1.21.1")]),
         ];
-        let targets = rank(&mods, &none(), &matrix(), 6);
+        let targets = rank(&mods, &none(), &matrix());
         let neoforge = targets
             .iter()
             .find(|t| t.loader == "neoforge" && t.game_version == "1.21.1")
@@ -871,7 +858,7 @@ mod tests {
             entry("native", &[("neoforge", "1.20.1")]),
             entry("fabric-only", &[("fabric", "1.20.1")]),
         ];
-        let targets = rank(&mods, &none(), &matrix(), 6);
+        let targets = rank(&mods, &none(), &matrix());
         let neoforge = targets
             .iter()
             .find(|t| t.loader == "neoforge" && t.game_version == "1.20.1")
@@ -884,7 +871,7 @@ mod tests {
     fn a_native_build_is_used_rather_than_connector() {
         // The mod ships both; Connector is a last resort, not a coin toss.
         let mods = vec![entry("both", &[("fabric", "1.21.1"), ("neoforge", "1.21.1")])];
-        let targets = rank(&mods, &none(), &matrix(), 6);
+        let targets = rank(&mods, &none(), &matrix());
         let neoforge = targets
             .iter()
             .find(|t| t.loader == "neoforge")
@@ -905,7 +892,7 @@ mod tests {
     #[test]
     fn a_near_version_names_the_build_it_would_use() {
         let mods = vec![entry("a", &[("fabric", "1.21.3"), ("fabric", "1.21.4")])];
-        let targets = rank(&mods, &none(), &empty_matrix(), 6);
+        let targets = rank(&mods, &none(), &empty_matrix());
         let at_3 = targets
             .iter()
             .find(|t| t.game_version == "1.21.3")
@@ -950,7 +937,7 @@ mod tests {
             entry("anchor", &[("fabric", "1.21.1")]),
             entry("late", &[("fabric", "1.21.4"), ("fabric", "1.20.1")]),
         ];
-        let targets = rank(&mods, &none(), &empty_matrix(), 6);
+        let targets = rank(&mods, &none(), &empty_matrix());
         let at_1211 = targets
             .iter()
             .find(|t| t.loader == "fabric" && t.game_version == "1.21.1")
@@ -967,7 +954,7 @@ mod tests {
             entry("modern", &[("fabric", "1.21.1")]),
             entry("ancient", &[("forge", "1.12.2")]),
         ];
-        let best = &rank(&mods, &none(), &empty_matrix(), 6)[0];
+        let best = &rank(&mods, &none(), &empty_matrix())[0];
         assert_eq!(best.missing, 1);
         let stranded = best
             .fits
@@ -998,7 +985,7 @@ mod tests {
                 ],
             ),
         ];
-        let targets = rank(&mods, &none(), &empty_matrix(), 20);
+        let targets = rank(&mods, &none(), &empty_matrix());
         let at = targets
             .iter()
             .find(|t| t.loader == "fabric" && t.game_version == "1.20.4")
@@ -1025,7 +1012,7 @@ mod tests {
             entry("anchor", &[("fabric", "1.21.1")]),
             entry("forge-only", &[("forge", "1.21.1"), ("forge", "1.22")]),
         ];
-        let targets = rank(&mods, &none(), &empty_matrix(), 20);
+        let targets = rank(&mods, &none(), &empty_matrix());
         let at = targets
             .iter()
             .find(|t| t.loader == "fabric" && t.game_version == "1.21.1")
@@ -1045,7 +1032,7 @@ mod tests {
             entry("quilt-only", &[("quilt", "1.21.1")]),
             entry("fabric-only", &[("fabric", "1.21.1")]),
         ];
-        let targets = rank(&mods, &none(), &empty_matrix(), 6);
+        let targets = rank(&mods, &none(), &empty_matrix());
         let quilt = targets
             .iter()
             .find(|t| t.loader == "quilt")
@@ -1061,32 +1048,55 @@ mod tests {
             "a",
             &[("fabric", "1.21.1"), ("fabric", "1.20.1"), ("fabric", "1.21")],
         )];
-        let best = &rank(&mods, &none(), &empty_matrix(), 6)[0];
+        let best = &rank(&mods, &none(), &empty_matrix())[0];
         assert_eq!(best.game_version, "1.21.1");
     }
 
-    /// Two plans whose list was all one loader. The first is the complaint
-    /// that raised the limit from six: seven patches of Forge 1.20 fitted
-    /// everything, and NeoForge 1.21.1 was one mod short. The second is what
-    /// thirty still did: AppleSkin has 39 Fabric releases behind it, which is
-    /// enough to fill the list without a single NeoForge build being offered.
-    #[test]
-    fn one_loader_cannot_fill_the_list_and_hide_the_others() {
-        let forge: Vec<_> = (0..7).map(|n| ("forge", format!("1.20.{n}"))).collect();
-        let fabric: Vec<_> = (0..39).map(|n| ("fabric", format!("1.{n}"))).collect();
+    /// The list was once cut at six targets, and then at thirty. Popular mods
+    /// run on all of Fabric's versions, which rank first, so either cut hid
+    /// NeoForge 1.21.1 and Forge 1.20.1 from plans that run on them whole —
+    /// and taking a mod off the plan could push out the target already picked,
+    /// which put the choice back to the best one without saying so.
+    ///
+    /// Asked of [`resolve`] rather than [`rank`], since it is what a screen
+    /// gets, and of a plan both before and after the mod in its way is gone.
+    #[tokio::test]
+    async fn every_target_is_offered_however_many_there_are() {
+        let everywhere: Vec<(&str, String)> = ["fabric", "neoforge", "forge"]
+            .into_iter()
+            .flat_map(|loader| (0..40).map(move |n| (loader, format!("1.{n}"))))
+            .collect();
+        let everywhere: Vec<(&str, &str)> =
+            everywhere.iter().map(|(l, g)| (*l, g.as_str())).collect();
+        let cache = SupportCache::new();
+        cache.seed("modrinth", "popular", support(&everywhere)).await;
+        cache
+            .seed("modrinth", "limiting", support(&[("forge", "1.20")]))
+            .await;
 
-        for (crowd, limit) in [(forge, 6), (fabric, TARGET_LIMIT)] {
-            let crowd: Vec<_> = crowd.iter().map(|(l, g)| (*l, g.as_str())).collect();
-            let both: Vec<_> = crowd.iter().copied().chain([("neoforge", "1.21.1")]).collect();
-            let mods = vec![entry("a", &both), entry("b", &crowd)];
+        for names in [vec!["popular", "limiting"], vec!["popular"]] {
+            let mods: Vec<PlanMod> = names.iter().map(|name| plan_mod(name)).collect();
+            let found = resolve(
+                &reqwest::Client::new(),
+                &mods,
+                &none(),
+                &empty_matrix(),
+                &cache,
+                None,
+                &Progress::silent("test"),
+            )
+            .await
+            .unwrap();
 
-            let targets = rank(&mods, &none(), &empty_matrix(), limit);
-            let neoforge = targets
+            let mut offered: Vec<(&str, &str)> = found
+                .targets
                 .iter()
-                .position(|t| t.loader == "neoforge" && t.game_version == "1.21.1");
-            // Kept, and kept where it ranked: after everything that beat it.
-            assert_eq!(neoforge, Some(limit), "among {} {}", crowd.len(), crowd[0].0);
-            assert_eq!(targets.len(), limit + 1);
+                .map(|t| (t.loader.as_str(), t.game_version.as_str()))
+                .collect();
+            offered.sort_unstable();
+            let mut published = everywhere.clone();
+            published.sort_unstable();
+            assert_eq!(offered, published, "a plan of {names:?}");
         }
     }
 
@@ -1096,8 +1106,8 @@ mod tests {
             entry("a", &[("fabric", "1.21.1"), ("neoforge", "1.21.1")]),
             entry("b", &[("fabric", "1.21.1")]),
         ];
-        let first = rank(&mods, &none(), &matrix(), 6);
-        let second = rank(&mods, &none(), &matrix(), 6);
+        let first = rank(&mods, &none(), &matrix());
+        let second = rank(&mods, &none(), &matrix());
         let shape = |t: &[Target]| -> Vec<(String, String)> {
             t.iter()
                 .map(|t| (t.loader.clone(), t.game_version.clone()))
@@ -1139,7 +1149,7 @@ mod tests {
 
     #[test]
     fn an_empty_plan_has_no_targets() {
-        assert!(rank(&[], &none(), &matrix(), 6).is_empty());
+        assert!(rank(&[], &none(), &matrix()).is_empty());
     }
 
     /// The verdict a screen shows is the first thing an install tries, because
@@ -1256,7 +1266,7 @@ mod tests {
             ),
         ];
         assert_eq!(
-            shape(&rank(&mods, &none(), &empty_matrix(), 6)),
+            shape(&rank(&mods, &none(), &empty_matrix())),
             vec![
                 // Two targets cover both mods, so the newer leads.
                 ("fabric".into(), "1.21.3".into(), 0, 0, 0, 0),
@@ -1279,8 +1289,8 @@ mod tests {
             entry("anchor", &[("fabric", "1.21.1"), ("fabric", "1.20.1")]),
             entry("old", &[("fabric", "1.20.1")]),
         ];
-        let unflagged = rank(&mods, &none(), &empty_matrix(), 6);
-        let flagged = rank(&mods, &ignoring(&["old"]), &empty_matrix(), 6);
+        let unflagged = rank(&mods, &none(), &empty_matrix());
+        let flagged = rank(&mods, &ignoring(&["old"]), &empty_matrix());
 
         let at = |targets: &[Target]| -> Target {
             targets
@@ -1334,7 +1344,7 @@ mod tests {
         ];
         // Without Connector in the picture, or the Fabric mod would have a
         // rung at this very pair and never reach the question.
-        let targets = rank(&mods, &ignoring(&["fabric-only"]), &empty_matrix(), 6);
+        let targets = rank(&mods, &ignoring(&["fabric-only"]), &empty_matrix());
         let neoforge = targets
             .iter()
             .find(|t| t.loader == "neoforge" && t.game_version == "1.21.1")
@@ -1359,7 +1369,7 @@ mod tests {
             entry("anchor", &[("quilt", "1.21.1")]),
             entry("fabric-only", &[("fabric", "1.20.1")]),
         ];
-        let targets = rank(&quilt, &ignoring(&["fabric-only"]), &empty_matrix(), 6);
+        let targets = rank(&quilt, &ignoring(&["fabric-only"]), &empty_matrix());
         let at = targets
             .iter()
             .find(|t| t.loader == "quilt" && t.game_version == "1.21.1")
@@ -1386,7 +1396,7 @@ mod tests {
         let ticked = ignoring(&["carried", "fabric-only"]);
 
         for set in [none(), ticked] {
-            let targets = rank(&mods, &set, &matrix(), 20);
+            let targets = rank(&mods, &set, &matrix());
             assert!(!targets.is_empty());
             for target in targets {
                 assert_eq!(
@@ -1419,7 +1429,7 @@ mod tests {
     #[test]
     fn a_ticked_box_does_nothing_to_a_mod_that_has_a_build_here() {
         let mods = vec![entry("flagged", &[("fabric", "1.21.1")])];
-        let targets = rank(&mods, &ignoring(&["flagged"]), &empty_matrix(), 6);
+        let targets = rank(&mods, &ignoring(&["flagged"]), &empty_matrix());
         let at = &targets[0];
 
         assert_eq!(at.game_version, "1.21.1");
