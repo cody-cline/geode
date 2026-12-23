@@ -2613,6 +2613,11 @@ pub(super) mod tests {
     /// The first window is not the one that cuts it: filling the buffers
     /// between the two ends hands on far more than the minimum. The window
     /// after, with nothing read, is.
+    ///
+    /// How much those buffers take, and how soon, is the system's to decide.
+    /// Windows' sometimes take less than [`MIN_PROGRESS`] at first and go on
+    /// taking more for a window or two, so the minimum here is one the first
+    /// window always passes, and which later window cuts it is not asked.
     #[tokio::test]
     async fn a_download_nobody_reads_is_cut_off_once_it_stalls() {
         let scratch = Scratch::new("host-stall");
@@ -2623,6 +2628,7 @@ pub(super) mod tests {
         let limit = Duration::from_secs(3);
         let limits = Limits {
             window: limit,
+            min_progress: 16 * 1024,
             ..Limits::default()
         };
         let host = Host::start_with(scratch.paths.clone(), 0, limits, None)
@@ -2656,12 +2662,13 @@ pub(super) mod tests {
             "cut off in its first window, or never sending"
         );
 
-        tokio::time::sleep_until((stopped + limit * 2 + Duration::from_millis(1500)).into()).await;
-        assert_eq!(
-            outgoing_files(&scratch.paths),
-            0,
-            "a download nobody reads still holds its pack file after a window with nothing sent"
-        );
+        while outgoing_files(&scratch.paths) > 0 {
+            assert!(
+                stopped.elapsed() < limit * 8,
+                "a download nobody reads still holds its pack file long after it stopped moving"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
 
         // Reading again gets what was already on its way, then the end — short
         // of the whole pack, and without TLS's goodbye, because it was cut off.

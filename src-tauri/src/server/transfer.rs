@@ -1686,6 +1686,10 @@ mod tests {
     /// halves of `verify`'s both-ways check passed, and the server landed with
     /// its world replaced by one oddly named file. For a move, that was the
     /// authority for deleting the only copy that had the world.
+    ///
+    /// On Windows they are one file: the entry really does land at
+    /// `run/world/level.dat`, which is what the manifest says, so there the
+    /// same bundle has to arrive.
     #[tokio::test]
     async fn a_file_is_vouched_for_under_the_name_it_was_written_as() {
         let there = Scratch::new("transfer-backslash");
@@ -1700,9 +1704,15 @@ mod tests {
             ],
         );
 
-        let refused = received(&there.paths, "survival", bundle)
-            .await
-            .expect_err("the file the manifest names is not the file that arrived");
+        let outcome = received(&there.paths, "survival", bundle).await;
+        if cfg!(windows) {
+            outcome.expect("one file under either spelling");
+            let world = there.paths.server_run("survival").join("world").join("level.dat");
+            assert_eq!(tokio::fs::read(world).await.unwrap(), b"a world");
+            return;
+        }
+
+        let refused = outcome.expect_err("the file the manifest names is not the file that arrived");
         assert!(
             refused.to_string().contains("run/world/level.dat"),
             "it should name the file nothing vouched for: {refused}"
