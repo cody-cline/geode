@@ -950,6 +950,10 @@ test("the public-link check reads as a confirmation or as a warning", () => {
   // send somebody to an "Add instance → Import a pack" that has never
   // existed under either name, and the test pinned the wrong one.
   assert.match(publicLinkLine("webPage").detail, /New instance → Import modpack/);
+  // A browser follows where Geode will not, so trying the link by hand - what
+  // "unknown" says to do - would tell the sharer it works.
+  assert.equal(publicLinkLine("redirected").tone, "warn");
+  assert.match(publicLinkLine("redirected").detail, /Geode will not/);
   assert.equal(publicLinkLine("unknown").tone, "info");
 });
 

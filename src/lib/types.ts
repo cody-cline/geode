@@ -1643,11 +1643,11 @@ export interface TransferArrived {
 // ---------------------------------------------------------------------------
 
 /** Whether a link really serves the pack, as Geode found out by fetching it. */
-export type PublicCheck = "served" | "webPage" | "unknown";
+export type PublicCheck = "served" | "webPage" | "redirected" | "unknown";
 
 /** A pack link as the strict parser in Rust read it. The webview never parses one itself. */
 export interface PackLinkView {
-  /** The host the pack will be fetched from — proved by parsing, not claimed by the link. */
+  /** The host the link's address names, as the parser read it. It may pass the download on to another. */
   host: string;
   hash: string;
 }

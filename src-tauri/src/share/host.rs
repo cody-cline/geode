@@ -184,7 +184,24 @@ const MAX_PREVIEWS: usize = 16;
 /// its pack is built rather than after; then as much as its own pack takes.
 /// Past the limit a new download is told the server is busy, and a pack
 /// bigger than the limit by itself is not sent at all.
+///
+/// Not quite the most there can be on disk. A pack still being written counts
+/// as what the last one built for its server took, and as nothing before there
+/// is one, so up to [`MAX_BUILDS`] can come out bigger than what is held for
+/// them before anybody knows.
 const OUTGOING_LIMIT: u64 = 8 << 30;
+
+/// How long a pack found to be bigger than [`OUTGOING_LIMIT`] is taken to be so
+/// still, before it is built again to see.
+///
+/// The only way to learn how big a pack is is to build it, and every joined
+/// player's Geode asks each time they press Play, so without this a server past
+/// the limit is hashed, compressed and thrown away whole for every one of them.
+/// It cannot be remembered for good for the same reason: nothing else would
+/// notice the admin taking mods out until sharing next started. Stopping
+/// `config/` or a file being sent from the Share tab does not wait for this:
+/// see [`Gate::revoke`].
+const TOO_BIG_FOR: Duration = Duration::from_secs(60);
 
 /// How long a server's description is answered from the one last worked out.
 ///
@@ -553,6 +570,10 @@ struct Occupancy {
     /// Bytes each server's pack took when last built, by server id: the room
     /// a new download of it holds on disk until its own pack is built.
     sizes: HashMap<String, u64>,
+    /// Servers whose pack came out bigger than [`OUTGOING_LIMIT`] by itself, by
+    /// server id: when, and how big. Apart from `sizes`, which would have such
+    /// a server's players told it is busy, and never build it again.
+    too_big: HashMap<String, (Instant, u64)>,
 }
 
 struct Place {
@@ -685,6 +706,14 @@ impl Gate {
         self.lock().revocations
     }
 
+    /// How big `server`'s pack came out when it was too big for anybody to be
+    /// sent, if that was found out within [`TOO_BIG_FOR`].
+    fn too_big(&self, server: &str) -> Option<u64> {
+        let occupancy = self.lock();
+        let (at, bytes) = occupancy.too_big.get(server)?;
+        (at.elapsed() < TOO_BIG_FOR).then_some(*bytes)
+    }
+
     /// Cut every connection whose server is no longer shared as it was when
     /// its code matched, going by `shared`: with another code, or changed in
     /// whether it sends `config/`, which a pack built before the change may
@@ -697,9 +726,14 @@ impl Gate {
     /// server that may well still be shared. Another server's unreadable file
     /// says nothing about this one. A share that was changed is always known
     /// for what it is.
+    ///
+    /// Also forgets every pack found too big to send, since a change to what
+    /// is shared is the likeliest thing to have made one fit. Every server's,
+    /// whichever was changed: all it costs the others is one more build.
     fn revoke(&self, shared: &Shared) {
         let mut occupancy = self.lock();
         occupancy.revocations += 1;
+        occupancy.too_big.clear();
         let still_opens =
             |proof: &Proof| match shared.servers.iter().find(|(id, _)| *id == proof.server) {
                 Some((_, share)) => *share == proof.share,
@@ -1057,26 +1091,18 @@ async fn respond(
     }
 
     let outcome = if want_pack {
-        pack(paths, &server, builds).await.and_then(|response| {
+        pack(paths, &server, builds, &admitted.gate).await.map(|response| {
             let bytes = response
                 .headers()
                 .get(CONTENT_LENGTH)
                 .and_then(|length| length.to_str().ok()?.parse().ok())
                 .expect("a pack is sent with its length");
-            // Never sent, however few others are downloading, so not "busy":
-            // only the admin can do anything about it.
-            let limit = admitted.gate.limits.outgoing;
-            if bytes > limit {
-                return Err(Error::msg(format!(
-                    "its pack is {bytes} bytes, more than the {limit} kept on disk for downloads"
-                )));
-            }
             // Refused, the response goes, and the pack file with it.
-            Ok(if admitted.hold(bytes) {
+            if admitted.hold(bytes) {
                 response
             } else {
                 message(StatusCode::SERVICE_UNAVAILABLE, BUSY)
-            })
+            }
         })
     } else if let Some(info) = previews.fresh(&server.id) {
         // Already worked out, and handed over without waiting on anything, so
@@ -1259,7 +1285,22 @@ impl Previews {
 }
 
 /// Build the server's pack and stream it, removing the file once it is sent.
-async fn pack(paths: &Paths, server: &Server, builds: &Arc<Semaphore>) -> Result<Response<Body>> {
+///
+/// One bigger than [`OUTGOING_LIMIT`] is an error, not "busy": it is never sent
+/// however few others are downloading, and only the admin can do anything about
+/// it.
+async fn pack(
+    paths: &Paths,
+    server: &Server,
+    builds: &Arc<Semaphore>,
+    gate: &Arc<Gate>,
+) -> Result<Response<Body>> {
+    let limit = gate.limits.outgoing;
+    let too_big = move |bytes: u64| {
+        Error::msg(format!(
+            "its pack is {bytes} bytes, more than the {limit} kept on disk for downloads"
+        ))
+    };
     // Waiting for a turn is given up along with the request, so a player who
     // hangs up while queued starts no build.
     let turn = builds
@@ -1267,6 +1308,14 @@ async fn pack(paths: &Paths, server: &Server, builds: &Arc<Semaphore>) -> Result
         .acquire_owned()
         .await
         .expect("the build queue is never closed");
+    // Asked with the turn in hand: whoever queued behind the build that found
+    // this out did so before it was known.
+    if let Some(bytes) = gate.too_big(&server.id) {
+        return Err(too_big(bytes));
+    }
+    // Read before the build reads the share, so a change it may have missed is
+    // told from one it cannot have.
+    let revocations = gate.revocations();
     let dir = outgoing(paths);
     tokio::fs::create_dir_all(&dir).await?;
     let path = dir.join(format!("{}-{}.geodepack", server.id, uuid::Uuid::new_v4()));
@@ -1278,13 +1327,26 @@ async fn pack(paths: &Paths, server: &Server, builds: &Arc<Semaphore>) -> Result
     // so hanging up mid-build would start builds without limit, and its file
     // could be removed before the thread created it and then left behind.
     let build = tokio::spawn({
-        let (paths, server, path) = (paths.clone(), server.clone(), path.clone());
+        let (paths, server, path, gate) =
+            (paths.clone(), server.clone(), path.clone(), gate.clone());
         async move {
             let _turn = turn;
             let cleanup = TempFile(path.clone());
-            super::pack::export_server(&paths, &server, path, &Progress::silent("share"))
-                .await
-                .map(|()| cleanup)
+            super::pack::export_server(&paths, &server, path.clone(), &Progress::silent("share"))
+                .await?;
+            // Here rather than where the pack is sent, so it is known before
+            // the turn is given up, and known even if nobody is waiting. Not
+            // if shares were checked again meanwhile: this may be the size of
+            // what the admin has just stopped sending.
+            let len = tokio::fs::metadata(&path).await?.len();
+            if len > limit {
+                let mut occupancy = gate.lock();
+                if occupancy.revocations == revocations {
+                    occupancy.too_big.insert(server.id, (Instant::now(), len));
+                }
+                return Err(too_big(len));
+            }
+            Ok(cleanup)
         }
     });
     let cleanup = build
@@ -1343,6 +1405,7 @@ pub(super) mod tests {
     //! all, a crowd of pack requests, a code taken back while it is still in
     //! use — and a player who can only reach it over IPv6.
 
+    use std::pin::pin;
     use std::time::Instant;
 
     use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -1389,6 +1452,17 @@ pub(super) mod tests {
         .await
         .unwrap();
         (server, code)
+    }
+
+    /// A gate that keeps no more than `outgoing` bytes of built packs on disk.
+    fn keeping(outgoing: u64) -> Arc<Gate> {
+        Arc::new(Gate {
+            limits: Limits {
+                outgoing,
+                ..Limits::default()
+            },
+            ..Gate::default()
+        })
     }
 
     async fn pin_of(paths: &Paths) -> Pin {
@@ -2199,6 +2273,64 @@ pub(super) mod tests {
         assert!(
             outgoing_files_removed(&scratch.paths).await,
             "a pack that was not sent was kept"
+        );
+
+        host.stop().await;
+    }
+
+    /// Finding out that a pack is too big to send takes building all of it, so
+    /// it is found out once and not again for everybody who presses Play. Only
+    /// for a while, though: building it again is also the only way to notice
+    /// the admin has taken something out.
+    ///
+    /// What is shared is made to fit in between, so a build is told from an
+    /// answer by which of the two comes back.
+    #[tokio::test]
+    async fn a_pack_too_big_to_send_is_not_built_again_for_every_request() {
+        let scratch = Scratch::new("host-too-large-again");
+        let (server, code) = share_a_server(&scratch.paths, 2 * 1024 * 1024).await;
+        let limits = Limits {
+            outgoing: 1 << 20,
+            ..Limits::default()
+        };
+        let host = Host::start_with(scratch.paths.clone(), 0, limits, None)
+            .await
+            .unwrap();
+        let port = host.local_addr.port();
+        let pin = pin_of(&scratch.paths).await;
+        let ask = || async {
+            TrustedClient::new(Trust::Pinned(pin))
+                .unwrap()
+                .client
+                .get(format!("https://127.0.0.1:{port}{PACK_PATH}"))
+                .bearer_auth(code.raw())
+                .timeout(Duration::from_secs(10))
+                .send()
+                .await
+                .unwrap()
+                .status()
+        };
+
+        assert_eq!(ask().await, reqwest::StatusCode::INTERNAL_SERVER_ERROR);
+        let mods = scratch.paths.server_run(&server.id).join("mods");
+        tokio::fs::remove_file(mods.join("filler.jar")).await.unwrap();
+        assert_eq!(
+            ask().await,
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+            "the pack was built a second time straight after the first"
+        );
+
+        // A while gone by, wound back rather than waited out.
+        host.gate
+            .lock()
+            .too_big
+            .get_mut(&server.id)
+            .expect("what the build found was kept")
+            .0 -= TOO_BIG_FOR;
+        assert_eq!(
+            ask().await,
+            reqwest::StatusCode::OK,
+            "a server whose pack fits again is still refused"
         );
 
         host.stop().await;
@@ -3031,7 +3163,7 @@ pub(super) mod tests {
 
         let waiting = tokio::spawn({
             let (paths, builds) = (scratch.paths.clone(), builds.clone());
-            async move { pack(&paths, &server, &builds).await }
+            async move { pack(&paths, &server, &builds, &Arc::default()).await }
         });
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert!(!waiting.is_finished(), "a pack was built while every turn was taken");
@@ -3053,32 +3185,118 @@ pub(super) mod tests {
     /// a thread of its own — so the build keeps its turn until the writer is
     /// done, or hanging up over and over would start builds without limit, and
     /// its file goes once it is.
+    ///
+    /// Both ways a build nobody is waiting for can end, since each removes the
+    /// file from a place of its own: with a pack that could have been sent, and
+    /// with one too big to be.
     #[tokio::test]
     async fn a_build_whose_player_hung_up_keeps_its_turn_until_it_is_done() {
-        let scratch = Scratch::new("host-hangup");
-        // Enough that the writer is still compressing when the player leaves.
-        let (server, _) = share_a_server(&scratch.paths, 4 * 1024 * 1024).await;
+        for (outgoing, too_big) in [(OUTGOING_LIMIT, false), (1 << 20, true)] {
+            let scratch = Scratch::new("host-hangup");
+            // Enough that the writer is still compressing when the player leaves.
+            let (server, _) = share_a_server(&scratch.paths, 4 * 1024 * 1024).await;
+            let builds = Arc::new(Semaphore::new(1));
+            let gate = keeping(outgoing);
+
+            let request = tokio::spawn({
+                let (paths, builds, gate) = (scratch.paths.clone(), builds.clone(), gate.clone());
+                async move { pack(&paths, &server, &builds, &gate).await }
+            });
+            let writing = Instant::now();
+            while outgoing_files(&scratch.paths) == 0 {
+                assert!(writing.elapsed() < Duration::from_secs(30), "the writer never started");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            request.abort();
+            assert!(request.await.unwrap_err().is_cancelled());
+            assert_eq!(builds.available_permits(), 0, "the turn was given back while the writer still ran");
+
+            let finishing = Instant::now();
+            while builds.available_permits() == 0 {
+                assert!(finishing.elapsed() < Duration::from_secs(30), "the build never finished");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert_eq!(
+                outgoing_files(&scratch.paths),
+                0,
+                "the abandoned build left its file behind, with {outgoing} bytes kept for downloads"
+            );
+            // And whoever has the turn next is not to find out all over again.
+            assert_eq!(
+                gate.too_big("survival").is_some(),
+                too_big,
+                "what a build nobody waited for found, with {outgoing} bytes kept for downloads"
+            );
+        }
+    }
+
+    /// Everybody who pressed Play while the pack was being built is waiting for
+    /// a turn by the time it turns out too big, so that is asked about once
+    /// they have one: before it, all of them would build it again.
+    ///
+    /// What is shared is made to fit in between, so a build is told from an
+    /// answer by which of the two comes back.
+    #[tokio::test]
+    async fn a_request_queued_behind_a_build_too_big_to_send_is_answered_without_another() {
+        let scratch = Scratch::new("host-too-large-queue");
+        let (server, _) = share_a_server(&scratch.paths, 2 * 1024 * 1024).await;
         let builds = Arc::new(Semaphore::new(1));
+        let gate = keeping(1 << 20);
 
-        let request = tokio::spawn({
-            let (paths, builds) = (scratch.paths.clone(), builds.clone());
-            async move { pack(&paths, &server, &builds).await }
-        });
-        let writing = Instant::now();
-        while outgoing_files(&scratch.paths) == 0 {
-            assert!(writing.elapsed() < Duration::from_secs(30), "the writer never started");
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        request.abort();
-        assert!(request.await.unwrap_err().is_cancelled());
-        assert_eq!(builds.available_permits(), 0, "the turn was given back while the writer still ran");
+        let mut first = pin!(pack(&scratch.paths, &server, &builds, &gate));
+        assert!(futures::poll!(first.as_mut()).is_pending());
+        assert_eq!(builds.available_permits(), 0, "the first request has the only turn");
+        let mut queued = pin!(pack(&scratch.paths, &server, &builds, &gate));
+        assert!(futures::poll!(queued.as_mut()).is_pending());
 
-        let finishing = Instant::now();
-        while builds.available_permits() == 0 {
-            assert!(finishing.elapsed() < Duration::from_secs(30), "the build never finished");
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        assert_eq!(outgoing_files(&scratch.paths), 0, "the abandoned build left its file behind");
+        assert!(first.await.is_err(), "a pack past the limit was sent");
+        let mods = scratch.paths.server_run(&server.id).join("mods");
+        tokio::fs::remove_file(mods.join("filler.jar")).await.unwrap();
+        assert!(queued.await.is_err(), "the pack was built again for a request in the queue");
+    }
+
+    /// What makes a pack too big is most likely files sent as bytes, so what
+    /// the admin does about it is most likely on the Share tab — which Geode is
+    /// told about there and then, and need not wait to find out. That goes for
+    /// a build the change overtook as well: what it found is about the share as
+    /// it was.
+    #[tokio::test]
+    async fn a_pack_too_big_to_send_is_built_again_once_its_share_is_changed() {
+        let scratch = Scratch::new("host-too-large-changed");
+        let (server, code) = share_a_server(&scratch.paths, 0).await;
+        let mut filler = vec![0u8; 2 * 1024 * 1024];
+        getrandom::fill(&mut filler).unwrap();
+        let config = scratch.paths.server_run(&server.id).join("config");
+        tokio::fs::create_dir_all(&config).await.unwrap();
+        tokio::fs::write(config.join("filler.dat"), filler).await.unwrap();
+        let builds = Arc::new(Semaphore::new(1));
+        let gate = keeping(1 << 20);
+        let (paths, id) = (&scratch.paths, &server.id);
+        let build = || pack(paths, &server, &builds, &gate);
+        let send_config = |include_config: bool| {
+            let share = ServerShare {
+                include_config,
+                ..shared_with(&code)
+            };
+            async move { crate::server::share::save(paths, id, &share).await.unwrap() }
+        };
+        let told = || async { gate.revoke(&crate::server::share::list(paths).await.unwrap()) };
+
+        send_config(true).await;
+        assert!(build().await.is_err(), "a pack past the limit was sent");
+        send_config(false).await;
+        told().await;
+        assert!(build().await.is_ok(), "refused for a config/ no longer sent");
+
+        // Told of a change with a build already begun, which goes on to find
+        // the pack as it was before it.
+        send_config(true).await;
+        let mut begun = pin!(build());
+        assert!(futures::poll!(begun.as_mut()).is_pending());
+        told().await;
+        assert!(begun.await.is_err(), "a pack past the limit was sent");
+        send_config(false).await;
+        assert!(build().await.is_ok(), "refused for what a build begun before the change found");
     }
 
 }

@@ -28,6 +28,7 @@
 use std::path::Path;
 
 use futures::StreamExt;
+use reqwest::redirect::Policy;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
@@ -60,6 +61,9 @@ pub enum PublicCheck {
     /// The link served a web page — the page a file sits on rather than a
     /// link that downloads it, or a share that has gone private.
     WebPage,
+    /// The link sends whoever opens it somewhere Geode will not go: to an
+    /// address that is not `https://`, or round in circles.
+    Redirected,
     /// The check itself could not be made: no answer at all, or one that says
     /// nothing about what a recipient gets.
     Unknown,
@@ -74,6 +78,13 @@ pub enum PublicCheck {
 /// exactly the case that works when the link does not. And nothing
 /// decompressed, so every byte counted against the ceiling is a byte that
 /// actually arrived.
+///
+/// A redirect is followed, because a release asset or a chat attachment is
+/// served through one, but only to another `https://` address. The parser
+/// proved the one in the link is, and a hop to plain HTTP would undo it: the
+/// pack in the clear, from whatever machine the redirect named.
+/// [`super::trust`] says the same with `https_only`; here it is said of the
+/// hops alone, so the tests can answer from loopback.
 fn plain() -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
         .user_agent(USER_AGENT)
@@ -83,6 +94,14 @@ fn plain() -> Result<reqwest::Client> {
         .no_brotli()
         .no_deflate()
         .no_zstd()
+        .redirect(Policy::custom(|hop| {
+            if hop.url().scheme() == "https" {
+                // For reqwest's own limit on how many.
+                Policy::default().redirect(hop)
+            } else {
+                hop.error("not an https:// address")
+            }
+        }))
         .build()?)
 }
 
@@ -145,6 +164,8 @@ enum Refusal {
     /// The request never finished: a reset connection, a name that did not
     /// resolve, a read that timed out.
     Interrupted(String),
+    /// It was sent on to somewhere [`plain`] does not go.
+    Redirected,
     /// An answer arrived, and it was not a success.
     Status(u16),
     /// A 200 that is a web page rather than an archive — a preview page, an
@@ -164,6 +185,12 @@ fn refused(source: &PackSource, refusals: &[Refusal]) -> Error {
         Some(Refusal::Interrupted(detail)) => Error::msg(format!(
             "the download from {host} was interrupted: {detail}"
         )),
+        // Not an interruption, which would have them try the same link again.
+        Some(Refusal::Redirected) => Error::msg(format!(
+            "{host} sends this download on somewhere Geode will not follow: to an address that is \
+             not https://, or round in circles. Ask whoever sent the link for one that downloads \
+             the pack directly."
+        )),
         // Deleted, or not shared any more. Either way the person who sent the
         // link is the only one who can fix it.
         Some(Refusal::Status(403 | 404 | 410)) => Error::msg(format!(
@@ -178,7 +205,7 @@ fn refused(source: &PackSource, refusals: &[Refusal]) -> Error {
         // private, or a host that serves an interstitial before the file.
         _ => Error::msg(format!(
             "{host} served a web page instead of the pack. The file may no longer be shared. \
-             Open the link in your browser: if it downloads, use Add instance → Import a pack; \
+             Open the link in your browser: if it downloads, use New instance → Import modpack; \
              if not, ask whoever sent it for a fresh link."
         )),
     }
@@ -195,7 +222,13 @@ async fn attempt(
     let response = unless_cancelled(progress, client.get(url).send())
         .await
         .map_err(Attempt::Fatal)?
-        .map_err(|e| Attempt::Refused(Refusal::Interrupted(e.to_string())))?;
+        .map_err(|e| {
+            Attempt::Refused(if e.is_redirect() {
+                Refusal::Redirected
+            } else {
+                Refusal::Interrupted(e.to_string())
+            })
+        })?;
 
     let status = response.status();
     if !status.is_success() {
@@ -317,6 +350,7 @@ pub async fn probe(url: &str) -> PublicCheck {
         .await
     {
         Ok(response) => response,
+        Err(e) if e.is_redirect() => return PublicCheck::Redirected,
         Err(_) => return PublicCheck::Unknown,
     };
     // Not a web page: a status says nothing about what a recipient gets. This
@@ -384,6 +418,7 @@ mod tests {
     struct Answer {
         status: u16,
         content_type: Option<&'static str>,
+        location: Option<String>,
         body: Vec<u8>,
     }
 
@@ -392,6 +427,7 @@ mod tests {
             Self {
                 status: 200,
                 content_type: Some("application/zip"),
+                location: None,
                 body,
             }
         }
@@ -400,8 +436,19 @@ mod tests {
             Self {
                 status: 200,
                 content_type: Some("text/html; charset=utf-8"),
+                location: None,
                 body: b"<html><body>Sign in to download this file.</body></html>"
                     .to_vec(),
+            }
+        }
+
+        /// Sent on to `to`, the way a release asset is sent on to a CDN.
+        fn moved(to: String) -> Self {
+            Self {
+                status: 302,
+                content_type: None,
+                location: Some(to),
+                body: Vec::new(),
             }
         }
     }
@@ -447,6 +494,9 @@ mod tests {
                             let mut builder = Response::builder().status(answer.status);
                             if let Some(kind) = answer.content_type {
                                 builder = builder.header("content-type", kind);
+                            }
+                            if let Some(to) = answer.location {
+                                builder = builder.header("location", to);
                             }
                             Ok::<_, Infallible>(
                                 builder.body(Full::new(Bytes::from(answer.body))).unwrap(),
@@ -584,7 +634,8 @@ mod tests {
         // it in a browser, because that is what distinguishes a share that
         // went private from a host that is simply down.
         let said = refused(&elsewhere, &[Refusal::Page]).to_string();
-        assert!(said.contains("Import a pack"), "{said}");
+        // Named exactly as the controls are, or there is nothing to find.
+        assert!(said.contains("New instance → Import modpack"), "{said}");
 
         // One of them answered with a page, but the other never finished. The
         // connection is what to say, not the page.
@@ -601,7 +652,7 @@ mod tests {
             let said = refused(&elsewhere, &refusals).to_string();
             assert!(said.contains("was interrupted"), "{said}");
             assert!(said.contains("connection reset"), "{said}");
-            assert!(!said.contains("Import a pack"), "{said}");
+            assert!(!said.contains("Import modpack"), "{said}");
         }
 
         // Gone, or not shared any more: only the sender can fix it.
@@ -641,6 +692,78 @@ mod tests {
         .to_string();
         assert!(said.contains("no longer has that pack"), "{said}");
         assert!(!dest.exists());
+    }
+
+    /// The link's address is proved to be `https://`, and a redirect must not
+    /// undo that: past it the pack would cross the network in the clear, from
+    /// whichever machine the redirect cared to name, this one included.
+    ///
+    /// The address here is plain HTTP only because the parser is what refuses
+    /// that, and it is not in the path.
+    #[tokio::test]
+    async fn a_redirect_off_https_is_not_followed() {
+        let bytes = archive(300);
+        let elsewhere = serving(vec![("/pack", Answer::zip(bytes.clone()))]).await;
+        let named = serving(vec![(
+            "/one",
+            Answer::moved(format!("{}/pack", elsewhere.base)),
+        )])
+        .await;
+        let scratch = Scratch::new("fetch-downgrade");
+        let dest = scratch.paths.root.join("one.geodepack");
+
+        let said = pack(
+            &one_url(&named.base),
+            &hash_of(&bytes),
+            &dest,
+            &Progress::silent("p"),
+        )
+        .await
+        .expect_err("a pack was fetched in the clear")
+        .to_string();
+        assert!(said.contains("not follow"), "{said}");
+        assert_eq!(*named.asked.lock().unwrap(), vec!["/one".to_string()]);
+        assert!(
+            elsewhere.asked.lock().unwrap().is_empty(),
+            "the redirect was followed: {:?}",
+            elsewhere.asked.lock().unwrap()
+        );
+        assert!(!dest.exists());
+
+        // The sharer hears it too, before anybody is sent the link. Their own
+        // browser follows the redirect, so nothing else would tell them.
+        assert_eq!(
+            probe(&format!("{}/one", named.base)).await,
+            PublicCheck::Redirected
+        );
+        assert!(elsewhere.asked.lock().unwrap().is_empty());
+    }
+
+    /// A redirect that stays on `https://` is the ordinary way a release asset
+    /// or a chat attachment is served, so it is followed. Nothing answers at
+    /// the address here, and what is reported is that, not the redirect.
+    #[tokio::test]
+    async fn a_redirect_that_stays_on_https_is_followed() {
+        let gone = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let nobody = gone.local_addr().unwrap();
+        drop(gone);
+        let named = serving(vec![(
+            "/one",
+            Answer::moved(format!("https://{nobody}/pack")),
+        )])
+        .await;
+        let scratch = Scratch::new("fetch-hop");
+
+        let said = pack(
+            &one_url(&named.base),
+            &hash_of(b"nothing"),
+            &scratch.paths.root.join("one.geodepack"),
+            &Progress::silent("p"),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(said.contains("was interrupted"), "{said}");
     }
 
     /// A body that is not an archive is refused on its first four bytes, and
