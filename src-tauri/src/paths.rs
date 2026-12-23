@@ -176,7 +176,7 @@ impl Paths {
         let id = single_name(id, "an asset index name")?;
         Ok(self.asset_indexes().join(format!("{}.json", id.display())))
     }
-    /// The real-file tree that versions before 1.7 read instead of the store.
+    /// The real-file tree that versions up to 1.7.2 read instead of the store.
     pub fn virtual_assets(&self, id: &str) -> Result<PathBuf> {
         let id = single_name(id, "an asset index name")?;
         Ok(self.assets().join("virtual").join(id))

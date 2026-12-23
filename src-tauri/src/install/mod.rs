@@ -418,8 +418,8 @@ fn extract_native_jar(jar: &Path, dest: &Path, exclude: &[String]) -> Result<()>
 #[derive(Debug, Deserialize)]
 struct AssetIndex {
     objects: HashMap<String, AssetObject>,
-    /// Pre-1.7 versions read assets from a plain directory tree instead of the
-    /// hashed object store.
+    /// Versions up to 1.7.2 read assets from a plain directory tree instead of
+    /// the hashed object store.
     #[serde(default)]
     r#virtual: bool,
     #[serde(default)]
