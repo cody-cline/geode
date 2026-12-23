@@ -2,20 +2,132 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use crate::config::Config;
+use crate::error::{Error, Result};
 use crate::launch::RunningGame;
 use crate::meta::ManifestCache;
 use crate::paths::Paths;
 
-/// Tracks which instances currently have a game process attached.
+/// Tracks which instances currently have a game process attached, and which
+/// are spoken for without one.
 ///
 /// A synchronous mutex is deliberate: every operation is a map lookup, and the
 /// process-exit task must be able to deregister without an async context.
 #[derive(Clone, Default)]
 pub struct GameRegistry {
     inner: Arc<Mutex<HashMap<String, RunningGame>>>,
+    /// Instances whose launch has begun and has not yet spawned a game.
+    ///
+    /// The map above only knows an instance once there is a process, and a
+    /// launch spends the time before that updating from the server and
+    /// downloading — rewriting the very files a second launch would read.
+    launching: Arc<Mutex<HashSet<String>>>,
+    /// Instances whose files Geode is part-way through copying or rewriting.
+    ///
+    /// The other half of `launching`. Asking [`Self::is_running`] before
+    /// zipping a world says the game is stopped *then*; the zip goes on for
+    /// minutes, and this is what a launch is refused by while it does.
+    held: Arc<Mutex<Vec<Held>>>,
 }
 
+/// An instance, and which world of it — `None` for the instance whole.
+type Held = (String, Option<String>);
+
 impl GameRegistry {
+    /// Take the launch of `id`, or say what is in its way.
+    ///
+    /// The claim lasts as long as the returned guard, which the launch holds
+    /// until the game is spawned or it gives up. Every refusal is made here
+    /// and not beside the caller, so nothing can start a game by a path that
+    /// forgot one of them.
+    pub fn claim_launch(&self, id: &str) -> Result<LaunchClaim> {
+        let fresh = self
+            .launching
+            .lock()
+            .is_ok_and(|mut launching| launching.insert(id.to_string()));
+        if !fresh {
+            return Err(Error::msg("that instance is already starting"));
+        }
+        let claim = LaunchClaim {
+            launching: self.launching.clone(),
+            id: id.to_string(),
+        };
+        // Both asked with the claim already taken, as whoever takes a hold
+        // asks about a launch with the hold already taken. Of two that begin
+        // at once, then, at least one sees the other; asking first would let
+        // each miss the other and both go ahead.
+        if self.is_running(id) {
+            return Err(Error::msg("that instance is already running"));
+        }
+        if self.is_held(id) {
+            return Err(Error::msg(
+                "Wait for Geode to finish with this instance before starting the game. It is \
+                 still copying or changing files the game would open.",
+            ));
+        }
+        Ok(claim)
+    }
+
+    /// Whether a launch of `id` is preparing right now. What it is doing —
+    /// updating from the server, renaming mods — is not to be changed under it.
+    pub fn is_launching(&self, id: &str) -> bool {
+        self.launching
+            .lock()
+            .map(|launching| launching.contains(id))
+            .unwrap_or(false)
+    }
+
+    /// How many launches are preparing, with no process to show for it yet.
+    ///
+    /// For anything that has to know whether work is in flight without caring
+    /// whose: a restart during one of these leaves an instance half-rewritten,
+    /// and [`crate::update::restart_would_interrupt`] is the caller.
+    pub fn launching_count(&self) -> usize {
+        self.launching
+            .lock()
+            .map(|launching| launching.len())
+            .unwrap_or(0)
+    }
+
+    /// Hold one world of `id` still, or every file it has with no world named.
+    /// `None` when something already holds what was asked for.
+    ///
+    /// Two worlds of one instance are held side by side, so backing up three
+    /// in a row is three backups at once. One world is held once: a delete let
+    /// in beside a copy of the same world takes the files out from under it,
+    /// and the copy reads as a success.
+    pub fn hold(&self, id: &str, world: Option<&str>) -> Option<Hold> {
+        let what = (id.to_string(), world.map(str::to_string));
+        let mut held = self.held.lock().ok()?;
+        let taken = held.iter().any(|(other, theirs)| {
+            other == id && (theirs.is_none() || what.1.is_none() || *theirs == what.1)
+        });
+        if taken {
+            return None;
+        }
+        held.push(what.clone());
+        Some(Hold {
+            held: self.held.clone(),
+            what,
+        })
+    }
+
+    /// Whether anything holds `id`, or any world in it.
+    pub fn is_held(&self, id: &str) -> bool {
+        self.held
+            .lock()
+            .map(|held| held.iter().any(|(other, _)| other == id))
+            .unwrap_or(false)
+    }
+
+    /// How many instances something holds, counted once each however many of
+    /// their worlds it is.
+    pub fn held_count(&self) -> usize {
+        self.held
+            .lock()
+            .map(|held| held.iter().map(|(id, _)| id).collect::<HashSet<_>>().len())
+            .unwrap_or(0)
+    }
+
     pub fn insert(&self, instance_id: String, game: RunningGame) {
         if let Ok(mut map) = self.inner.lock() {
             map.insert(instance_id, game);
@@ -78,12 +190,6 @@ pub struct AppState {
     config: tokio::sync::RwLock<Config>,
     /// Cancellation flags for in-flight installs, keyed by progress id.
     cancels: Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>,
-    /// Instances whose launch has begun and has not yet spawned a game.
-    ///
-    /// The game registry only knows an instance once there is a process, and a
-    /// launch spends the time before that updating from the server and
-    /// downloading — rewriting the very files a second launch would read.
-    launching: Mutex<HashSet<String>>,
     /// The offline-play offer a launch's own sign-in failure left behind,
     /// until the window takes it.
     ///
@@ -126,7 +232,6 @@ impl AppState {
             servers: crate::server::run::ServerRegistry::default(),
             config: tokio::sync::RwLock::new(config),
             cancels: Mutex::new(HashMap::new()),
-            launching: Mutex::new(HashSet::new()),
             offline_offer: Mutex::new(None),
             pending_join: Mutex::new(None),
             share: Default::default(),
@@ -170,45 +275,9 @@ impl AppState {
         }
     }
 
-    /// Take the launch of `id`, or `None` when one is already under way.
-    ///
-    /// The claim lasts as long as the returned guard, which the launch holds
-    /// until the game is spawned or it gives up.
-    pub fn claim_launch(&self, id: &str) -> Option<LaunchClaim<'_>> {
-        let mut launching = self.launching.lock().ok()?;
-        if !launching.insert(id.to_string()) {
-            return None;
-        }
-        Some(LaunchClaim {
-            state: self,
-            id: id.to_string(),
-        })
-    }
-
-    /// Whether a launch of `id` is preparing right now. What it is doing —
-    /// updating from the server, renaming mods — is not to be changed under it.
-    pub fn is_launching(&self, id: &str) -> bool {
-        self.launching
-            .lock()
-            .map(|launching| launching.contains(id))
-            .unwrap_or(false)
-    }
-
-    /// How many launches are preparing, with no process to show for it yet.
-    ///
-    /// For anything that has to know whether work is in flight without caring
-    /// whose: a restart during one of these leaves an instance half-rewritten,
-    /// and [`crate::update::restart_would_interrupt`] is the caller.
-    pub fn launching_count(&self) -> usize {
-        self.launching
-            .lock()
-            .map(|launching| launching.len())
-            .unwrap_or(0)
-    }
-
     /// How many installs are in flight, counted by the cancellation flags they
-    /// registered. The same question as [`Self::launching_count`], for the
-    /// other kind of half-written instance a restart can leave behind.
+    /// registered. The same question as [`GameRegistry::launching_count`], for
+    /// the other kind of half-written instance a restart can leave behind.
     pub fn installs_in_flight(&self) -> usize {
         self.cancels.lock().map(|map| map.len()).unwrap_or(0)
     }
@@ -249,10 +318,17 @@ impl AppState {
             1 => what.push("a server that is still starting".to_string()),
             n => what.push(format!("{n} servers that are still starting")),
         }
-        match self.launching_count() {
+        match self.games.launching_count() {
             0 => {}
             1 => what.push("a launch that is still preparing".to_string()),
             n => what.push(format!("{n} launches that are still preparing")),
+        }
+        // Nothing gets to finish on the way out, so a backup cut off here is
+        // no backup and a restore cut off is half of one world over another.
+        match self.games.held_count() {
+            0 => {}
+            1 => what.push("an instance Geode is still copying or changing".to_string()),
+            n => what.push(format!("{n} instances Geode is still copying or changing")),
         }
         match self.installs_in_flight() {
             0 => {}
@@ -315,19 +391,39 @@ struct OfflineOffer {
     username: String,
 }
 
-/// One instance's launch, held from [`AppState::claim_launch`] until dropped.
+/// One instance's launch, held from [`GameRegistry::claim_launch`] until
+/// dropped.
 ///
 /// A guard rather than a pair of calls, so a launch that returns early — an
 /// account problem, a failed update, a panic — still frees the instance.
-pub struct LaunchClaim<'a> {
-    state: &'a AppState,
+#[derive(Debug)]
+#[must_use = "a launch is only claimed for as long as this is kept"]
+pub struct LaunchClaim {
+    launching: Arc<Mutex<HashSet<String>>>,
     id: String,
 }
 
-impl Drop for LaunchClaim<'_> {
+impl Drop for LaunchClaim {
     fn drop(&mut self) {
-        if let Ok(mut launching) = self.state.launching.lock() {
+        if let Ok(mut launching) = self.launching.lock() {
             launching.remove(&self.id);
+        }
+    }
+}
+
+/// One world, or one instance whole, held from [`GameRegistry::hold`] until
+/// dropped — a guard for the reason [`LaunchClaim`] is one.
+#[derive(Debug)]
+#[must_use = "nothing is held once this is dropped"]
+pub struct Hold {
+    held: Arc<Mutex<Vec<Held>>>,
+    what: Held,
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        if let Ok(mut held) = self.held.lock() {
+            held.retain(|other| *other != self.what);
         }
     }
 }
@@ -341,30 +437,93 @@ mod tests {
     /// first has the game running, or has given up.
     #[test]
     fn a_second_launch_of_the_same_instance_waits_for_the_first() {
-        let state = AppState::new(
-            crate::paths::Paths {
-                root: std::env::temp_dir().join("geode-claim-launch"),
-            },
-            crate::config::Config::default(),
-        );
+        let games = GameRegistry::default();
 
-        let first = state
+        let first = games
             .claim_launch("survival")
             .expect("nothing holds it yet");
-        assert!(state.is_launching("survival"));
-        assert!(state.claim_launch("survival").is_none());
+        assert!(games.is_launching("survival"));
+        let refused = games.claim_launch("survival").expect_err("one is under way");
+        assert_eq!(refused.to_string(), "that instance is already starting");
+        // And the refusal has not let go of the claim it was refused by.
+        assert!(games.is_launching("survival"));
 
         // Another instance is nobody else's business.
-        let other = state
+        let other = games
             .claim_launch("creative")
             .expect("a different instance");
-        assert!(state.is_launching("creative"));
+        assert!(games.is_launching("creative"));
         drop(other);
-        assert!(!state.is_launching("creative"));
+        assert!(!games.is_launching("creative"));
 
+        // The game is registered before the launch lets go, so there is no
+        // moment between the two for a third to slip into.
+        games.insert("survival".into(), RunningGame::none_really());
         drop(first);
-        assert!(!state.is_launching("survival"));
-        assert!(state.claim_launch("survival").is_some());
+        assert!(!games.is_launching("survival"));
+        let refused = games.claim_launch("survival").expect_err("it is running");
+        assert_eq!(refused.to_string(), "that instance is already running");
+        assert!(!games.is_launching("survival"), "a refused launch kept its claim");
+
+        games.remove("survival");
+        assert!(games.claim_launch("survival").is_ok());
+    }
+
+    /// A launch is refused for as long as anything holds the instance, and one
+    /// world held twice is the other thing a hold is for: a delete beside a
+    /// copy of the same world leaves a copy with files missing that reads as
+    /// whole.
+    #[test]
+    fn an_instance_something_holds_is_not_launched() {
+        let games = GameRegistry::default();
+
+        let home = games.hold("survival", Some("home")).expect("nothing holds it");
+        assert!(games.hold("survival", Some("home")).is_none(), "one world, held twice");
+        assert!(games.hold("survival", None).is_none(), "held whole around a held world");
+        // Another world of the same instance is its own.
+        let nether = games.hold("survival", Some("nether")).expect("a different world");
+        assert_eq!(games.held_count(), 1, "one instance, however many worlds");
+
+        let refused = games.claim_launch("survival").expect_err("two worlds are held");
+        assert!(refused.to_string().starts_with("Wait for Geode to finish"), "{refused}");
+        assert!(!games.is_launching("survival"), "a refused launch kept its claim");
+        assert!(games.claim_launch("creative").is_ok(), "a different instance");
+
+        // Until the last of them lets go, and not the first.
+        drop(home);
+        assert!(games.claim_launch("survival").is_err(), "one world is still held");
+        drop(nether);
+        assert!(games.claim_launch("survival").is_ok());
+
+        // Held whole, it is held in every part.
+        let whole = games.hold("survival", None).expect("nothing holds it");
+        assert!(games.hold("survival", Some("home")).is_none());
+        assert!(games.claim_launch("survival").is_err());
+        drop(whole);
+        assert!(games.claim_launch("survival").is_ok());
+    }
+
+    /// Quitting part-way through a world backup leaves half an archive, and
+    /// part-way through a restore half a world, so exiting has to say so — as
+    /// it does for a launch or a server's start, which are no more visible.
+    #[test]
+    fn an_instance_part_way_through_a_copy_is_something_to_interrupt() {
+        let scratch = crate::paths::Scratch::new("state-held-running");
+        let state = AppState::new(scratch.paths.clone(), crate::config::Config::default());
+
+        let home = state.games.hold("survival", Some("home")).unwrap();
+        let _nether = state.games.hold("survival", Some("nether")).unwrap();
+        assert_eq!(
+            state.what_is_running(),
+            vec!["an instance Geode is still copying or changing".to_string()]
+        );
+        let _other = state.games.hold("creative", None).unwrap();
+        assert_eq!(
+            state.what_is_running(),
+            vec!["2 instances Geode is still copying or changing".to_string()]
+        );
+        drop((home, _nether, _other));
+        assert!(state.what_is_running().is_empty());
     }
 
     /// A start that has not spawned yet was invisible here, and that is the

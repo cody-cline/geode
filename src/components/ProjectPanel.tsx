@@ -20,6 +20,7 @@ import { renderProviderBody } from "../lib/richtext";
 import { useBackHandler } from "../lib/useBackHandler";
 import { useFocusTrap } from "../lib/useFocusTrap";
 import { launchInstance } from "../lib/actions";
+import { HELD_SAYS, instanceHeld } from "../lib/held";
 import { useStore } from "../lib/store";
 import {
   compactNumber,
@@ -94,6 +95,9 @@ export default function ProjectPanel({
   const [versionsAsked, setVersionsAsked] = useState(0);
   const [tab, setTab] = useState<"about" | "versions">("about");
   const navigate = useStore((st) => st.navigate);
+  const held = useStore((st) =>
+    installedInstance ? instanceHeld(st.progress, installedInstance.id) : false,
+  );
 
   // Two reads, two effects. They were one, and a Try again for either would
   // then have thrown the other's answer away and fetched it over again.
@@ -303,7 +307,8 @@ export default function ProjectPanel({
               <button
                 className="btn btn-primary"
                 onClick={() => void launchInstance(installedInstance)}
-                disabled={installedInstance.running}
+                disabled={installedInstance.running || held}
+                title={held ? HELD_SAYS : undefined}
               >
                 <Play size={15} fill="currentColor" />
                 {installedInstance.running ? "Running" : "Play"}

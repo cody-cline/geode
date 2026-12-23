@@ -325,7 +325,7 @@ impl ServerRegistry {
     ///
     /// The claim lasts as long as the returned guard, which the start holds
     /// until the process is in the registry or it has given up. The same shape
-    /// as [`crate::state::AppState::claim_launch`], and for the same reason:
+    /// as [`crate::state::GameRegistry::claim_launch`], and for the same reason:
     /// two of these at once rewrite the very files the other is reading, and
     /// then both spawn.
     pub fn claim_start(&self, id: &str) -> Option<StartClaim> {

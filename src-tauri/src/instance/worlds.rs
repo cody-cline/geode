@@ -19,6 +19,9 @@
 //! [`only_when_stopped`] first, in this module rather than beside each caller,
 //! for the reason `server::backup::create` keeps its flush here: a caller that
 //! forgets produces a backup that reads as fine until the day it is needed.
+//! What that hands back is kept until the work is done, because a zip of a
+//! large world runs for minutes and a game started during it is the same torn
+//! copy: a launch is refused for as long as anything here is holding on.
 //!
 //! **A backup holds the whole world.** A server's leaves out its jar,
 //! `libraries/` and `versions/` because Geode can ask for those again. A world
@@ -45,7 +48,7 @@ use crate::instance::nbt::{
 };
 use crate::net::Progress;
 use crate::paths::Paths;
-use crate::state::GameRegistry;
+use crate::state::{GameRegistry, Hold};
 
 /// What this file is called in an error a person reads.
 const SUBJECT: &str = "this world's level.dat";
@@ -120,12 +123,17 @@ pub struct WorldBackup {
 // Where a world is, and whether it may be touched
 // ---------------------------------------------------------------------------
 
-/// Refuse while the game has this instance open.
+/// Refuse while the game has this instance open, and keep it closed until the
+/// caller is done.
 ///
 /// The one rule of this module, in the one place every operation passes
 /// through. `doing` completes the sentence, so each refusal names the thing
 /// that was asked for rather than making the player guess which button
 /// complained.
+///
+/// What comes back is half of the rule: while it is alive the instance cannot
+/// be launched, so the answer given here is still true at the last byte and
+/// not only at the first. Bind it for the length of the work.
 ///
 /// Worth saying why this covers *every* operation and not only the writing
 /// ones: reading a world out is the dangerous half. A backup or a copy taken
@@ -133,7 +141,27 @@ pub struct WorldBackup {
 /// `level.dat` and reads as a success. Importing is the only genuinely harmless
 /// case, and it is refused with the rest so the screen has one sentence to say
 /// instead of a rule with an exception nobody remembers.
-fn only_when_stopped(games: &GameRegistry, id: &str, doing: &str) -> Result<()> {
+fn only_when_stopped(
+    games: &GameRegistry,
+    id: &str,
+    folder: &str,
+    doing: &str,
+) -> Result<Hold> {
+    // Held before anything is asked, for the reason `claim_launch` gives.
+    let held = games.hold(id, Some(folder)).ok_or_else(|| {
+        Error::msg(
+            "Wait for the last thing you asked of this world to finish. Geode is still copying \
+             or changing it.",
+        )
+    })?;
+    // A launch before a game, because a launch registers its game before it
+    // lets go: asked the other way round, one that finished in between would
+    // answer no to both.
+    if games.is_launching(id) {
+        return Err(Error::msg(
+            "Wait for the game to finish starting. It is about to open this instance's worlds.",
+        ));
+    }
     if games.is_running(id) {
         return Err(Error::msg(format!(
             "Stop the game before {doing}. Minecraft keeps its world open while it runs and only \
@@ -141,7 +169,7 @@ fn only_when_stopped(games: &GameRegistry, id: &str, doing: &str) -> Result<()> 
              that identifies it."
         )));
     }
-    Ok(())
+    Ok(held)
 }
 
 /// Reject anything that is not a plain directory name sitting in `saves/`.
@@ -507,7 +535,7 @@ pub async fn rename(
     folder: &str,
     name: &str,
 ) -> Result<World> {
-    only_when_stopped(games, id, "renaming a world")?;
+    let _held = only_when_stopped(games, id, folder, "renaming a world")?;
     let name = name.trim();
     if name.is_empty() {
         return Err(Error::msg("give the world a name"));
@@ -644,7 +672,7 @@ pub async fn copy(
     name: &str,
     progress: &Progress,
 ) -> Result<World> {
-    only_when_stopped(games, id, "copying a world")?;
+    let _held = only_when_stopped(games, id, folder, "copying a world")?;
     let name = name.trim();
     let from = resolve(paths, id, folder)?;
     if tokio::fs::metadata(&from).await.is_err() {
@@ -658,6 +686,9 @@ pub async fn copy(
             "there is already a world in a folder called '{target}' — pick another name"
         )));
     }
+    // It is listed the moment its folder exists, and half of it is there to
+    // back up or delete until the copy is done.
+    let _arriving = only_when_stopped(games, id, &target, "copying a world")?;
 
     progress.stage("Copying the world", 0).await;
     super::copy_dir(&from, &to, progress)
@@ -724,7 +755,18 @@ pub async fn back_up(
     folder: &str,
     progress: &Progress,
 ) -> Result<WorldBackup> {
-    only_when_stopped(games, id, "backing up a world")?;
+    let _held = only_when_stopped(games, id, folder, "backing up a world")?;
+    archive(paths, id, folder, progress).await
+}
+
+/// [`back_up`] for a caller already holding the world, which is it and
+/// [`delete`].
+async fn archive(
+    paths: &Paths,
+    id: &str,
+    folder: &str,
+    progress: &Progress,
+) -> Result<WorldBackup> {
     let world = resolve(paths, id, folder)?;
     if tokio::fs::metadata(&world).await.is_err() {
         return Err(Error::msg(format!("there is no world called '{folder}'")));
@@ -765,10 +807,11 @@ pub async fn back_up(
                 // cannot read. That tolerance is for a *running* server, whose
                 // world is being written as it is archived — a torn read there
                 // is expected and a whole abandoned backup would be worse. The
-                // game is stopped here by the time anything gets this far, so
-                // a file that will not read is something genuinely wrong, and
-                // a world backup quietly missing a region file is the exact
-                // archive that reads as fine until the day it is needed.
+                // game was stopped when this world was held and cannot be
+                // started until it is let go, so a file that will not read is
+                // something genuinely wrong, and a world backup quietly
+                // missing a region file is the exact archive that reads as
+                // fine until the day it is needed.
                 let mut source = std::fs::File::open(&path)?;
                 std::io::copy(&mut source, &mut zip)?;
             }
@@ -870,8 +913,9 @@ pub async fn restore(
     id: &str,
     folder: &str,
     name: &str,
+    progress: &Progress,
 ) -> Result<World> {
-    only_when_stopped(games, id, "restoring a world")?;
+    let _held = only_when_stopped(games, id, folder, "restoring a world")?;
     let archive = backup_file(paths, id, folder, name)?;
     if tokio::fs::metadata(&archive).await.is_err() {
         return Err(Error::msg(format!("no backup called {name}")));
@@ -879,6 +923,7 @@ pub async fn restore(
     let world = resolve(paths, id, folder)?;
     tokio::fs::create_dir_all(&world).await?;
 
+    progress.stage("Restoring the world", 1).await;
     let into = world.clone();
     tokio::task::spawn_blocking(move || -> Result<()> {
         let file = std::fs::File::open(&archive)?;
@@ -889,6 +934,7 @@ pub async fn restore(
     .map_err(|e| Error::msg(format!("restoring this world panicked: {e}")))?
     .ctx("restoring this world")?;
 
+    progress.advance(1, name).await;
     Ok(read_world(&world, folder.to_string()).await)
 }
 
@@ -916,7 +962,6 @@ pub async fn import(
     source: &Path,
     progress: &Progress,
 ) -> Result<World> {
-    only_when_stopped(games, id, "importing a world")?;
     let meta = tokio::fs::metadata(source)
         .await
         .map_err(|_| Error::msg(format!("{} is not there", source.display())))?;
@@ -929,6 +974,9 @@ pub async fn import(
         source.file_stem().and_then(|n| n.to_str()).unwrap_or("")
     };
     let target = folder_for(suggested)?;
+    // Not the first line, as it is everywhere else here: until now there was
+    // no folder to hold, and nothing has been written.
+    let _held = only_when_stopped(games, id, &target, "importing a world")?;
     let to = resolve(paths, id, &target)?;
     if tokio::fs::metadata(&to).await.is_ok() {
         return Err(Error::msg(format!(
@@ -1120,7 +1168,7 @@ pub async fn delete(
     folder: &str,
     progress: &Progress,
 ) -> Result<WorldBackup> {
-    only_when_stopped(games, id, "deleting a world")?;
+    let _held = only_when_stopped(games, id, folder, "deleting a world")?;
     let dir = resolve(paths, id, folder)?;
     if tokio::fs::metadata(&dir).await.is_err() {
         return Err(Error::msg(format!("there is no world called '{folder}'")));
@@ -1128,7 +1176,7 @@ pub async fn delete(
 
     // Before anything is removed, and its failure is this call's failure: a
     // delete that could not take a copy does not go on to delete the world.
-    let backup = back_up(paths, games, id, folder, progress)
+    let backup = archive(paths, id, folder, progress)
         .await
         .map_err(|e| {
             Error::msg(format!(
@@ -1600,7 +1648,7 @@ mod tests {
         tokio::fs::write(saves.join("world/playerdata/uuid.dat"), b"RUINED").await.unwrap();
         rename(&paths, &stopped(), "survival", "world", "Ruined").await.unwrap();
 
-        let back = restore(&paths, &stopped(), "survival", "world", &info.name)
+        let back = restore(&paths, &stopped(), "survival", "world", &info.name, &quiet())
             .await
             .unwrap();
         assert_eq!(
@@ -1641,7 +1689,7 @@ mod tests {
         );
 
         // And it restores from that copy, which is the whole claim.
-        let back = restore(&paths, &stopped(), "survival", "world", &backup.name)
+        let back = restore(&paths, &stopped(), "survival", "world", &backup.name, &quiet())
             .await
             .unwrap();
         assert_eq!(back.name, "Home");
@@ -1956,52 +2004,9 @@ mod tests {
         let path = paths.instance_saves("survival").join("world").join(LEVEL_DAT);
         let before = tokio::fs::read(&path).await.unwrap();
 
-        let refusals: Vec<(&str, String)> = vec![
-            (
-                "rename",
-                rename(&paths, &games, "survival", "world", "Renamed")
-                    .await
-                    .expect_err("rename while running")
-                    .to_string(),
-            ),
-            (
-                "copy",
-                copy(&paths, &games, "survival", "world", "Copy", &quiet())
-                    .await
-                    .expect_err("copy while running")
-                    .to_string(),
-            ),
-            (
-                "back up",
-                back_up(&paths, &games, "survival", "world", &quiet())
-                    .await
-                    .expect_err("back up while running")
-                    .to_string(),
-            ),
-            (
-                "restore",
-                restore(&paths, &games, "survival", "world", &info.name)
-                    .await
-                    .expect_err("restore while running")
-                    .to_string(),
-            ),
-            (
-                "import",
-                import(&paths, &games, "survival", &archive, &quiet())
-                    .await
-                    .expect_err("import while running")
-                    .to_string(),
-            ),
-            (
-                "delete",
-                delete(&paths, &games, "survival", "world", &quiet())
-                    .await
-                    .expect_err("delete while running")
-                    .to_string(),
-            ),
-        ];
-
-        for (what, said) in &refusals {
+        let refusals = every_operation(&paths, &games, &archive, &info.name, &quiet()).await;
+        for (what, outcome) in &refusals {
+            let said = outcome.as_ref().expect_err(what);
             assert!(
                 said.starts_with("Stop the game before"),
                 "{what} refused without saying to stop the game: {said}"
@@ -2019,13 +2024,165 @@ mod tests {
         assert_eq!(listed[0].name, "Home");
         assert_eq!(
             list_backups(&paths, "survival").await.unwrap(),
-            vec![info],
+            vec![info.clone()],
             "a backup was taken while the game held the world"
         );
 
-        // And once it stops, the same calls go through.
+        // A launch that has no game to show for it yet is about to open the
+        // same worlds, and is refused for the same reason.
         games.remove("survival");
+        let launch = games.claim_launch("survival").expect("nothing is in its way");
+        for (what, outcome) in
+            every_operation(&paths, &games, &archive, &info.name, &quiet()).await
+        {
+            let said = outcome.expect_err(what);
+            assert!(
+                said.starts_with("Wait for the game to finish starting"),
+                "{what} was refused for some other reason: {said}"
+            );
+        }
+        assert_eq!(tokio::fs::read(&path).await.unwrap(), before);
+
+        // And once it has given up, the same calls go through.
+        drop(launch);
         assert!(rename(&paths, &games, "survival", "world", "Renamed").await.is_ok());
+    }
+
+    /// Every operation in this module, one after another, and what each said.
+    /// Deleting is last, because the world is gone afterwards.
+    async fn every_operation(
+        paths: &Paths,
+        games: &GameRegistry,
+        archive: &Path,
+        backup: &str,
+        progress: &Progress,
+    ) -> Vec<(&'static str, std::result::Result<(), String>)> {
+        let id = "survival";
+        let said = |e: Error| e.to_string();
+        vec![
+            (
+                "rename",
+                rename(paths, games, id, "world", "Renamed").await.map(drop).map_err(said),
+            ),
+            (
+                "copy",
+                copy(paths, games, id, "world", "Copy", progress).await.map(drop).map_err(said),
+            ),
+            (
+                "back up",
+                back_up(paths, games, id, "world", progress).await.map(drop).map_err(said),
+            ),
+            (
+                "restore",
+                restore(paths, games, id, "world", backup, progress)
+                    .await
+                    .map(drop)
+                    .map_err(said),
+            ),
+            (
+                "import",
+                import(paths, games, id, archive, progress).await.map(drop).map_err(said),
+            ),
+            (
+                "delete",
+                delete(paths, games, id, "world", progress).await.map(drop).map_err(said),
+            ),
+        ]
+    }
+
+    /// Presses Play every time the operation it is watching says anything, and
+    /// keeps what it was told.
+    struct PressesPlay {
+        games: GameRegistry,
+        told: std::sync::Mutex<Vec<(String, String)>>,
+    }
+
+    impl crate::events::Events for PressesPlay {
+        fn emit(&self, _topic: &str, payload: serde_json::Value) {
+            let told = match self.games.claim_launch("survival") {
+                Ok(_) => "launched".to_string(),
+                Err(e) => e.to_string(),
+            };
+            let stage = payload["stage"].as_str().unwrap_or_default().to_string();
+            self.told.lock().unwrap().push((stage, told));
+        }
+    }
+
+    /// **The game cannot be started while a world is being worked on.**
+    ///
+    /// Asking whether it is running before the first byte is not enough: a
+    /// backup of a large world is minutes of zipping, and Play pressed during
+    /// it opened the world being read — a torn archive reported as a success,
+    /// and for a delete, that archive as the only copy of what was then
+    /// removed. Every operation that reports progress is played over here,
+    /// from inside its own progress, as it starts and as it ends.
+    #[tokio::test]
+    async fn the_game_cannot_be_started_while_a_world_is_being_worked_on() {
+        let scratch = Scratch::new("worlds-play-during");
+        let paths = scratch.paths.clone();
+        world(&paths, "survival", "world", "Home", 1_700_000_000_000).await;
+        let games = GameRegistry::default();
+        let info = back_up(&paths, &games, "survival", "world", &quiet()).await.unwrap();
+        let archive = scratch.paths.root.join("Other.zip");
+        zip_up(&archive, &[("level.dat", &level_dat("Other", 1, &[]))]);
+
+        let player = std::sync::Arc::new(PressesPlay {
+            games: games.clone(),
+            told: Default::default(),
+        });
+        let progress = Progress::new(player.clone(), "test");
+        for (what, outcome) in
+            every_operation(&paths, &games, &archive, &info.name, &progress).await
+        {
+            outcome.unwrap_or_else(|e| panic!("{what} should have gone through: {e}"));
+            // Let go again the moment it is over.
+            assert!(!games.is_held("survival"), "{what} never let the instance go");
+        }
+        assert!(games.claim_launch("survival").is_ok());
+
+        let told = player.told.lock().unwrap();
+        for stage in [
+            "Copying the world",
+            "Backing up the world",
+            "Restoring the world",
+            "Importing the world",
+        ] {
+            assert!(
+                told.iter().any(|(during, _)| during == stage),
+                "nobody pressed Play during \"{stage}\": {told:?}"
+            );
+        }
+        for (stage, said) in told.iter() {
+            assert!(
+                said.starts_with("Wait for Geode to finish"),
+                "Play during \"{stage}\" was answered: {said}"
+            );
+        }
+    }
+
+    /// One world is worked on once at a time. Deleting it while it is still
+    /// being copied takes files out from under the copy, which skips what it
+    /// can no longer read and calls itself done.
+    #[tokio::test]
+    async fn a_world_being_worked_on_is_not_also_deleted() {
+        let scratch = Scratch::new("worlds-two-at-once");
+        let paths = scratch.paths.clone();
+        world(&paths, "survival", "world", "Home", 1_700_000_000_000).await;
+        world(&paths, "survival", "other", "Other", 1_700_000_000_000).await;
+
+        let games = GameRegistry::default();
+        let held = games.hold("survival", Some("world")).unwrap();
+        let refused = delete(&paths, &games, "survival", "world", &quiet())
+            .await
+            .expect_err("something else has this world");
+        assert!(refused.to_string().contains("still copying or changing it"), "{refused}");
+        assert!(paths.instance_saves("survival").join("world").exists());
+
+        // The world beside it is nobody's.
+        delete(&paths, &games, "survival", "other", &quiet()).await.unwrap();
+
+        drop(held);
+        delete(&paths, &games, "survival", "world", &quiet()).await.unwrap();
     }
 
     /// A zip with exactly these entries. Directory entries are the ones whose

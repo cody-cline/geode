@@ -34,6 +34,7 @@ import { api } from "../lib/api";
 import { useBackHandler } from "../lib/useBackHandler";
 import { launchInstance } from "../lib/actions";
 import { hashHue, relativeTime } from "../lib/format";
+import { HELD_SAYS, instanceHeld } from "../lib/held";
 import { rovingKey } from "../lib/rovingFocus";
 import { formatDuration, useStore } from "../lib/store";
 import { EXPORT_FORMATS } from "../lib/share";
@@ -85,6 +86,7 @@ export default function InstanceView({
   const navigate = useStore((s) => s.navigate);
   const reportError = useStore((s) => s.reportError);
   const progress = useStore((s) => s.progress[`launch:${id}`]);
+  const held = useStore((s) => instanceHeld(s.progress, id));
   const logs = useStore((s) => s.logs[id]);
   const accounts = useStore((s) => s.accounts);
 
@@ -304,7 +306,8 @@ export default function InstanceView({
             <button
               className="btn btn-primary"
               onClick={() => void launchInstance(instance)}
-              disabled={preparing}
+              disabled={preparing || held}
+              title={held ? HELD_SAYS : undefined}
             >
               {preparing ? (
                 <Loader2 size={14} className="spin" />

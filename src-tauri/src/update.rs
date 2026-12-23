@@ -476,7 +476,7 @@ mod tests {
         );
         assert_eq!(restart_would_interrupt(&state), None);
 
-        let claim = state.claim_launch("survival").expect("nothing holds it");
+        let claim = state.games.claim_launch("survival").expect("nothing holds it");
         assert!(
             state.games.running_ids().is_empty(),
             "the point of this test is that no process exists yet"

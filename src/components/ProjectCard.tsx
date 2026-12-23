@@ -18,6 +18,8 @@ import {
   relativeTime,
   titleCase,
 } from "../lib/format";
+import { HELD_SAYS, instanceHeld } from "../lib/held";
+import { useStore } from "../lib/store";
 import type { Instance, ProgressEvent, Project } from "../lib/types";
 
 import styles from "./ProjectCard.module.css";
@@ -100,6 +102,10 @@ export default function ProjectCard({
   // The instances this is already in, which only global browse can know: where
   // the destination is fixed, what it holds is `installed` above instead.
   const heldIn = inInstances ?? [];
+  // Whether the pack's own instance can be played at this moment.
+  const beingChanged = useStore((s) =>
+    installedInstance ? instanceHeld(s.progress, installedInstance.id) : false,
+  );
 
   // While installing, the row's job is to report the install. The blurb and
   // stats are not going anywhere, so they yield to the bar.
@@ -361,8 +367,8 @@ export default function ProjectCard({
                 e.stopPropagation();
                 void launchInstance(installedInstance);
               }}
-              disabled={installedInstance.running}
-              title={`Play ${installedInstance.name}`}
+              disabled={installedInstance.running || beingChanged}
+              title={beingChanged ? HELD_SAYS : `Play ${installedInstance.name}`}
             >
               <Play size={12} fill="currentColor" />
               {installedInstance.running ? "Running" : "Play"}
