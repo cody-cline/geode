@@ -588,7 +588,7 @@ impl Server {
 /// the disk before the rename, so a crash leaves the old file rather than an
 /// empty new one.
 pub(crate) async fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
-    replace(path, bytes, None).await
+    replace(path, bytes, false).await
 }
 
 /// [`write_atomic`], for a file whose contents are a secret.
@@ -599,36 +599,20 @@ pub(crate) async fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> Result
 /// password that decides who may download a server's pack, so at 0644 any
 /// other account on the machine could read it and then fetch that pack from
 /// anywhere, as a player, until the admin replaces the password — which
-/// nothing would prompt them to do. So the mode is asked for as the file is
-/// created, the way `share::identity` does for the sharing key beside it.
+/// nothing would prompt them to do. So the temporary file is made by
+/// [`crate::auth::store::create_private`], owner-only from the moment it
+/// exists, and the rename hands the target that instead. The same goes for the
+/// access list that stands in for a mode on Windows: a file keeps its own when
+/// it is renamed.
 pub(crate) async fn write_atomic_private(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
-    replace(path, bytes, Some(0o600)).await
+    replace(path, bytes, true).await
 }
 
-/// What both of those do: a temporary file beside the target, created with
-/// `mode` where one is asked for, then a rename over it.
-async fn replace(path: &std::path::Path, bytes: &[u8], mode: Option<u32>) -> Result<()> {
+/// What both of those do: a temporary file beside the target, `private` or
+/// not, then a rename over it.
+async fn replace(path: &std::path::Path, bytes: &[u8], private: bool) -> Result<()> {
     use std::sync::atomic::{AtomicU64, Ordering};
     use tokio::io::AsyncWriteExt;
-
-    // Windows has no mode to ask for, and what replaces one does not happen
-    // here. A rename hands the target whatever the *temporary* file carried,
-    // so the caller that wants an access list has to set it afterwards —
-    // `server/share.rs` does, and says in its own comment that this leaves the
-    // password under the folder's own grant for the moment in between. The
-    // better fix is to create this temporary file through
-    // `auth::store::winacl` so the list arrives with the bytes; it is not done
-    // here because nothing has ever run that code on Windows and a wrong
-    // descriptor at this seam would lock Geode out of its own files.
-    //
-    // What this comment used to say — that a file under %APPDATA% inherits an
-    // ACL that is the owning user's already — was an unsupported guarantee.
-    // Measured on a real install, such a file does come out readable only by
-    // the user, SYSTEM and Administrators, but by that machine's policy
-    // rather than by anything Geode asked for: the folders of twenty
-    // unrelated applications in the same %APPDATA% carry the identical list.
-    #[cfg(not(unix))]
-    let _ = mode;
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -645,13 +629,11 @@ async fn replace(path: &std::path::Path, bytes: &[u8], mode: Option<u32>) -> Res
     ));
 
     let written = async {
-        let mut options = tokio::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        if let Some(mode) = mode {
-            options.mode(mode);
-        }
-        let mut file = options.open(&tmp).await?;
+        let mut file = if private {
+            crate::auth::store::create_private(&tmp).await?
+        } else {
+            tokio::fs::File::create(&tmp).await?
+        };
         file.write_all(bytes).await?;
         file.flush().await?;
         file.sync_all().await?;

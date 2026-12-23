@@ -12,10 +12,10 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 use crate::paths::Paths;
 
-/// How [`write_private`] asks for the same thing on Windows, where there is no
-/// mode. Lives under this file because `write_private` is what every
-/// credential file in Geode goes through; `config.rs`, `remote.rs`,
-/// `share::identity` and `server::share` all reach it from here.
+/// How [`create_private`] asks for the same thing on Windows, where there is no
+/// mode. Lives under this file because `create_private` is what every
+/// credential file Geode rewrites goes through; `share::identity` and
+/// `server::transfer`, which each create one once, reach it from here.
 #[cfg(windows)]
 pub(crate) mod winacl;
 
@@ -172,9 +172,9 @@ impl AccountsFile {
     ///
     /// One kind qualifies, and it was checked against Minecraft itself rather
     /// than taken on trust: a Microsoft sign-in is refused with
-    /// [`crate::error::Error::NoEntitlement`] when the store holds no Java
-    /// licence and no Java profile. Borrowed sessions used to count too; with
-    /// those gone this is simply "somebody signed in here".
+    /// [`crate::error::Error::NoEntitlement`] when Minecraft lists nothing the
+    /// account owns or has no Java profile for it. Borrowed sessions used to
+    /// count too; with those gone this is simply "somebody signed in here".
     ///
     /// This is what an offline account is allowed behind. An offline account
     /// exists to play a copy you already own — single-player, or a LAN or
@@ -184,6 +184,11 @@ impl AccountsFile {
     /// configuration", so the check cannot live in the server's settings; it
     /// has to be here. Asked once per install, which is the shape Prism
     /// Launcher settled on for the same reason.
+    ///
+    /// Asked when an offline account is *added*, and at no other time. Taking
+    /// the last Microsoft account away stops another offline one being added;
+    /// the ones already here go on launching, because [`session_for`] does not
+    /// come back to ask.
     pub fn owns_the_game(&self) -> bool {
         self.accounts
             .iter()
@@ -212,54 +217,80 @@ impl AccountsFile {
     }
 }
 
-/// Write a file only the owning user can read.
+/// Replace a file only the owning user may read: `accounts.json`,
+/// `config.json`, `hosts.json`.
+///
+/// Whole or not at all, through [`crate::server::write_atomic_private`]. Each
+/// of these is the only copy of what it holds, and a save that empties the
+/// file before filling it in turns a full disk or a killed process into a lost
+/// sign-in: a refresh token nothing can work out again, and an `accounts.json`
+/// that no account command can read until somebody deletes it by hand. This did
+/// exactly that until it went the way `share.json` already did.
+///
+/// Replacing also repairs. A file left at 0644 by a Geode older than any of
+/// this takes the new file's protection with its contents, so there is no
+/// chmod here to land late.
+///
+/// Through a link, though, and not over it. A rename replaces the link itself,
+/// and `config.json` is a file people keep in a dotfiles folder and link to
+/// from here. Followed a link at a time rather than by asking for the real
+/// path, which there is none of until the file at the end exists.
+pub(crate) async fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut target = path.to_path_buf();
+    // As many as Linux follows, so links that go round in a circle end too.
+    for _ in 0..40 {
+        let Ok(to) = tokio::fs::read_link(&target).await else {
+            break;
+        };
+        // Relative to the folder the link is in, unless it is absolute, which
+        // `push` replaces the whole path with.
+        target.pop();
+        target.push(to);
+    }
+    crate::server::write_atomic_private(&target, bytes).await
+}
+
+/// Create a file only the owning user can read, for a secret about to be
+/// written into it.
 ///
 /// The protection is asked for as the file is created, never widened first and
-/// narrowed after — which is what a plain write does, and what left a refresh
+/// narrowed after — which is what a plain create does, and what left a refresh
 /// token and every host's token sitting at 0644 for the two awaits it took a
-/// chmod to land. The path is fixed and the folders above it are traversable,
-/// so that window needs no guessing to hit: one watch on the directory and
-/// whatever is watching reads the whole file. `share::identity::write_new`
-/// says the same thing about the sharing key, one module over.
+/// chmod to land. The folders above these files are traversable, so that
+/// window needs no guessing to hit: one watch on the directory and whatever is
+/// watching reads the whole file. `share::identity::write_new` says the same
+/// thing about the sharing key, one module over.
 ///
-/// The chmod stays as well, because creating with a mode does nothing for a
-/// file that is already there: a `config.json` or an `accounts.json` written
-/// by a Geode older than this is repaired by the next save.
+/// `path` is a temporary name, and whatever is there already is what a save
+/// that died left behind, under a process id that has come round again. It is
+/// cleared rather than opened, because neither a mode nor an access list does
+/// anything for a file that already exists.
 ///
-/// Two platforms, two mechanisms, and the second one has never run. On Unix
-/// that is the mode above. On Windows there is no mode, so [`winacl`] asks
-/// instead for an access list naming this account, Local System and the
-/// Administrators group, with inheritance off — created with the file where
-/// there is no file yet, and replaced before these bytes land where there is.
-/// That code compiles and is written to the API's contract; nobody has watched
-/// it work. The module says so at more length.
-pub(crate) async fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
-    use tokio::io::AsyncWriteExt;
+/// Two platforms, two mechanisms. On Unix that is the mode. On Windows there is
+/// none, so [`winacl`] asks instead for an access list naming this account,
+/// Local System and the Administrators group, with inheritance off. CI's
+/// Windows runner tests that; the module says what it leaves unproved.
+pub(crate) async fn create_private(path: &Path) -> std::io::Result<tokio::fs::File> {
+    let _ = tokio::fs::remove_file(path).await;
 
-    let mut options = tokio::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    options.mode(0o600);
-
-    // Before the open, not after it: a list set afterwards is the window the
-    // mode above exists to avoid, and a handle opened inside that window
-    // outlives the repair on Windows, where access is decided at open time.
     #[cfg(windows)]
-    winacl::ensure(path).await?;
-
-    let mut file = options.open(path).await?;
-    file.write_all(bytes).await?;
-    file.flush().await?;
-    drop(file);
-
-    #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = tokio::fs::metadata(path).await?.permissions();
-        perms.set_mode(0o600);
-        tokio::fs::set_permissions(path, perms).await?;
+        // Off the async threads, where `tokio::fs` puts every call of its own:
+        // a `GEODE_HOME` on a network drive is where it tells.
+        let path = path.to_path_buf();
+        tokio::task::spawn_blocking(move || winacl::create_new(&path))
+            .await
+            .map_err(std::io::Error::other)?
+            .map(tokio::fs::File::from_std)
     }
-    Ok(())
+    #[cfg(not(windows))]
+    {
+        let mut options = tokio::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        options.open(path).await
+    }
 }
 
 /// A ready-to-launch session.
@@ -319,7 +350,7 @@ pub async fn session_for(
     client_id: Option<&str>,
     account_id: Option<&str>,
 ) -> Result<Session> {
-    let mut file = AccountsFile::load(paths).await?;
+    let file = AccountsFile::load(paths).await?;
     let account = resolve(&file, account_id)?;
 
     if account.kind == AccountKind::Offline {
@@ -346,31 +377,48 @@ pub async fn session_for(
 
     let msa = match super::refresh_msa(client, client_id, &refresh).await {
         Ok(msa) => msa,
-        Err(e) => return Err(renewal_failed(&mut file, paths, &account.id, e).await),
+        Err(e) => return Err(renewal_failed(paths, &account.id, &refresh, e).await),
     };
     let (token, expires_at, profile) = super::minecraft_session(client, &msa.access_token).await?;
 
-    let mut updated = account.clone();
-    updated.username = profile.name.clone();
-    updated.mc_access_token = Some(token.clone());
-    updated.mc_expires_at = expires_at;
-    if msa.refresh_token.is_some() {
-        updated.msa_refresh_token = msa.refresh_token.clone();
-    }
-    // A renewal that worked settles any earlier refusal, so the badge goes
-    // away on its own rather than waiting for somebody to sign in again.
-    updated.msa_rejected = false;
-    let uuid = updated.id.clone();
-    let username = updated.username.clone();
-    file.upsert(updated);
-    file.save(paths).await?;
+    amend(paths, &account.id, |stored| {
+        stored.username = profile.name.clone();
+        stored.mc_access_token = Some(token.clone());
+        stored.mc_expires_at = expires_at;
+        if msa.refresh_token.is_some() {
+            stored.msa_refresh_token = msa.refresh_token;
+        }
+        // A renewal that worked settles any earlier refusal, so the badge goes
+        // away on its own rather than waiting for somebody to sign in again.
+        stored.msa_rejected = false;
+    })
+    .await?;
 
     Ok(Session {
-        username,
-        uuid,
+        username: profile.name,
+        uuid: account.id,
         access_token: token,
         user_type: "msa",
     })
+}
+
+/// Change one stored account, and nothing else in the file.
+///
+/// The file is read again rather than taken from [`session_for`], which read
+/// it before asking Microsoft anything. The Accounts screen works all through
+/// a renewal, so saving that older copy would drop an account signed in to
+/// meanwhile and bring back one that was removed. An account no longer there
+/// is left that way.
+///
+/// Not [`AccountsFile::upsert`], which would also make this the active account
+/// as a side effect of news about its sign-in.
+async fn amend(paths: &Paths, id: &str, change: impl FnOnce(&mut Account)) -> Result<()> {
+    let mut file = AccountsFile::load(paths).await?;
+    if let Some(account) = file.accounts.iter_mut().find(|a| a.id == id) {
+        change(account);
+        file.save(paths).await?;
+    }
+    Ok(())
 }
 
 /// Apply a failed renewal to the stored account, and hand back the error the
@@ -382,16 +430,19 @@ pub async fn session_for(
 /// leave the account exactly as it was, token and all. Marking a good account
 /// because somebody's wifi blipped would sign them out until they noticed,
 /// which is a worse bug than the one that brought us here.
-async fn renewal_failed(file: &mut AccountsFile, paths: &Paths, id: &str, e: Error) -> Error {
+///
+/// It is also a refusal of `refresh` and of no other token, so an account that
+/// has been signed in to again since is not marked by it.
+async fn renewal_failed(paths: &Paths, id: &str, refresh: &str, e: Error) -> Error {
     if matches!(e, Error::AuthExpired) {
-        // `iter_mut` rather than `upsert`, which would also make this the
-        // active account as a side effect of recording bad news about it.
-        if let Some(account) = file.accounts.iter_mut().find(|a| a.id == id) {
-            account.msa_rejected = true;
-        }
         // If this cannot be written the player still has to read about the
         // sign-in, which is the problem they can do something about.
-        let _ = file.save(paths).await;
+        let _ = amend(paths, id, |stored| {
+            if stored.msa_refresh_token.as_deref() == Some(refresh) {
+                stored.msa_rejected = true;
+            }
+        })
+        .await;
     }
     e
 }
@@ -453,6 +504,7 @@ pub fn dash_uuid(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::upstream;
     use super::*;
 
     fn with(kinds: &[AccountKind]) -> AccountsFile {
@@ -529,10 +581,12 @@ mod tests {
         );
     }
 
-    /// Removing the owner closes the gate again, rather than leaving an
-    /// install permanently unlocked by an account that is no longer there.
+    /// The answer is read off the accounts that are here now and never
+    /// remembered, so once the owner is removed no further offline account can
+    /// be added on the strength of it. It says nothing about the ones added
+    /// before that, which still launch.
     #[test]
-    fn taking_the_owning_account_away_closes_it_again() {
+    fn taking_the_owning_account_away_takes_the_proof_with_it() {
         let mut file = with(&[AccountKind::Microsoft, AccountKind::Offline]);
         let owner = file
             .accounts
@@ -619,12 +673,12 @@ mod tests {
         let scratch = crate::paths::Scratch::new("accounts-refused");
         let mut file = AccountsFile::default();
         file.upsert(signed_in("Notch", "069a79f4-44e9-4726-a5be-fca90e38aaf5"));
-        tokio::fs::create_dir_all(&scratch.paths.root).await.unwrap();
+        file.save(&scratch.paths).await.unwrap();
 
         let id = file.accounts[0].id.clone();
         assert!(!file.views()[0].needs_reauth, "healthy before the refusal");
 
-        let back = renewal_failed(&mut file, &scratch.paths, &id, Error::AuthExpired).await;
+        let back = renewal_failed(&scratch.paths, &id, "refresh", Error::AuthExpired).await;
         assert!(matches!(back, Error::AuthExpired), "the error is passed on");
 
         let reread = AccountsFile::load(&scratch.paths).await.unwrap();
@@ -655,15 +709,109 @@ mod tests {
         let transport = Error::msg(
             "could not reach Microsoft to renew this sign-in: error sending request for url",
         );
-        renewal_failed(&mut file, &scratch.paths, &id, transport).await;
+        renewal_failed(&scratch.paths, &id, "refresh", transport).await;
 
-        assert!(!file.accounts[0].msa_rejected, "nothing in memory either");
         let reread = AccountsFile::load(&scratch.paths).await.unwrap();
         assert!(
             !reread.views()[0].needs_reauth,
             "an unreachable Microsoft is not a verdict on the account"
         );
         assert!(reread.accounts[0].msa_refresh_token.is_some());
+    }
+
+    /// Launching as an account is not choosing it. The one that is active is the
+    /// one somebody picked on the Accounts screen, and renewing another's
+    /// sign-in on the way to a launch must not pick for them.
+    #[tokio::test]
+    async fn renewing_a_sign_in_does_not_make_that_account_the_active_one() {
+        let scratch = crate::paths::Scratch::new("accounts-renew-active");
+        let (notch, jeb) = (
+            "069a79f4-44e9-4726-a5be-fca90e38aaf5",
+            "853c80ef-3c37-49fd-aa49-938b674adae6",
+        );
+        let mut file = AccountsFile::default();
+        file.upsert(signed_in("Notch", notch));
+        file.upsert(signed_in("Jeb", jeb));
+        file.save(&scratch.paths).await.unwrap();
+        let client = upstream::client(&scratch.paths, upstream::healthy).await;
+
+        let session = session_for(&client, &scratch.paths, Some("geode"), Some(notch))
+            .await
+            .unwrap();
+
+        assert_eq!(session.uuid, notch);
+        assert_eq!(session.access_token, "minecraft");
+        let now = AccountsFile::load(&scratch.paths).await.unwrap();
+        assert_eq!(now.active.as_deref(), Some(jeb), "the launch switched accounts");
+        // The renewal itself did land.
+        assert_eq!(now.accounts[0].msa_refresh_token.as_deref(), Some("renewed"));
+        assert_eq!(now.accounts[0].mc_access_token.as_deref(), Some("minecraft"));
+    }
+
+    /// Renewing is six requests one after another, and the Accounts screen works
+    /// the whole time. Writing back the file as it was before any of them would
+    /// drop an account somebody signed in to meanwhile, tokens and all, and
+    /// bring back one they had removed.
+    #[tokio::test]
+    async fn accounts_changed_while_a_sign_in_renews_stay_changed() {
+        for refused in [false, true] {
+            let scratch = crate::paths::Scratch::new("accounts-renew-race");
+            let notch = "069a79f4-44e9-4726-a5be-fca90e38aaf5";
+            let mut before = AccountsFile::default();
+            before.upsert(signed_in("Notch", notch));
+            before.save(&scratch.paths).await.unwrap();
+
+            let mut meanwhile = AccountsFile::default();
+            meanwhile.upsert(signed_in("Jeb", "853c80ef-3c37-49fd-aa49-938b674adae6"));
+            let meanwhile = serde_json::to_vec(&meanwhile).unwrap();
+            let path = scratch.paths.accounts_file();
+            let client = upstream::client(&scratch.paths, move |asked| {
+                if asked == "/consumers/oauth2/v2.0/token" {
+                    std::fs::write(&path, &meanwhile).unwrap();
+                    if refused {
+                        return (400, r#"{"error":"invalid_grant"}"#.to_string());
+                    }
+                }
+                upstream::healthy(asked)
+            })
+            .await;
+
+            let session = session_for(&client, &scratch.paths, Some("geode"), Some(notch)).await;
+            assert_eq!(session.is_err(), refused, "{session:?}");
+
+            let now = AccountsFile::load(&scratch.paths).await.unwrap();
+            let names: Vec<&str> = now.accounts.iter().map(|a| a.username.as_str()).collect();
+            assert_eq!(names, ["Jeb"], "refused: {refused}");
+        }
+    }
+
+    /// Microsoft refuses a token, not a player. Somebody who signed in again
+    /// while a launch was still renewing the old sign-in holds a new token by
+    /// the time the answer about the old one arrives, and it is not about them.
+    #[tokio::test]
+    async fn a_refusal_of_the_old_token_says_nothing_about_a_newer_sign_in() {
+        let scratch = crate::paths::Scratch::new("accounts-renew-newer");
+        let notch = "069a79f4-44e9-4726-a5be-fca90e38aaf5";
+        let mut before = AccountsFile::default();
+        before.upsert(signed_in("Notch", notch));
+        before.save(&scratch.paths).await.unwrap();
+
+        let mut again = before.clone();
+        again.accounts[0].msa_refresh_token = Some("brand-new".into());
+        let again = serde_json::to_vec(&again).unwrap();
+        let path = scratch.paths.accounts_file();
+        let client = upstream::client(&scratch.paths, move |_| {
+            std::fs::write(&path, &again).unwrap();
+            (400, r#"{"error":"invalid_grant"}"#.to_string())
+        })
+        .await;
+
+        let session = session_for(&client, &scratch.paths, Some("geode"), Some(notch)).await;
+        assert!(matches!(session, Err(Error::AuthExpired)), "{session:?}");
+
+        let now = AccountsFile::load(&scratch.paths).await.unwrap();
+        assert_eq!(now.accounts[0].msa_refresh_token.as_deref(), Some("brand-new"));
+        assert!(!now.views()[0].needs_reauth, "asked to sign in again, having just done it");
     }
 
     /// Who could be offered a choice, and who could not. Read off the
@@ -718,6 +866,10 @@ mod tests {
     /// how this passes. `share::identity` says the same thing about the
     /// sharing key, and asserts it the same way.
     ///
+    /// The whole folder is watched rather than `accounts.json`, because the
+    /// bytes are first written under another name and are the same secret
+    /// there.
+    ///
     /// What a mode-less create would give is the umask's business, so that is
     /// measured first — see
     /// [`crate::paths::insist_others_could_read_a_plain_file`]. Without it this
@@ -735,17 +887,20 @@ mod tests {
         crate::paths::insist_others_could_read_a_plain_file(&scratch.paths.root);
 
         for attempt in 0..24 {
-            let path = scratch.paths.root.join(format!("accounts-{attempt}.json"));
-            let watching = path.clone();
+            let folder = scratch.paths.root.join(attempt.to_string());
+            std::fs::create_dir(&folder).unwrap();
+            let path = folder.join("accounts.json");
             let done = Arc::new(AtomicBool::new(false));
             let stop = done.clone();
             let watcher = std::thread::spawn(move || {
                 let mut seen = Vec::new();
                 while !stop.load(Ordering::Relaxed) {
-                    if let Ok(meta) = std::fs::metadata(&watching) {
-                        let mode = meta.permissions().mode() & 0o777;
-                        if !seen.contains(&mode) {
-                            seen.push(mode);
+                    for entry in std::fs::read_dir(&folder).unwrap().flatten() {
+                        if let Ok(meta) = std::fs::metadata(entry.path()) {
+                            let mode = meta.permissions().mode() & 0o777;
+                            if !seen.contains(&mode) {
+                                seen.push(mode);
+                            }
                         }
                     }
                 }
@@ -767,23 +922,137 @@ mod tests {
         }
     }
 
+    /// The login on disk is the only copy there is, so a save replaces the file
+    /// and never writes into it.
+    ///
+    /// Emptying it first and filling it in after means a full disk or a killed
+    /// process at the wrong moment leaves an `accounts.json` with nothing in
+    /// it, and then the refresh token is gone and every account command fails
+    /// on the file until somebody deletes it by hand. That moment is hard to
+    /// arrange in a test and easy to see: a handle opened on the old file still
+    /// reads the old file afterwards, whole, only if nothing wrote into it.
+    #[tokio::test]
+    async fn a_save_replaces_the_old_file_and_never_empties_it() {
+        use std::io::Read;
+
+        let scratch = crate::paths::Scratch::new("accounts-atomic");
+        std::fs::create_dir_all(&scratch.paths.root).unwrap();
+        let path = scratch.paths.accounts_file();
+        let old = br#"{"msa_refresh_token":"the-only-copy-there-is"}"#;
+        std::fs::write(&path, old).unwrap();
+        let mut held = std::fs::File::open(&path).unwrap();
+
+        write_private(&path, b"{}").await.unwrap();
+
+        let mut still = Vec::new();
+        held.read_to_end(&mut still).unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&still),
+            String::from_utf8_lossy(old),
+            "the save wrote into the file it was replacing"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"{}");
+        // And the old file's 0644, from a Geode before any of this, went with
+        // it, along with the temporary name the new one was written under.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        assert_eq!(std::fs::read_dir(&scratch.paths.root).unwrap().count(), 1);
+    }
+
+    /// A save that died leaves its temporary file, and in a container the next
+    /// process has the same id and counts from the same nought, so it asks for
+    /// that very name. The secret must not go into whatever was left there, and
+    /// must not be refused because something was.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_name_a_dead_save_left_behind_is_taken_over_not_reused() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let scratch = crate::paths::Scratch::new("accounts-leftover");
+        let path = scratch.paths.root.join(".accounts.json.7-0.tmp");
+        std::fs::create_dir_all(&scratch.paths.root).unwrap();
+        std::fs::write(&path, b"half a save").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        drop(create_private(&path).await.unwrap());
+
+        assert_eq!(std::fs::read(&path).unwrap(), b"");
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    /// Somebody who keeps `config.json` in a dotfiles folder has a link here,
+    /// and a rename over a link replaces the link. The settings would go on
+    /// working and the folder they are kept in would quietly stop getting them.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_save_through_a_link_reaches_the_file_it_points_at() {
+        let scratch = crate::paths::Scratch::new("config-link");
+        let kept = scratch.paths.root.join("dotfiles");
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(kept.join("geode.json"), b"old").unwrap();
+        let path = scratch.paths.config_file();
+        std::os::unix::fs::symlink(kept.join("geode.json"), &path).unwrap();
+
+        write_private(&path, b"new").await.unwrap();
+
+        assert_eq!(std::fs::read(kept.join("geode.json")).unwrap(), b"new");
+        assert!(std::fs::symlink_metadata(&path).unwrap().is_symlink());
+    }
+
+    /// The same link, made before there was a file for it to point at, or with
+    /// the drive that holds the file not mounted. The first is a save that
+    /// makes the file. The second cannot be done and has to say so, because
+    /// saving over the link instead looks like it worked.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_to_a_file_that_is_not_there_yet_is_still_followed() {
+        let scratch = crate::paths::Scratch::new("config-dangling");
+        let root = &scratch.paths.root;
+        std::fs::create_dir_all(root.join("dotfiles")).unwrap();
+        let path = scratch.paths.config_file();
+        let is_link = || std::fs::symlink_metadata(&path).unwrap().is_symlink();
+
+        // Relative and absolute, which are both ordinary ways to make one, and
+        // one that goes by way of another in a different folder.
+        std::os::unix::fs::symlink("last.json", root.join("dotfiles/hop.json")).unwrap();
+        for (to, lands) in [
+            ("dotfiles/near.json".into(), "dotfiles/near.json"),
+            (root.join("dotfiles/far.json"), "dotfiles/far.json"),
+            ("dotfiles/hop.json".into(), "dotfiles/last.json"),
+        ] {
+            std::os::unix::fs::symlink(&to, &path).unwrap();
+            write_private(&path, b"new").await.unwrap();
+            assert!(is_link(), "the link to {to:?} was saved over");
+            assert_eq!(std::fs::read(root.join(lands)).unwrap(), b"new");
+            std::fs::remove_file(&path).unwrap();
+        }
+
+        std::os::unix::fs::symlink(root.join("unmounted/geode.json"), &path).unwrap();
+        assert!(write_private(&path, b"new").await.is_err());
+        assert!(is_link(), "the link to a missing folder was saved over");
+    }
+
     /// The same claim on Windows, which has no mode to watch: the file is
     /// readable by this account, Local System and the Administrators group,
     /// and inherits nothing from the folder it sits in.
     ///
     /// Asserted at rest rather than watched, because there is no cheap thing
-    /// to poll — `winacl` asks for the access list as the file is created and
-    /// replaces it before the bytes of an existing one, so the window the Unix
-    /// test above hunts for has nowhere to open. Both halves of that are
-    /// covered here: the second write is the repair path.
-    ///
-    /// **This has never executed.** Nobody has run `cargo test` on Windows.
+    /// to poll — `winacl` asks for the access list as the file is created, so
+    /// the window the Unix test above hunts for has nowhere to open. What is
+    /// covered is that a rename brings that list with it, over a file from
+    /// before any of this as well as over one of its own.
     #[cfg(windows)]
     #[tokio::test]
     async fn a_credential_file_carries_an_owner_only_access_list() {
         let scratch = crate::paths::Scratch::new("accounts-acl");
         tokio::fs::create_dir_all(&scratch.paths.root).await.unwrap();
         let path = scratch.paths.accounts_file();
+        std::fs::write(&path, b"written the old way").unwrap();
 
         write_private(&path, br#"{"msa_refresh_token":"a-real-looking-token"}"#)
             .await

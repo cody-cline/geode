@@ -498,8 +498,6 @@ mod tests {
 
     /// The same claim on Windows, where it is an access list rather than a
     /// mode.
-    ///
-    /// **This has never executed.** Nobody has run `cargo test` on Windows.
     #[cfg(windows)]
     #[tokio::test]
     async fn the_config_carries_an_owner_only_access_list() {
