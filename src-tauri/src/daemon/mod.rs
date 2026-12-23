@@ -227,10 +227,10 @@ pub async fn run() -> Result<()> {
     // The ticker first, so nothing new starts while we are stopping — a
     // scheduled backup begun now would be racing the shutdown below for the
     // same files. It does not stop one already running: `backup::create` zips
-    // inside a blocking task that no abort reaches, and it writes under the
-    // backup's final name, so a host killed during one leaves a short archive.
-    // That is true of the app too, and is the reason the grace period below is
-    // generous rather than tight.
+    // inside a blocking task that no abort reaches. A host killed during one
+    // leaves a `.part` that is never listed as a backup, so what is lost is the
+    // backup, which is the reason the grace period below is generous rather
+    // than tight.
     ticker.abort();
     notice(
         &host.sink,

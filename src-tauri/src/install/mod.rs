@@ -110,9 +110,9 @@ pub async fn install_version(
 
     // Cache the merged manifest so a relaunch skips all the meta round-trips.
     tokio::fs::create_dir_all(paths.version_dir(&version_id)?).await?;
-    tokio::fs::write(
-        paths.version_json(&version_id)?,
-        serde_json::to_vec_pretty(&version)?,
+    crate::server::write_atomic(
+        &paths.version_json(&version_id)?,
+        &serde_json::to_vec_pretty(&version)?,
     )
     .await?;
 
