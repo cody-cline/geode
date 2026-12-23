@@ -23,7 +23,13 @@ import ProjectPanel from "../components/ProjectPanel";
 import Browse from "./Browse";
 import { api, errorMessage } from "../lib/api";
 import { providerLabel, releaseDates, titleCase } from "../lib/format";
-import { modKey, planModFromProject } from "../lib/plan";
+import {
+  chosenTarget,
+  lastPicked,
+  modKey,
+  planModFromProject,
+  targetKey,
+} from "../lib/plan";
 import { useBackHandler } from "../lib/useBackHandler";
 import { useStore } from "../lib/store";
 import { LOADERS } from "../lib/types";
@@ -55,8 +61,6 @@ const FIT_LABEL: Record<Fit, string> = {
   connectorNear: "Connector, other version",
   missing: "no build",
 };
-
-const targetKey = (t: PlanTarget) => `${t.loader}:${t.gameVersion}`;
 
 export default function PlanView({ id }: { id: string }) {
   const navigate = useStore((s) => s.navigate);
@@ -100,11 +104,9 @@ export default function PlanView({ id }: { id: string }) {
   const [resolving, setResolving] = useState(false);
   // The pick is held by name rather than by place in the list: removing a mod
   // re-ranks every target, and the one being built towards must stay chosen.
-  const [picked, setPicked] = useState<string | null>(null);
-  const chosen = Math.max(
-    0,
-    resolution?.targets.findIndex((t) => targetKey(t) === picked) ?? 0,
-  );
+  const [picked, setPicked] = useState<string | null>(() => lastPicked.get(id) ?? null);
+  const chosen = chosenTarget(resolution?.targets, picked);
+  const [showOthers, setShowOthers] = useState(false);
   const [opened, setOpened] = useState<Project | null>(null);
   const openSeq = useRef(0);
   const closeMod = useCallback(() => setOpened(null), []);
@@ -456,7 +458,10 @@ export default function PlanView({ id }: { id: string }) {
           index === chosen && styles.targetChosen,
           !full && styles.targetIncomplete,
         )}
-        onClick={() => setPicked(targetKey(option))}
+        onClick={() => {
+          setPicked(targetKey(option));
+          lastPicked.set(id, targetKey(option));
+        }}
       >
         {/* Version first, loader after it — the same card the re-target dialog
             draws, and it must stay the same one so the two screens cannot say
@@ -685,10 +690,16 @@ export default function PlanView({ id }: { id: string }) {
                     a filter, and a target left off the rail is a target nobody
                     can choose. Collapsed rather than scrolled, and counted in
                     the summary so the number of other answers is readable
-                    without opening it. A card can only be chosen while it is
-                    on screen, so the chosen one is never hidden behind this. */}
+                    without opening it. It opens by itself when the chosen one
+                    is in it, which removing a mod or coming back to the plan
+                    can do, and choosing the best one again leaves it as it
+                    is: whoever does that is still comparing. */}
                 {resolution.targets.length > 1 && (
-                  <details className={styles.others} open={chosen > 0 || undefined}>
+                  <details
+                    className={styles.others}
+                    open={showOthers || chosen > 0}
+                    onToggle={(e) => setShowOthers(e.currentTarget.open)}
+                  >
                     <summary>
                       {resolution.targets.length - 1} other
                       {resolution.targets.length === 2 ? "" : "s"} this plan
@@ -784,35 +795,35 @@ export default function PlanView({ id }: { id: string }) {
           )}
 
           {target && (
-            <button
-              className={clsx("btn btn-primary", styles.build)}
-              onClick={build}
-              disabled={building}
-              title={`Create a ${loaderLabel(target.loader)} ${target.gameVersion} instance and install the plan`}
-            >
-              {building ? (
-                <Loader2 size={14} className="spin" />
-              ) : (
-                <Hammer size={14} />
-              )}
-              Build on {loaderLabel(target.loader)} {target.gameVersion}
-            </button>
-          )}
+            <div className={styles.builds}>
+              <button
+                className={clsx("btn btn-primary", styles.build)}
+                onClick={build}
+                disabled={building}
+                title={`Create a ${loaderLabel(target.loader)} ${target.gameVersion} instance and install the plan`}
+              >
+                {building ? (
+                  <Loader2 size={14} className="spin" />
+                ) : (
+                  <Hammer size={14} />
+                )}
+                Build on {loaderLabel(target.loader)} {target.gameVersion}
+              </button>
 
-          {target && (
-            <button
-              className={clsx("btn", styles.buildAlt)}
-              onClick={buildServer}
-              disabled={buildingServer}
-              title="Create a server at this target and install the plan's mods, keeping the client-only ones in Client mods for players"
-            >
-              {buildingServer ? (
-                <Loader2 size={14} className="spin" />
-              ) : (
-                <ServerIcon size={14} />
-              )}
-              Build as a server
-            </button>
+              <button
+                className={clsx("btn", styles.buildAlt)}
+                onClick={buildServer}
+                disabled={buildingServer}
+                title="Create a server at this target and install the plan's mods, keeping the client-only ones in Client mods for players"
+              >
+                {buildingServer ? (
+                  <Loader2 size={14} className="spin" />
+                ) : (
+                  <ServerIcon size={14} />
+                )}
+                Build as a server
+              </button>
+            </div>
           )}
         </aside>
       </div>

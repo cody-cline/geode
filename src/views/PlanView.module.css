@@ -145,6 +145,7 @@
 .rowName {
   align-self: flex-start;
   max-width: 100%;
+  padding: 0;
   font-size: 13px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -243,7 +244,7 @@
   width: 340px;
   flex-shrink: 0;
   overflow-y: auto;
-  padding: 14px 14px 20px;
+  padding: 14px 14px 0;
   border-left: 1px solid var(--border);
   background: var(--surface);
 }
@@ -466,8 +467,21 @@
   white-space: nowrap;
 }
 
-.build {
+/* At the foot of the rail, and in view however long the list above it gets:
+   with every target open the rail is several screens tall, and what to build
+   is decided up in the middle of it. Not allowed to shrink, or the buttons are
+   what gives when the list is longer than the rail. The space under it is its
+   own rather than the rail's padding, which the list would show through. */
+.builds {
+  position: sticky;
+  bottom: 0;
+  flex-shrink: 0;
   margin-top: auto;
+  padding: 10px 0 20px;
+  background: var(--surface);
+}
+
+.build {
   width: 100%;
   /* Never let a long loader + version label wrap the button into two lines. */
   overflow: hidden;

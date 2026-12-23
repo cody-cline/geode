@@ -12,6 +12,7 @@ import {
 import Modal from "../components/Modal";
 import { api, errorMessage } from "../lib/api";
 import { relativeTime } from "../lib/format";
+import { lastPicked } from "../lib/plan";
 import { actionHint } from "../lib/shortcuts";
 import { useActionShortcut } from "../lib/useActionShortcut";
 import { useStore } from "../lib/store";
@@ -84,6 +85,7 @@ export default function Plans() {
     setAsking(null);
     try {
       await api.deletePlan(plan.id);
+      lastPicked.delete(plan.id);
       await load();
       toast({ kind: "success", title: `Deleted ${plan.name}` });
     } catch (e) {
