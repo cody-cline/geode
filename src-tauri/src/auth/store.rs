@@ -335,7 +335,7 @@ pub async fn session_for(
     client_id: Option<&str>,
     account_id: Option<&str>,
 ) -> Result<Session> {
-    let mut file = AccountsFile::load(paths).await?;
+    let file = AccountsFile::load(paths).await?;
     let account = resolve(&file, account_id)?;
 
     if account.kind == AccountKind::Offline {
@@ -362,31 +362,48 @@ pub async fn session_for(
 
     let msa = match super::refresh_msa(client, client_id, &refresh).await {
         Ok(msa) => msa,
-        Err(e) => return Err(renewal_failed(&mut file, paths, &account.id, e).await),
+        Err(e) => return Err(renewal_failed(paths, &account.id, e).await),
     };
     let (token, expires_at, profile) = super::minecraft_session(client, &msa.access_token).await?;
 
-    let mut updated = account.clone();
-    updated.username = profile.name.clone();
-    updated.mc_access_token = Some(token.clone());
-    updated.mc_expires_at = expires_at;
-    if msa.refresh_token.is_some() {
-        updated.msa_refresh_token = msa.refresh_token.clone();
-    }
-    // A renewal that worked settles any earlier refusal, so the badge goes
-    // away on its own rather than waiting for somebody to sign in again.
-    updated.msa_rejected = false;
-    let uuid = updated.id.clone();
-    let username = updated.username.clone();
-    file.upsert(updated);
-    file.save(paths).await?;
+    amend(paths, &account.id, |stored| {
+        stored.username = profile.name.clone();
+        stored.mc_access_token = Some(token.clone());
+        stored.mc_expires_at = expires_at;
+        if msa.refresh_token.is_some() {
+            stored.msa_refresh_token = msa.refresh_token;
+        }
+        // A renewal that worked settles any earlier refusal, so the badge goes
+        // away on its own rather than waiting for somebody to sign in again.
+        stored.msa_rejected = false;
+    })
+    .await?;
 
     Ok(Session {
-        username,
-        uuid,
+        username: profile.name,
+        uuid: account.id,
         access_token: token,
         user_type: "msa",
     })
+}
+
+/// Change one stored account, and nothing else in the file.
+///
+/// The file is read again rather than taken from [`session_for`], which read
+/// it before asking Microsoft anything. The Accounts screen works all through
+/// a renewal, so saving that older copy would drop an account signed in to
+/// meanwhile and bring back one that was removed. An account no longer there
+/// is left that way.
+///
+/// Not [`AccountsFile::upsert`], which would also make this the active account
+/// as a side effect of news about its sign-in.
+async fn amend(paths: &Paths, id: &str, change: impl FnOnce(&mut Account)) -> Result<()> {
+    let mut file = AccountsFile::load(paths).await?;
+    if let Some(account) = file.accounts.iter_mut().find(|a| a.id == id) {
+        change(account);
+        file.save(paths).await?;
+    }
+    Ok(())
 }
 
 /// Apply a failed renewal to the stored account, and hand back the error the
@@ -398,16 +415,11 @@ pub async fn session_for(
 /// leave the account exactly as it was, token and all. Marking a good account
 /// because somebody's wifi blipped would sign them out until they noticed,
 /// which is a worse bug than the one that brought us here.
-async fn renewal_failed(file: &mut AccountsFile, paths: &Paths, id: &str, e: Error) -> Error {
+async fn renewal_failed(paths: &Paths, id: &str, e: Error) -> Error {
     if matches!(e, Error::AuthExpired) {
-        // `iter_mut` rather than `upsert`, which would also make this the
-        // active account as a side effect of recording bad news about it.
-        if let Some(account) = file.accounts.iter_mut().find(|a| a.id == id) {
-            account.msa_rejected = true;
-        }
         // If this cannot be written the player still has to read about the
         // sign-in, which is the problem they can do something about.
-        let _ = file.save(paths).await;
+        let _ = amend(paths, id, |stored| stored.msa_rejected = true).await;
     }
     e
 }
@@ -469,6 +481,7 @@ pub fn dash_uuid(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::upstream;
     use super::*;
 
     fn with(kinds: &[AccountKind]) -> AccountsFile {
@@ -635,12 +648,12 @@ mod tests {
         let scratch = crate::paths::Scratch::new("accounts-refused");
         let mut file = AccountsFile::default();
         file.upsert(signed_in("Notch", "069a79f4-44e9-4726-a5be-fca90e38aaf5"));
-        tokio::fs::create_dir_all(&scratch.paths.root).await.unwrap();
+        file.save(&scratch.paths).await.unwrap();
 
         let id = file.accounts[0].id.clone();
         assert!(!file.views()[0].needs_reauth, "healthy before the refusal");
 
-        let back = renewal_failed(&mut file, &scratch.paths, &id, Error::AuthExpired).await;
+        let back = renewal_failed(&scratch.paths, &id, Error::AuthExpired).await;
         assert!(matches!(back, Error::AuthExpired), "the error is passed on");
 
         let reread = AccountsFile::load(&scratch.paths).await.unwrap();
@@ -671,15 +684,80 @@ mod tests {
         let transport = Error::msg(
             "could not reach Microsoft to renew this sign-in: error sending request for url",
         );
-        renewal_failed(&mut file, &scratch.paths, &id, transport).await;
+        renewal_failed(&scratch.paths, &id, transport).await;
 
-        assert!(!file.accounts[0].msa_rejected, "nothing in memory either");
         let reread = AccountsFile::load(&scratch.paths).await.unwrap();
         assert!(
             !reread.views()[0].needs_reauth,
             "an unreachable Microsoft is not a verdict on the account"
         );
         assert!(reread.accounts[0].msa_refresh_token.is_some());
+    }
+
+    /// Launching as an account is not choosing it. The one that is active is the
+    /// one somebody picked on the Accounts screen, and renewing another's
+    /// sign-in on the way to a launch must not pick for them.
+    #[tokio::test]
+    async fn renewing_a_sign_in_does_not_make_that_account_the_active_one() {
+        let scratch = crate::paths::Scratch::new("accounts-renew-active");
+        let (notch, jeb) = (
+            "069a79f4-44e9-4726-a5be-fca90e38aaf5",
+            "853c80ef-3c37-49fd-aa49-938b674adae6",
+        );
+        let mut file = AccountsFile::default();
+        file.upsert(signed_in("Notch", notch));
+        file.upsert(signed_in("Jeb", jeb));
+        file.save(&scratch.paths).await.unwrap();
+        let client = upstream::client(&scratch.paths, upstream::healthy).await;
+
+        let session = session_for(&client, &scratch.paths, Some("geode"), Some(notch))
+            .await
+            .unwrap();
+
+        assert_eq!(session.uuid, notch);
+        assert_eq!(session.access_token, "minecraft");
+        let now = AccountsFile::load(&scratch.paths).await.unwrap();
+        assert_eq!(now.active.as_deref(), Some(jeb), "the launch switched accounts");
+        // The renewal itself did land.
+        assert_eq!(now.accounts[0].msa_refresh_token.as_deref(), Some("renewed"));
+        assert_eq!(now.accounts[0].mc_access_token.as_deref(), Some("minecraft"));
+    }
+
+    /// Renewing is six requests one after another, and the Accounts screen works
+    /// the whole time. Writing back the file as it was before any of them would
+    /// drop an account somebody signed in to meanwhile, tokens and all, and
+    /// bring back one they had removed.
+    #[tokio::test]
+    async fn accounts_changed_while_a_sign_in_renews_stay_changed() {
+        for refused in [false, true] {
+            let scratch = crate::paths::Scratch::new("accounts-renew-race");
+            let notch = "069a79f4-44e9-4726-a5be-fca90e38aaf5";
+            let mut before = AccountsFile::default();
+            before.upsert(signed_in("Notch", notch));
+            before.save(&scratch.paths).await.unwrap();
+
+            let mut meanwhile = AccountsFile::default();
+            meanwhile.upsert(signed_in("Jeb", "853c80ef-3c37-49fd-aa49-938b674adae6"));
+            let meanwhile = serde_json::to_vec(&meanwhile).unwrap();
+            let path = scratch.paths.accounts_file();
+            let client = upstream::client(&scratch.paths, move |asked| {
+                if asked == "/consumers/oauth2/v2.0/token" {
+                    std::fs::write(&path, &meanwhile).unwrap();
+                    if refused {
+                        return (400, r#"{"error":"invalid_grant"}"#.to_string());
+                    }
+                }
+                upstream::healthy(asked)
+            })
+            .await;
+
+            let session = session_for(&client, &scratch.paths, Some("geode"), Some(notch)).await;
+            assert_eq!(session.is_err(), refused, "{session:?}");
+
+            let now = AccountsFile::load(&scratch.paths).await.unwrap();
+            let names: Vec<&str> = now.accounts.iter().map(|a| a.username.as_str()).collect();
+            assert_eq!(names, ["Jeb"], "refused: {refused}");
+        }
     }
 
     /// Who could be offered a choice, and who could not. Read off the
