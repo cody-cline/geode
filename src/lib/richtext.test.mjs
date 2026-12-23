@@ -11,8 +11,8 @@
 // What this file can and cannot do, since the difference decides what is
 // worth asserting here. `sanitize` needs a `DOMParser`, and `node --test` has
 // no DOM at all — calling it here fails with "ReferenceError: DOMParser is not
-// defined". So the policy is split out of the loop into three things this file
-// imports and really runs: `urlAllowed`, `attributeDropped` and
+// defined". So the policy is split out of the loop into four things this file
+// imports and really runs: `urlAllowed`, `attributeDropped`, `linkTarget` and
 // `DROPPED_ELEMENTS`. The loop that applies them is read, the way
 // `boundary.test.mjs` and `shortcuts.test.mjs` read the `.tsx` they hold.
 //
@@ -30,7 +30,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
-import { DROPPED_ELEMENTS, attributeDropped, urlAllowed } from "./richtext.ts";
+import {
+  DROPPED_ELEMENTS,
+  attributeDropped,
+  linkTarget,
+  urlAllowed,
+} from "./richtext.ts";
 
 async function source(path) {
   return readFile(new URL(path, import.meta.url), "utf8");
@@ -144,43 +149,95 @@ test("a relative URL is judged by what it resolved to", () => {
   }
 });
 
-test("the style attribute goes with the event handlers", () => {
-  // `style-src` in this window's CSP allows inline style and nothing in
-  // `.prose` creates a containing block, so a `position:fixed` child out of a
-  // description is laid out against the viewport: `ProjectPanel`'s `.backdrop`
-  // is itself `position:fixed; inset:0`, which is the whole window. A `style`
-  // attribute was enough to cover the app frame with author-chosen content and
-  // no boundary saying it was not Geode.
-  assert.equal(attributeDropped("style"), true);
-  assert.equal(attributeDropped("STYLE"), true);
-  assert.equal(attributeDropped("onclick"), true);
-  assert.equal(attributeDropped("onCLICK"), true);
-  assert.equal(attributeDropped("onerror"), true);
+// CurseForge rewrites every link out of a description to a path on its own
+// site, so on the origin this window has in a packaged build the links in 64
+// of the 70 descriptions sampled were refused as relative ones and rendered as
+// underlined text that did nothing. Both halves matter: the address comes
+// out, and it is still judged once it has.
+test("a link CurseForge wrapped goes where its author pointed it", () => {
+  const wrapped = "/linkout?remoteUrl=https%253a%252f%252fko-fi.com%252fx%253fa%253d1%2526b%253d2";
+  assert.equal(urlAllowed(wrapped, "tauri://localhost/"), false);
+  assert.equal(linkTarget(wrapped), "https://ko-fi.com/x?a=1&b=2");
 
-  // And the attributes a description is rendered for are still there, or this
-  // would pass by dropping everything.
-  for (const keep of ["href", "src", "xlink:href", "class", "alt", "title"]) {
+  // Wrapping is not a way in for what is refused unwrapped.
+  for (const base of BASES) {
+    for (const hidden of [
+      "/linkout?remoteUrl=javascript%253aalert(1)",
+      "/linkout?remoteUrl=java%2509script%253aalert(1)",
+      "/linkout?remoteUrl=data%253atext%252fhtml%252c%253cscript%253e",
+    ]) {
+      assert.equal(urlAllowed(linkTarget(hidden), base), false, `${hidden} under ${base}`);
+    }
+  }
+
+  // Anything else is handed back as it was, a broken escape included.
+  for (const plain of [
+    "https://modrinth.com/mod/sodium",
+    "https://example.com/linkout?remoteUrl=https%253a%252f%252fa.example",
+    "/linkout?remoteUrl=%",
+    "#install",
+  ]) {
+    assert.equal(linkTarget(plain), plain);
+  }
+});
+
+test("only the attributes a description needs survive", () => {
+  // Each of these drew over the whole window, or broke it, out of a mod
+  // description, in the engine this app ships on: `style` with
+  // `position:fixed`, `class` with the name of one of this app's own fixed
+  // overlays, `popover` with a button beside it, and an image whose `name` is
+  // `createElement`, which left the window blank.
+  for (const name of [
+    "style",
+    "STYLE",
+    "class",
+    "name",
+    "id",
+    "popover",
+    "popovertarget",
+    "onclick",
+    "onCLICK",
+    "onerror",
+    "formaction",
+    "srcset",
+    "xlink:href",
+    "data-anything",
+  ]) {
+    assert.equal(attributeDropped(name), true, name);
+  }
+
+  // And what descriptions are laid out with, or this would pass by dropping
+  // everything.
+  for (const keep of [
+    "href",
+    "src",
+    "alt",
+    "title",
+    "width",
+    "height",
+    "align",
+    "size",
+    "open",
+    "colspan",
+    "start",
+    "HREF",
+  ]) {
     assert.equal(attributeDropped(keep), false, keep);
   }
 });
 
-test("SMIL is dropped as elements, because its payload is in a value nobody inspects", () => {
-  // `<animate attributeName="href" values="javascript:…">` inside an
-  // `<svg><a>` leaves the anchor's `href` attribute empty and its animated
-  // value set to the payload, so a filter keyed on attribute names sees
-  // nothing. Confirmed in a real DOM: after the old sanitiser the anchor's
-  // `href.baseVal` was "" and its `animVal` was "javascript:alert(1)".
-  //
-  // Spelled exactly: the HTML parser gives an SVG element its camelCase local
-  // name, and a type selector is case-sensitive outside HTML, so
-  // `animatemotion` in that selector would match nothing.
+test("the elements that got round the rest of the sanitiser are dropped", () => {
   const dropped = DROPPED_ELEMENTS.split(",").map((s) => s.trim());
-  for (const smil of ["animate", "animateMotion", "animateTransform", "set"]) {
-    assert.ok(dropped.includes(smil), `${smil} is not dropped`);
+  // `svg` is SMIL's way in: `<animate attributeName="href"
+  // values="javascript:…">` leaves the anchor's `href` attribute empty and its
+  // animated value set to the payload. It is also a link with no
+  // `target="_blank"`, because the loop looks for `A` and an SVG anchor is
+  // `a`. `noscript` brings back a `style` hidden in a comment inside it, once
+  // the result is parsed again with scripting on. `<dialog open>` covers the
+  // window by itself.
+  for (const name of ["svg", "math", "noscript", "dialog"]) {
+    assert.ok(dropped.includes(name), `${name} is not dropped`);
   }
-  // The names that were already there, so adding the four above cannot have
-  // cost one of them. `style` is in both lists on purpose: the element here,
-  // the attribute in `attributeDropped`.
   for (const old of [
     "script",
     "style",
@@ -196,24 +253,22 @@ test("SMIL is dropped as elements, because its payload is in a value nobody insp
   }
 });
 
-test("the loop applies those three and not a copy of them", async () => {
+test("the loop applies those four and not a copy of them", async () => {
   // The half that cannot be run here: `sanitize` needs a DOMParser, so this
   // reads it. What it checks is that the policy the cases above exercise is
-  // the policy the document actually gets — three functions tested against a
+  // the policy the document actually gets — functions tested against a
   // loop that inlined its own rules would be the most convincing kind of
   // nothing.
   const src = await source("./richtext.ts");
 
   assert.match(src, /querySelectorAll\(DROPPED_ELEMENTS\)[\s\S]{0,60}?\.remove\(\)/);
-  assert.match(src, /if \(attributeDropped\(attr\.name\)\)/);
-  assert.match(src, /!urlAllowed\(attr\.value, document\.baseURI\)/);
-
-  // Every attribute whose value is a URL reaches `urlAllowed`. `xlink:href` is
-  // the one that is easy to forget and the one SVG uses.
-  const branch = src.slice(src.indexOf("} else if ("), src.indexOf("!urlAllowed"));
-  for (const url of ["href", "src", "xlink:href"]) {
-    assert.ok(branch.includes(`name === "${url}"`), `${url} is not checked as a URL`);
-  }
+  assert.match(src, /if \(attributeDropped\(name\)\)/);
+  // The address that is judged is the one that is written back, and both
+  // attributes that hold one get here.
+  assert.match(
+    src,
+    /name === "href" \|\| name === "src"\) \{\s*const url = linkTarget\(attr\.value\);\s*if \(urlAllowed\(url, document\.baseURI\)\) el\.setAttribute\(attr\.name, url\);\s*else el\.removeAttribute\(attr\.name\);/,
+  );
 
   // And nothing of the denylist is left in what runs. A `startsWith` on the
   // raw text is exactly the check the four payloads above walk through.
