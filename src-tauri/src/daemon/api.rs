@@ -54,9 +54,9 @@
 //!   delay. A route that does not exist and a route asked with the wrong
 //!   method are the same 404.
 //! * **A ceiling on anything a stranger can make this allocate.** A request
-//!   body stops at [`MAX_BODY`]; connections and header deadlines are
-//!   [`super::serve`]'s; console sockets and their messages are
-//!   [`super::console`]'s.
+//!   body stops at [`MAX_BODY`]; connections, header deadlines and who gives
+//!   way when every connection is taken are [`super::serve`]'s; console sockets
+//!   and their messages are [`super::console`]'s.
 //!
 //! One thing is deliberately *not* uniform. Once a token has matched, an
 //! operation that fails answers with the real reason — "this server has no jar
@@ -113,7 +113,7 @@ use crate::net::Progress;
 use crate::server::transfer::{self, Mode};
 use crate::server::{self, ServerKind};
 
-use super::{console, Host};
+use super::{console, serve, Host};
 
 /// Boxed rather than [`Full`], because one route streams a whole server out and
 /// cannot hold it in memory to do so. Everything else here is still one buffer
@@ -201,8 +201,12 @@ struct ConsoleCommand {
     command: String,
 }
 
-/// Answer one request.
-pub async fn respond(host: &Arc<Host>, mut request: Request<Incoming>) -> Response<Body> {
+/// Answer one request, on the connection that holds `place`.
+pub(super) async fn respond(
+    host: &Arc<Host>,
+    place: &serve::Admitted,
+    mut request: Request<Incoming>,
+) -> Response<Body> {
     let method = request.method().clone();
     let path = request.uri().path().to_string();
     // The one thing any route takes from the query string: see [`Mode`].
@@ -223,6 +227,16 @@ pub async fn respond(host: &Arc<Host>, mut request: Request<Incoming>) -> Respon
     if !authorised(host, &request) {
         tokio::time::sleep(REFUSAL_DELAY).await;
         return message(StatusCode::UNAUTHORIZED, "unauthorised");
+    }
+    // From here on this connection is the admin's, and is not closed to make
+    // room for anybody. If it already was, nothing may be started on it: it is
+    // about to be dropped, and a delete or a restore dropped part way is worse
+    // than one that never began.
+    if !place.prove() {
+        return message(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "this host has too many connections open — try again",
+        );
     }
 
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();

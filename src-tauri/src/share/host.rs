@@ -934,7 +934,7 @@ impl Drop for Admitted {
 /// subscriber's to use, so counting by anything narrower would let one of them
 /// take a source's share many times over just by connecting from as many
 /// addresses as it has.
-fn source_of(peer: IpAddr) -> IpAddr {
+pub(crate) fn source_of(peer: IpAddr) -> IpAddr {
     match peer.to_canonical() {
         IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & (u128::MAX << 72))),
         v4 => v4,
