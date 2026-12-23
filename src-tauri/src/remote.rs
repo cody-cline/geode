@@ -547,25 +547,16 @@ async fn refusal_or(
 }
 
 fn unreachable(host: &Host, e: reqwest::Error) -> Error {
-    use rustls::CertificateError::UnknownIssuer;
-
     // Before the question of whether anything answered, because something did:
     // `reqwest` calls a failed handshake a failure to connect, and an admin
     // told to check a port when the certificate was refused is one whose next
     // try is `http://`, with the token in the clear.
     let (name, address) = (&host.name, &host.address);
     match tls_error(&e) {
-        Some(rustls::Error::InvalidCertificate(UnknownIssuer)) => {
-            return Error::msg(format!(
-                "{name} answered at {address} with a certificate no public authority signed, so \
-                 Geode did not send it the token — one signed by your own authority is not \
-                 accepted, even when this machine trusts it"
-            ))
-        }
         Some(rustls::Error::InvalidCertificate(why)) => {
             return Error::msg(format!(
-                "{name} answered at {address} with a certificate Geode cannot accept, so it was \
-                 not sent the token: {why}"
+                "{name} answered at {address} but was not sent the token: its certificate {}",
+                refused_because(why)
             ))
         }
         // The first bytes back were not TLS at all.
@@ -589,6 +580,33 @@ fn unreachable(host: &Host, e: reqwest::Error) -> Error {
         ));
     }
     Error::msg(format!("could not talk to {}: {e}", host.name))
+}
+
+/// What is wrong with a certificate, and what to do about it.
+///
+/// In words of our own, because `rustls` has none for most of these: it prints
+/// the name of the error, and the dates in the rest as seconds since 1970.
+fn refused_because(why: &rustls::CertificateError) -> &'static str {
+    use rustls::CertificateError::*;
+    match why {
+        Expired | ExpiredContext { .. } => "has expired — renew it where it is served from",
+        NotValidYet | NotValidYetContext { .. } => {
+            "is not valid yet — check the clock on this machine"
+        }
+        NotValidForName | NotValidForNameContext { .. } => {
+            "is for a different address — add the host again under the one it names"
+        }
+        // Two faults nothing here can tell apart, so both are named. A private
+        // authority's certificate and a public one served without its
+        // intermediate each lead to nobody Geode knows; and what `openssl
+        // req -x509` makes is refused for being an authority's own, by an
+        // error `rustls` does not name.
+        _ => {
+            "could not be traced to a public authority — usually because it is self-signed or \
+             signed by an authority of your own, which Geode does not accept even when this \
+             machine does, or because the proxy is not sending its full chain"
+        }
+    }
 }
 
 /// What ended a TLS handshake, if that is what went wrong.
@@ -894,17 +912,13 @@ mod tests {
         assert!(refused.len() < 2_000, "{} characters reached the screen", refused.len());
     }
 
-    /// A certificate Geode will not accept is not a port that is shut.
-    ///
-    /// Both fail while connecting, and both used to be reported as the second:
-    /// an admin who had put a proxy with its own certificate in front of the
-    /// host, which is what this module asks for, was sent to check a firewall
-    /// — and the one address that then worked was the `http://` one, with the
-    /// token in the clear.
-    #[tokio::test]
-    async fn a_certificate_geode_does_not_trust_is_not_reported_as_a_closed_port() {
-        let rcgen::CertifiedKey { cert, signing_key } =
-            rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+    /// A listener that answers every handshake with one self-signed certificate
+    /// for `localhost`, and the port it is on. `adjust` is what is wrong with it.
+    async fn showing(adjust: impl FnOnce(&mut rcgen::CertificateParams)) -> u16 {
+        let mut params = rcgen::CertificateParams::new(vec!["localhost".to_string()]).unwrap();
+        adjust(&mut params);
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = params.self_signed(&key).unwrap();
         let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
         let config = rustls::ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
@@ -912,7 +926,7 @@ mod tests {
             .with_no_client_auth()
             .with_single_cert(
                 vec![cert.der().clone()],
-                rustls::pki_types::PrivateKeyDer::Pkcs8(signing_key.serialize_der().into()),
+                rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into()),
             )
             .unwrap();
         let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
@@ -923,23 +937,79 @@ mod tests {
                 let _ = acceptor.accept(socket).await;
             }
         });
-        let host = |port: u16| Host {
+        port
+    }
+
+    /// What asking a host at `https://localhost:{port}` for its servers says.
+    async fn refused_at(port: u16) -> String {
+        let host = Host {
             id: "cupboard".into(),
             name: "the cupboard".into(),
             address: format!("https://localhost:{port}"),
             token: "f3a9c1d7e5b204860000".into(),
         };
+        servers(&host).await.expect_err("nothing there to trust").to_string()
+    }
 
-        let refused = servers(&host(port)).await.expect_err("nobody signed it").to_string();
-        assert!(refused.contains("no public authority signed"), "{refused}");
-        assert!(!refused.contains("port is open"), "{refused}");
+    /// A certificate Geode will not accept is not a port that is shut.
+    ///
+    /// Both fail while connecting, and both used to be reported as the second:
+    /// an admin who had put a proxy with its own certificate in front of the
+    /// host, which is what this module asks for, was sent to check a firewall
+    /// — and the one address that then worked was the `http://` one, with the
+    /// token in the clear.
+    #[tokio::test]
+    async fn a_certificate_geode_does_not_trust_is_not_reported_as_a_closed_port() {
+        let plain = showing(|_| {}).await;
+        // What `openssl req -x509` makes, which is how most people sign one
+        // themselves. `rustls` refuses it for being an authority's own, in an
+        // error it has no words for.
+        let authority = showing(|params| {
+            params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        })
+        .await;
+        for port in [plain, authority] {
+            let refused = refused_at(port).await;
+            assert!(refused.contains("could not be traced to a public authority"), "{refused}");
+            // A public certificate served without its intermediate fails in
+            // exactly the same way, and its admin has no authority to blame.
+            assert!(refused.contains("full chain"), "{refused}");
+            assert!(!refused.contains("port is open"), "{refused}");
+            assert!(!refused.contains("CaUsedAsEndEntity"), "{refused}");
+        }
+
+        let lapsed = refused_at(
+            showing(|params| {
+                params.not_before = rcgen::date_time_ymd(2020, 1, 1);
+                params.not_after = rcgen::date_time_ymd(2021, 1, 1);
+            })
+            .await,
+        )
+        .await;
+        assert!(lapsed.contains("expired"), "{lapsed}");
+        assert!(!lapsed.contains("UNIX"), "{lapsed}");
 
         // And a port that really is shut is still reported as one.
         let shut = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let nobody = shut.local_addr().unwrap().port();
         drop(shut);
-        let refused = servers(&host(nobody)).await.expect_err("nobody there").to_string();
+        let refused = refused_at(nobody).await;
         assert!(refused.contains("port is open"), "{refused}");
+    }
+
+    /// The two a test cannot serve, since getting as far as the name takes a
+    /// certificate a public authority really signed.
+    #[test]
+    fn a_certificate_is_refused_in_words_rather_than_in_rustls_names() {
+        use rustls::CertificateError as Why;
+
+        let name = refused_because(&Why::NotValidForNameContext {
+            expected: rustls::pki_types::ServerName::try_from("box.example").unwrap(),
+            presented: vec!["DnsName(\"geode.example\")".into()],
+        });
+        assert!(name.contains("different address"), "{name}");
+        assert_eq!(name, refused_because(&Why::NotValidForName));
+        assert!(refused_because(&Why::NotValidYet).contains("clock"));
     }
 
     /// A push can fail from the inside: the bundle is the request body, and
