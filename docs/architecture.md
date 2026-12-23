@@ -10,7 +10,7 @@ the authority — when this document and a module disagree, the module is right.
 
 ```
 React in the OS webview          src/
-    │  invoke("command_name", args)          167 #[tauri::command] fns
+    │  invoke("command_name", args)          168 `#[tauri::command]` fns
     │  listen("topic", handler)              events pushed the other way
     ▼
 Rust core                        src-tauri/src/
@@ -59,7 +59,7 @@ Everything else is built on these, so read them before anything else.
 | `config.rs` | `config.json` — global defaults, API keys, settings. |
 | `remote.rs` | The `geoded` hosts this copy can reach: the list and token in `hosts.json` (owner-only — 0600 on Unix, which a test watches for; on Windows an access list naming this account, Local System and Administrators with inheritance off, which CI's Windows runner tests and nobody has checked by hand on an installed copy, see `auth/store/winacl.rs` — and `HostView` has no token field, so nothing crosses the IPC boundary), the address normaliser, and the thin client for the routes a transfer uses. Not to be confused with `share/host.rs`, which is the listener *players* reach. |
 | `logs.rs` | Minecraft's own log files (`logs/latest.log`, gzipped archives) listed, read back and pruned. Deliberately ignorant of whether it is looking at a server or an instance: the caller supplies the directory. |
-| `ownlog.rs` | Geode's own log, `logs/geode.log`, in both builds: failed jobs, errors handed to a person, panics, refused links, and the few background failures nobody is waiting for. Written where an error is handed over rather than by each command, and every line has secrets taken out of it. Not `logs.rs`, which shows Minecraft's. |
+| `ownlog.rs` | Geode's own log, `logs/geode.log`, in both builds: failed jobs, errors handed to a person, panics, crashes in the window, refused links, and the few background failures nobody is waiting for. Written where an error is handed over rather than by each command, and every line has secrets taken out of it. Not `logs.rs`, which shows Minecraft's. |
 | `diagnostics.rs` | Bundling "here is what went wrong" — context first, log second, because a crash in `rendering` means nothing until you know the pack is Fabric 1.21 with Sodium and Iris in it. |
 
 ## How work reports itself

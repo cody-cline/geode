@@ -152,8 +152,9 @@ real zip), `header_wire_format.rs` (one that proves a bcrypt CurseForge key
 reaches the socket unmangled) and `curseforge_fingerprints.rs` (24 that pin
 what a fingerprint lookup puts on the wire). All three serve themselves from a
 `TcpListener` on localhost or a scratch directory; none reaches a real API. The
-fourteen `live_*` files hold 95 tests, every one `#[ignore]`d because they hit
-real upstream APIs or stand a real server up, and they exist because the parts
+fourteen `live_*` files hold 97 tests, all but two `#[ignore]`d (`live_launch.rs`
+has two offline ones, for how it judges a log and stops what it started) because
+they hit real upstream APIs or stand a real server up, and they exist because the parts
 most likely to break are the ones nobody here controls.
 
 Four of them are newer than the rest and cover what no offline test can reach,
@@ -193,7 +194,7 @@ reads Sinytra Connector's real files for exactly this reason. The same trap in
 reverse: a server kind's mod loader is a fact about that software, not a guess
 (Banner is Fabric-based, not NeoForge — `ServerKind::mod_loader`).
 
-**`commands.rs` stays thin: validate, delegate, return.** 166 of the 167
+**`commands.rs` stays thin: validate, delegate, return.** 167 of the 168
 `#[tauri::command]` functions live there (the odd one out is
 `deeplink::take_pending_join`), and logic belongs in the module that owns it so
 the headless path can reach it too. A new command must be added in **two**
@@ -219,7 +220,8 @@ it says nothing of a body that is not that shape, after 300 characters of a
 **Nothing in the library prints to stderr directly.** `ownlog::say` puts a line
 on stderr and in Geode's own log with the secrets taken out of it, and clippy's
 `print_stderr` is on to hold that. A command does not log its own failure
-either: an error is written down where it is handed to a person, once.
+either: an error is written down where it is handed to a person, once. A crash in the window is the exception:
+`log_window_failure` hands it to `ownlog::from_window`.
 
 **Secrets never cross the IPC boundary.** `Config::redacted()` replaces the
 CurseForge key with booleans before the frontend sees it (there is a test named
