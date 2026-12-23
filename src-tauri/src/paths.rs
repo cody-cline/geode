@@ -343,7 +343,7 @@ pub fn is_safe_relative(p: &Path) -> bool {
 /// built for strangers, or unlinked when the picture is changed.
 pub fn media_file(media: &Path, name: &str) -> Option<PathBuf> {
     let name = Path::new(name);
-    (is_safe_relative(name) && name.components().count() == 1).then(|| media.join(name))
+    crate::paths::is_one_name(name).then(|| media.join(name))
 }
 
 /// A data directory of its own under the system's temporary directory,
