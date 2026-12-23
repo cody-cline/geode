@@ -301,8 +301,8 @@ fn rule_matches(rule: &Rule, features: &HashMap<String, bool>) -> bool {
         // first of them: up to 1.6.4, LWJGL is swapped for another build on
         // macOS 10.5, by a `disallow` on the ordinary build and an `allow` on
         // the other, so reading both as satisfied gave every Mac the 10.5 one.
-        // The second adds `-Dos.name=Windows 10` for `^10\.`, which is left
-        // out and changes only the name Java reports.
+        // The second adds `-Dos.name=Windows 10` and `-Dos.version=10.0` for
+        // `^10\.`, which is left out and changes only what Java reports.
         if os.version.is_some() {
             return false;
         }

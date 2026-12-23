@@ -179,16 +179,34 @@ pub fn parse_major(version: &str) -> Option<u32> {
     }
 }
 
+/// Where a path leads once every link in it is followed, or the path as it
+/// stands when that cannot be asked.
+///
+/// Windows answers with `\\?\` in front, which is taken off again: nobody
+/// writes a path that way, [`Paths`] included. `\\?\UNC\`, a network share,
+/// is another shape and is left as it came.
+fn resolved(path: &Path) -> PathBuf {
+    let Ok(real) = std::fs::canonicalize(path) else {
+        return path.to_path_buf();
+    };
+    match real.to_str().and_then(|p| p.strip_prefix(r"\\?\")) {
+        Some(plain) if !plain.starts_with("UNC") => PathBuf::from(plain),
+        _ => real,
+    }
+}
+
 /// Every distinct JVM we can find, sorted newest-major first.
 pub async fn detect(paths: &Paths) -> Vec<JavaInstall> {
-    let managed_root = paths.java();
+    // Resolved because what it is compared with is: a data folder reached
+    // through a link would otherwise hold no runtime of Geode's own.
+    let managed_root = resolved(&paths.java());
     let mut seen = HashSet::new();
     let mut found = Vec::new();
 
     for binary in candidate_binaries(paths) {
         // Resolve symlinks so `/usr/bin/java` and the JVM it points at do not
         // both show up in the picker.
-        let canonical = std::fs::canonicalize(&binary).unwrap_or_else(|_| binary.clone());
+        let canonical = resolved(&binary);
         if !seen.insert(canonical.clone()) {
             continue;
         }
@@ -292,14 +310,15 @@ fn adoptium_arch() -> Result<&'static str> {
     })
 }
 
-/// Download and unpack a Temurin JRE for the requested major version.
+/// Geode's own Temurin JRE for the requested major version, whatever else the
+/// machine has.
 pub async fn provision(
     client: &reqwest::Client,
     paths: &Paths,
     major: u32,
     progress: &Progress,
 ) -> Result<JavaInstall> {
-    provision_image(client, paths, major, "jre", progress).await
+    ensure_from(client, ADOPTIUM_API, paths, major, "jre", progress, |j| j.managed).await
 }
 
 const ADOPTIUM_API: &str = "https://api.adoptium.net/v3";
@@ -322,19 +341,9 @@ fn managed_dir(paths: &Paths, major: u32, image: &str) -> PathBuf {
 /// `jre` runs things and is all a Minecraft server needs. `jdk` additionally
 /// carries a compiler, which SpigotMC's BuildTools requires because it builds
 /// Spigot from source rather than downloading it.
-pub async fn provision_image(
-    client: &reqwest::Client,
-    paths: &Paths,
-    major: u32,
-    image: &str,
-    progress: &Progress,
-) -> Result<JavaInstall> {
-    let _turn = crate::net::turn(&managed_dir(paths, major, image)).await;
-    download_runtime(client, ADOPTIUM_API, paths, major, image, progress).await
-}
-
-/// [`provision_image`] with its turn already taken, which every caller must
-/// have done: this deletes the directory it is about to fill.
+///
+/// For [`ensure_from`] alone, which has taken the turn this needs: it deletes
+/// the directory it is about to fill.
 async fn download_runtime(
     client: &reqwest::Client,
     api: &str,
@@ -522,26 +531,36 @@ pub async fn ensure(
         )));
     }
 
-    ensure_from(client, ADOPTIUM_API, paths, major, progress).await
+    let java = ensure_from(client, ADOPTIUM_API, paths, major, "jre", progress, |_| true).await?;
+    Ok(java.path)
 }
 
+/// A runtime of this major version that `fits`, downloaded when there is none.
+/// The one way in for a launch, for a server that is built from source and for
+/// the button in Settings, so that none of them can do it without looking.
 async fn ensure_from(
     client: &reqwest::Client,
     api: &str,
     paths: &Paths,
     major: u32,
+    image: &str,
     progress: &Progress,
-) -> Result<PathBuf> {
+    fits: impl Fn(&JavaInstall) -> bool,
+) -> Result<JavaInstall> {
     // Taken before looking rather than after. Two instances started together
     // both find nothing, and the second would then delete the runtime the
     // first had just unpacked and handed to its game.
-    let _turn = crate::net::turn(&managed_dir(paths, major, "jre")).await;
-    if let Some(found) = detect(paths).await.into_iter().find(|j| j.major == major) {
-        return Ok(found.path);
+    let _turn = crate::net::turn_for(
+        &managed_dir(paths, major, image),
+        progress,
+        &format!("Waiting for another Java {major} install"),
+    )
+    .await?;
+    let found = detect(paths).await.into_iter().find(|j| j.major == major && fits(j));
+    match found {
+        Some(found) => Ok(found),
+        None => download_runtime(client, api, paths, major, image, progress).await,
     }
-
-    let installed = download_runtime(client, api, paths, major, "jre", progress).await?;
-    Ok(installed.path)
 }
 
 /// Whether this `java` has a compiler beside it, making it a JDK.
@@ -561,16 +580,11 @@ pub async fn ensure_jdk(
     major: u32,
     progress: &Progress,
 ) -> Result<PathBuf> {
-    let _turn = crate::net::turn(&managed_dir(paths, major, "jdk")).await;
-    if let Some(found) = detect(paths)
-        .await
-        .into_iter()
-        .find(|j| j.major == major && has_compiler(&j.path))
-    {
-        return Ok(found.path);
-    }
-    let installed = download_runtime(client, ADOPTIUM_API, paths, major, "jdk", progress).await?;
-    Ok(installed.path)
+    let java = ensure_from(client, ADOPTIUM_API, paths, major, "jdk", progress, |j| {
+        has_compiler(&j.path)
+    })
+    .await?;
+    Ok(java.path)
 }
 
 #[cfg(test)]
@@ -887,7 +901,8 @@ mod tests {
                         }
                         let path = request.split(' ').nth(1).unwrap_or_default();
                         let major = if path.contains("98") { 98 } else { 97 };
-                        let archive = runtime_archive(major);
+                        let jdk = path.contains("jdk");
+                        let archive = runtime_archive(major, jdk);
                         let is_archive = path.ends_with(".tar.gz");
                         let body = if is_archive {
                             archive
@@ -895,7 +910,10 @@ mod tests {
                             lookups.fetch_add(1, SeqCst);
                             let checksum = hex::encode(sha2::Sha256::digest(&archive));
                             let mut package = serde_json::json!({
-                                "link": format!("{host}/{major}.tar.gz"),
+                                "link": format!(
+                                    "{host}/{major}-{}.tar.gz",
+                                    if jdk { "jdk" } else { "jre" }
+                                ),
                                 "size": archive.len(),
                             });
                             if with_checksum {
@@ -941,7 +959,7 @@ mod tests {
     /// A Temurin-shaped tarball: everything under one directory named for the
     /// build, which is not a name anybody can predict from the major.
     #[cfg(unix)]
-    fn runtime_archive(major: u32) -> Vec<u8> {
+    fn runtime_archive(major: u32, jdk: bool) -> Vec<u8> {
         let script = format!("#!/bin/sh\necho 'openjdk version \"{major}.0.1\"' >&2\n");
         // Padded with something that does not compress, so the two archives are
         // the same length and half of one is not most of the other.
@@ -950,10 +968,14 @@ mod tests {
             .collect();
         let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         let mut tar = tar::Builder::new(gz);
-        for (path, mode, body) in [
+        let mut files = vec![
             (format!("jdk-{major}.0.1+9-jre/bin/java"), 0o755, script.as_bytes()),
             (format!("jdk-{major}.0.1+9-jre/lib/modules"), 0o644, &ballast[..]),
-        ] {
+        ];
+        if jdk {
+            files.push((format!("jdk-{major}.0.1+9-jre/bin/javac"), 0o755, b"#!/bin/sh"));
+        }
+        for (path, mode, body) in files {
             let mut header = tar::Header::new_gnu();
             header.set_mode(mode);
             header.set_size(body.len() as u64);
@@ -962,8 +984,9 @@ mod tests {
         tar.into_inner().unwrap().finish().unwrap()
     }
 
-    /// Two instances that need the same Java, started together on a machine
-    /// that has none.
+    /// Two jobs that need the same Java, started together on a machine that
+    /// has none: two launches, a launch and the Install button in Settings,
+    /// and two servers that are each built from source.
     ///
     /// Both looked, both found nothing, and both provisioned: the second began
     /// by deleting the directory the first was unpacking into or had already
@@ -972,24 +995,33 @@ mod tests {
     /// download would not be: two installs at once can share an archive.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
-    async fn two_launches_that_need_one_java_install_it_once() {
-        let scratch = crate::paths::Scratch::new("java-together");
-        let paths = &scratch.paths;
-        let adoptium = Adoptium::start(true, 1);
-        let (client, progress) = (crate::net::client(), Progress::silent("java"));
+    async fn two_jobs_that_need_one_java_install_it_once() {
+        type Fits = fn(&JavaInstall) -> bool;
+        let (any, ours): (Fits, Fits) = (|_| true, |j| j.managed);
+        let compiles: Fits = |j| has_compiler(&j.path);
+        for (image, one, other) in [
+            ("jre", any, any),
+            ("jre", any, ours),
+            ("jdk", compiles, compiles),
+        ] {
+            let scratch = crate::paths::Scratch::new("java-together");
+            let paths = &scratch.paths;
+            let adoptium = Adoptium::start(true, 1);
+            let (client, progress) = (crate::net::client(), Progress::silent("java"));
 
-        let one = || ensure_from(&client, &adoptium.api, paths, 97, &progress);
-        let (first, second) = tokio::join!(one(), one());
-        let first = first.expect("the first launch gets its Java");
-        let second = second.expect("the second launch gets one too");
+            let get = |fits| ensure_from(&client, &adoptium.api, paths, 97, image, &progress, fits);
+            let (first, second) = tokio::join!(get(one), get(other));
+            let first = first.expect("the first job gets its Java").path;
+            let second = second.expect("the second job gets one too").path;
 
-        assert!(first.starts_with(paths.java()) && first.is_file(), "{first:?}");
-        assert_eq!(std::fs::canonicalize(&first).unwrap(), second);
-        assert_eq!(
-            adoptium.lookups.load(std::sync::atomic::Ordering::SeqCst),
-            1,
-            "the second launch installed over the runtime the first was handed"
-        );
+            assert!(first.starts_with(paths.java()) && first.is_file(), "{first:?}");
+            assert_eq!(resolved(&first), second);
+            assert_eq!(
+                adoptium.lookups.load(std::sync::atomic::Ordering::SeqCst),
+                1,
+                "the second job installed over the {image} the first was handed"
+            );
+        }
     }
 
     /// The runtime Geode installed is the one it finds next time, and one it
@@ -997,21 +1029,27 @@ mod tests {
     ///
     /// Neither used to be found. The archive's own top directory put `java` a
     /// level deeper than anything looked, so on a machine with no Java of its
-    /// own every launch deleted the runtime and downloaded it again.
+    /// own every launch deleted the runtime and downloaded it again. Reached
+    /// through a link, as the data folder is here, it was then found and taken
+    /// for somebody else's.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_runtime_geode_installed_is_found_and_half_of_one_is_not() {
         let scratch = crate::paths::Scratch::new("java-again");
-        let paths = &scratch.paths;
+        std::fs::create_dir_all(scratch.paths.root.join("data")).unwrap();
+        std::os::unix::fs::symlink("data", scratch.paths.root.join("link")).unwrap();
+        let paths = &Paths { root: scratch.paths.root.join("link") };
         let adoptium = Adoptium::start(true, 1);
         let (client, progress) = (crate::net::client(), Progress::silent("java"));
 
-        let installed = ensure_from(&client, &adoptium.api, paths, 97, &progress)
+        let any = |_: &JavaInstall| true;
+        let installed = ensure_from(&client, &adoptium.api, paths, 97, "jre", &progress, any)
             .await
             .expect("the first launch installs it");
         let found = detect(paths).await.into_iter().find(|j| j.major == 97);
         let found = found.expect("the runtime Geode just installed is not detected");
-        assert_eq!(found.path, std::fs::canonicalize(&installed).unwrap());
+        assert_eq!(found.path, resolved(&installed.path));
+        assert!(found.managed, "it is listed as somebody else's");
 
         std::fs::remove_file(managed_dir(paths, 97, "jre").join(WHOLE)).unwrap();
         assert!(
@@ -1035,7 +1073,8 @@ mod tests {
         let adoptium = Adoptium::start(true, 2);
         let (client, progress) = (crate::net::client(), Progress::silent("java"));
 
-        let get = |major| ensure_from(&client, &adoptium.api, paths, major, &progress);
+        let any = |_: &JavaInstall| true;
+        let get = |major| ensure_from(&client, &adoptium.api, paths, major, "jre", &progress, any);
         // The second begins once half the first is on the disk, so that under
         // one name the first is always verified and never whole.
         let (older, newer) = tokio::join!(get(97), async {
@@ -1043,7 +1082,7 @@ mod tests {
             get(98).await
         });
         for (major, got) in [(97, older), (98, newer)] {
-            let path = got.unwrap_or_else(|e| panic!("Java {major}: {e}"));
+            let path = got.unwrap_or_else(|e| panic!("Java {major}: {e}")).path;
             let said = std::fs::read_to_string(&path).unwrap();
             assert!(
                 path.starts_with(managed_dir(paths, major, "jre"))
@@ -1051,6 +1090,16 @@ mod tests {
                 "asked for Java {major} and got {path:?}, which says {said}"
             );
         }
+    }
+
+    /// A path Windows has resolved starts `\\?\`, which Settings would show
+    /// and every launch would hand to Java.
+    #[cfg(windows)]
+    #[test]
+    fn a_resolved_path_is_still_one_a_person_would_write() {
+        let real = resolved(&std::env::temp_dir());
+        assert!(real.is_dir() && real.is_absolute(), "{real:?}");
+        assert!(!real.to_string_lossy().starts_with(r"\\?\"), "{real:?}");
     }
 
     #[test]

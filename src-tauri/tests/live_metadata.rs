@@ -426,7 +426,7 @@ async fn adoptium_publishes_a_checksum_and_the_runtime_verifies_against_it() {
         geode_lib::java::detect(&paths)
             .await
             .iter()
-            .any(|j| j.path.starts_with(paths.java()) && j.major == 21),
+            .any(|j| j.managed && j.major == 21),
         "the runtime Geode just installed is not one it can find"
     );
 

@@ -517,11 +517,10 @@ async fn already_valid(d: &Download) -> bool {
 
 /// Wait for `path` to be nobody else's, and hold it until the guard is dropped.
 ///
-/// The library store, the assets, the caches and the managed Java runtimes are
-/// shared by every instance, and nothing stops two instances being launched
-/// together. Whoever writes to one of those places takes its turn here, and
-/// looks at what is there *after* taking it: the one ahead was usually doing
-/// the same job.
+/// Every instance shares one library store, one set of assets, one set of
+/// natives for a version and one of each Java runtime, and nothing stops two
+/// instances being launched together. Look at what is there *after* taking a
+/// turn and not before: the one ahead was usually doing the same job.
 pub(crate) async fn turn(path: &Path) -> OwnedMutexGuard<()> {
     type Turns = std::sync::Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>;
     static TURNS: OnceLock<Turns> = OnceLock::new();
@@ -539,6 +538,28 @@ pub(crate) async fn turn(path: &Path) -> OwnedMutexGuard<()> {
         })
     };
     lock.lock_owned().await
+}
+
+/// [`turn`] for something slow enough that a person will watch the wait: the
+/// job says `waiting` for as long as it lasts, and can be cancelled out of it.
+pub(crate) async fn turn_for(
+    path: &Path,
+    progress: &Progress,
+    waiting: &str,
+) -> Result<OwnedMutexGuard<()>> {
+    let turn = turn(path);
+    tokio::pin!(turn);
+    let mut said = false;
+    loop {
+        if let Ok(ours) = tokio::time::timeout(Duration::from_millis(100), &mut turn).await {
+            return Ok(ours);
+        }
+        progress.check_cancelled()?;
+        if !said {
+            progress.stage(waiting, 0).await;
+            said = true;
+        }
+    }
 }
 
 /// A download that has not been proved yet, gone again unless it is renamed
@@ -807,6 +828,9 @@ mod tests {
             .await
             .expect_err(&format!("{arrives} bytes were accepted as {promised}"));
             assert!(refused.to_string().contains("should be 1000 bytes"), "{refused}");
+            // It says how much it took before giving up, which is the only
+            // bound there is on what a host can put on the disk.
+            assert!(!refused.to_string().contains("300000"), "it took all of it: {refused}");
             assert!(files_in(&scratch.paths.root).is_empty(), "something was left behind");
         }
     }
