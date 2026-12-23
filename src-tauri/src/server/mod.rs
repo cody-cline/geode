@@ -372,11 +372,11 @@ pub struct Server {
     pub notes: String,
     // Whether and how this server is shared is deliberately not here: see
     // `share.rs` for why it lives in a file of its own.
-    /// `content` as it was when this copy was read or last saved, so a late
-    /// save can tell a record its own job dropped from one another job saved
+    /// This server as it was when this copy was read or last saved, so a late
+    /// save can tell what its own job changed from what was changed on disk
     /// while it waited. Never written.
     #[serde(skip)]
-    content_as_loaded: Vec<crate::instance::content::ContentRecord>,
+    as_loaded: Option<Box<Server>>,
 }
 
 /// Cardboard implements the Bukkit API as a Fabric mod, which makes plugin
@@ -462,7 +462,7 @@ impl Server {
             content: Vec::new(),
             schedules: Vec::new(),
             notes: String::new(),
-            content_as_loaded: Vec::new(),
+            as_loaded: None,
         }
     }
 
@@ -481,10 +481,16 @@ impl Server {
     /// without losing what other jobs recorded while it waited.
     ///
     /// Every command that loads a server and awaits slow work before saving it
-    /// saves through this: installing or updating content, identifying
-    /// untracked files, adding Cardboard, and starting a server, which may
-    /// download Java first. A server deleted while the job ran stays deleted,
-    /// rather than being written back from nothing.
+    /// saves through this: installing its software, installing or updating
+    /// content, identifying untracked files, adding Cardboard, and starting a
+    /// server, which may download Java first. A server deleted while the job
+    /// ran stays deleted, rather than being written back from nothing, and one
+    /// that has taken its id since is not this copy's to write to.
+    ///
+    /// Its screens stay open meanwhile, so what a job did not change itself is
+    /// taken from disk as it is now: its name, its notes, its settings, its
+    /// schedules. What follows is about the one field two jobs can both have
+    /// been changing.
     ///
     /// Installs clicked one after another run side by side, each from its own
     /// copy, and the last to save would drop every mod the others recorded:
@@ -514,14 +520,21 @@ impl Server {
     /// dropped the old record, and the answer has to reach the new one or it
     /// goes with the old.
     ///
-    /// Only records are kept, and only across the wait: a change landing
-    /// between this read and its write is still lost, and any other field saved
-    /// meanwhile is overwritten by this copy. The password is safe from that
-    /// because it lives in a file of its own.
+    /// All of this is only across the wait: a change landing between this read
+    /// and its write is still lost.
     pub async fn save_if_present(&mut self, paths: &Paths) -> Result<()> {
         use crate::instance::content::{ContentKind, ContentRecord};
 
         let fresh = load(paths, &self.id).await?;
+        // When it was made is the one thing about a server that never changes,
+        // so it is what tells this one from the next to be given its id.
+        if fresh.created_at != self.created_at {
+            return Err(Error::msg(format!("server '{}' was not found", self.id)));
+        }
+        let was = self.as_loaded.take();
+        if let Some(was) = &was {
+            *self = self.brought_up_to(&fresh, was)?;
+        }
         let same_file =
             |r: &ContentRecord, d: &ContentRecord| r.kind == d.kind && r.file_name == d.file_name;
         // The same mod under another file name: the build an update replaced,
@@ -537,15 +550,15 @@ impl Server {
                 .iter()
                 .any(|r| r.kind == kind && r.file_name == name)
         };
-        let as_loaded = &self.content_as_loaded;
+        let as_loaded = was.map(|was| was.content).unwrap_or_default();
         self.content.retain(|r| {
             let other = match r.kind {
                 ContentKind::Mod => ContentKind::ClientMod,
                 ContentKind::ClientMod => ContentKind::Mod,
                 _ => return true,
             };
-            let moved = has(as_loaded, r.kind, &r.file_name)
-                && !has(as_loaded, other, &r.file_name)
+            let moved = has(&as_loaded, r.kind, &r.file_name)
+                && !has(&as_loaded, other, &r.file_name)
                 && !has(&fresh.content, r.kind, &r.file_name)
                 && has(&fresh.content, other, &r.file_name);
             !moved
@@ -554,7 +567,7 @@ impl Server {
             if !self
                 .content
                 .iter()
-                .chain(&self.content_as_loaded)
+                .chain(&as_loaded)
                 .any(|r| same_file(r, current))
             {
                 self.content.push(current.clone());
@@ -572,8 +585,26 @@ impl Server {
             }
         }
         self.save(paths).await?;
-        self.content_as_loaded = self.content.clone();
+        self.as_loaded = Some(Box::new(self.clone()));
         Ok(())
+    }
+
+    /// This copy with every field it has not changed since `was` as it is in
+    /// `fresh`, all but `content`, which [`Self::save_if_present`] goes through
+    /// a record at a time.
+    ///
+    /// Over JSON, so that a field added to a server later is kept across a wait
+    /// without having to be named here.
+    fn brought_up_to(&self, fresh: &Server, was: &Server) -> Result<Server> {
+        let mut mine = serde_json::to_value(self)?;
+        let was = serde_json::to_value(was)?;
+        let mut fresh = serde_json::to_value(fresh)?;
+        for (field, value) in mine.as_object_mut().into_iter().flatten() {
+            if field != "content" && *value == was[field] {
+                *value = fresh[field].take();
+            }
+        }
+        Ok(serde_json::from_value(mine)?)
     }
 }
 
@@ -684,7 +715,7 @@ pub async fn load(paths: &Paths, id: &str) -> Result<Server> {
         .map_err(|_| Error::msg(format!("server '{id}' was not found")))?;
     let mut server: Server = serde_json::from_slice(&bytes).map_err(|e| Error::json("server.json", e))?;
     server.content.retain(|r| !left_by_dont_share(r));
-    server.content_as_loaded = server.content.clone();
+    server.as_loaded = Some(Box::new(server.clone()));
     Ok(server)
 }
 
@@ -775,6 +806,7 @@ pub async fn create(
     }
 
     server.save(paths).await?;
+    server.as_loaded = Some(Box::new(server.clone()));
     Ok(server)
 }
 
@@ -2030,6 +2062,30 @@ mod tests {
 
         job.save_if_present(&paths).await.unwrap_err();
         assert!(!paths.server(&server.id).exists(), "the deleted server was written again");
+    }
+
+    /// Deleted while the job ran, and another server put under the same id
+    /// since: made here under the old name, or moved here from another machine.
+    /// The job knew the old one, and its save would be a mix of the two.
+    #[tokio::test]
+    async fn a_late_save_leaves_another_server_under_the_same_id_alone() {
+        let scratch = scratch("late-save-another");
+        let paths = scratch.paths.clone();
+        let mut old = Server::new("Survival".into(), ServerKind::Spigot, "1.21.1".into());
+        old.created_at = 1;
+        old.save(&paths).await.unwrap();
+        let mut job = load(&paths, "survival").await.unwrap();
+        delete(&paths, "survival").await.unwrap();
+
+        let mut arrived = Server::new("Survival".into(), ServerKind::Fabric, "1.20.1".into());
+        arrived.created_at = 2;
+        arrived.jar = "fabric.jar".into();
+        arrived.save(&paths).await.unwrap();
+
+        job.jar = "spigot-1.21.1.jar".into();
+        job.save_if_present(&paths).await.unwrap_err();
+        let after = load(&paths, "survival").await.unwrap();
+        assert_eq!((after.jar.as_str(), after.kind), ("fabric.jar", ServerKind::Fabric));
     }
 
     /// Two installs clicked one after the other, or a start waiting on a Java

@@ -96,8 +96,9 @@
 //!   reads `servers/` from disk every time, so a server that arrives needs no
 //!   cache invalidated and one that did not arrive was never there.
 //!
-//! A running server is refused on both routes, as a delete and a restore are:
-//! a world being read while it is written arrives torn.
+//! A server in use is refused on both routes, as a delete and a restore are: a
+//! world being read while it is written arrives torn. One being sent is held
+//! until the last of it has gone, so that it stays that way.
 
 use std::sync::Arc;
 
@@ -481,15 +482,16 @@ async fn create(host: &Arc<Host>, body: &Bytes) -> Response<Body> {
                 );
             }
             // A new server has no install to be in the way of — unless one of
-            // the same name was deleted while its software was still arriving.
-            // That install is writing to this folder, and will save the old
-            // record over this one when it is done.
+            // the same name was deleted while its software was still arriving,
+            // and that install is writing to this folder. A server of that name
+            // on its way from another machine holds the place as well.
             if !installing(host, server.id.clone()) {
                 let _ = server::delete(&host.state.paths, &server.id).await;
                 return message(
                     StatusCode::CONFLICT,
-                    "a server of that name was deleted while its software was still being \
-                     installed — wait for that to finish, or use another name",
+                    "something is still being put under that name here: software for a server \
+                     that was deleted, or a server being transferred — wait for that to finish, \
+                     or use another name",
                 );
             }
             json(StatusCode::ACCEPTED, &ServerState::of(server, host))
@@ -635,11 +637,31 @@ fn merged_settings(
         .map_err(|e| format!("that is not a value one of those settings takes: {e}"))
 }
 
+/// Do something to a server and wait for it, on a task of its own.
+///
+/// A request is dropped the moment its client gives up, and what it was doing
+/// is dropped with it wherever that had got to. Anything long enough for a
+/// client to give up on is done here instead, so that it finishes, and holds on
+/// to the server until it has: a thread writing or removing files cannot be
+/// dropped along with the request that began it, and used to go on with the
+/// server let go of and free to be started.
+async fn to_the_end<T: Send + 'static>(
+    work: impl std::future::Future<Output = crate::error::Result<T>> + Send + 'static,
+) -> crate::error::Result<T> {
+    tokio::spawn(work).await.unwrap_or_else(|e| {
+        Err(crate::error::Error::msg(format!("this stopped part-way through: {e}")))
+    })
+}
+
 async fn delete(host: &Arc<Host>, id: &str) -> Response<Body> {
-    if host.state.servers.is_running(id) {
-        return message(StatusCode::BAD_REQUEST, "stop the server before deleting it");
-    }
-    answer(server::delete(&host.state.paths, id).await)
+    let (host, id) = (host.clone(), id.to_string());
+    answer(
+        to_the_end(async move {
+            let _hold = host.state.servers.hold(&id, "stop the server before deleting it")?;
+            server::delete(&host.state.paths, &id).await
+        })
+        .await,
+    )
 }
 
 async fn eula(host: &Arc<Host>, id: &str) -> Response<Body> {
@@ -654,18 +676,16 @@ async fn eula(host: &Arc<Host>, id: &str) -> Response<Body> {
 }
 
 /// The same function the app's Start button calls, with this host's heap
-/// ceiling applied to it.
+/// ceiling applied to it. Waited for, so that why it could not start is the
+/// answer, though it may have a Java runtime to fetch first.
 async fn start(host: &Arc<Host>, id: &str) -> Response<Body> {
-    match server::run::start(
-        &host.sink,
-        &host.state.paths,
-        &host.state.http,
-        &host.state.servers,
-        id,
-        host.max_heap_mb,
-    )
-    .await
-    {
+    let (host, id) = (host.clone(), id.to_string());
+    let start = async move {
+        let state = &host.state;
+        let (paths, servers) = (&state.paths, &state.servers);
+        server::run::start(&host.sink, paths, &state.http, servers, &id, host.max_heap_mb).await
+    };
+    match to_the_end(start).await {
         Ok(started) => json(StatusCode::OK, &started),
         Err(e) => refused(e),
     }
@@ -829,22 +849,17 @@ async fn back_up(host: &Arc<Host>, id: &str) -> Response<Body> {
 /// Unpack a backup over the server's files. When that is refused is
 /// [`server::backup::restore`]'s to say.
 ///
-/// Waited for, so a refusal is the answer, but on a task of its own: a request
-/// is dropped the moment its client gives up, and a restore is long enough for
-/// one to. That let the server go, and be started, with the unpacking still
-/// writing over its world, because a thread cannot be dropped along with it.
+/// Waited for, so a refusal is the answer. See [`to_the_end`].
 async fn restore(host: &Arc<Host>, id: &str, name: &str) -> Response<Body> {
     let (host, id, name) = (host.clone(), id.to_string(), name.to_string());
-    let task = tokio::spawn(async move {
+    let restore = async move {
         let progress = Progress::new(host.sink.clone(), format!("server-restore:{id}"));
         let (paths, servers) = (&host.state.paths, &host.state.servers);
         let done = server::backup::restore(paths, servers, &id, &name, &progress).await;
         progress.settle(&done).await;
         done
-    });
-    answer(task.await.unwrap_or_else(|e| {
-        Err(crate::error::Error::msg(format!("restoring this backup panicked: {e}")))
-    }))
+    };
+    answer(to_the_end(restore).await)
 }
 
 /// Which of the two a caller asked for.
@@ -874,18 +889,17 @@ async fn transfer_size(host: &Arc<Host>, id: &str, mode: Mode) -> Response<Body>
 
 /// Stream the whole server out, for somebody taking it away.
 ///
-/// Refused while it runs, like a backup restore and for the same reason: a
-/// world read while it is being written arrives torn. Nothing here deletes
+/// Refused while anything is using its files, like a backup restore and for the
+/// same reason, and nothing may start using them until it has gone: a world
+/// read while it is being written arrives torn. Nothing here deletes
 /// anything — a move's delete is a `DELETE /v1/servers/{id}` the mover sends
 /// once it has verified what arrived, which is the only order that cannot lose
 /// a world.
 async fn leaving(host: &Arc<Host>, id: &str, mode: Mode) -> Response<Body> {
-    if host.state.servers.is_running(id) {
-        return message(
-            StatusCode::BAD_REQUEST,
-            "stop the server before transferring it — a world that is being written cannot be copied",
-        );
-    }
+    let hold = match host.state.servers.hold(id, transfer::STOP_FIRST) {
+        Ok(hold) => hold,
+        Err(e) => return refused(e),
+    };
     if let Err(e) = server::load(&host.state.paths, id).await {
         return refused(e);
     }
@@ -898,13 +912,17 @@ async fn leaving(host: &Arc<Host>, id: &str, mode: Mode) -> Response<Body> {
         .unwrap_or(0);
     progress.stage("Sending the server", measured).await;
 
-    let bundle = transfer::bundle(&host.state.paths, id, mode, progress);
+    // Held by the stream, so for as long as there is anybody reading it.
+    let bundle = transfer::bundle(&host.state.paths, id, mode, progress).map_ok(move |bytes| {
+        let _hold = &hold;
+        Frame::data(bytes)
+    });
     Response::builder()
         .status(StatusCode::OK)
         .header(CONTENT_TYPE, "application/x-tar")
         .header(CACHE_CONTROL, "no-store")
         .header(transfer::DECLARED_BYTES, measured.to_string())
-        .body(StreamBody::new(bundle.map_ok(Frame::data)).boxed())
+        .body(StreamBody::new(bundle).boxed())
         .expect("a response built from fixed, valid parts")
 }
 
@@ -934,6 +952,14 @@ async fn arriving(
         return message(
             StatusCode::CONFLICT,
             "another server is already being transferred onto this host — wait for it to finish",
+        );
+    };
+    // The place an install of this id takes, and for the reason `create` takes
+    // it: one still going for a server since deleted writes to the folder by id.
+    let Some(_job) = host.jobs.claim(&format!("server:{id}")) else {
+        return message(
+            StatusCode::CONFLICT,
+            &format!("software for a server called '{id}' is still being installed here — wait for that to finish"),
         );
     };
     // A clash that is running. `receive` refuses any clash; this says the more
@@ -1663,6 +1689,14 @@ mod tests {
         listening.stop().await;
     }
 
+    /// What the console is told next.
+    async fn next(
+        console: &mut tokio::sync::broadcast::Receiver<Arc<console::Event>>,
+    ) -> serde_json::Value {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(10), console.recv());
+        event.await.expect("the console heard nothing more").unwrap().payload.clone()
+    }
+
     /// A client that hangs up on a restore has not stopped it, so the server
     /// stays held until the last file is back, and the console is told when.
     ///
@@ -1687,12 +1721,6 @@ mod tests {
         std::fs::remove_file(&level).unwrap();
         crate::paths::pipe(&level);
         let mut console = host.console.subscribe();
-        async fn next(
-            console: &mut tokio::sync::broadcast::Receiver<Arc<console::Event>>,
-        ) -> serde_json::Value {
-            let event = tokio::time::timeout(Duration::from_secs(10), console.recv());
-            event.await.expect("the console heard nothing more").unwrap().payload.clone()
-        }
         let listening = started(host).await;
 
         let mut client = std::net::TcpStream::connect(listening.local_addr).unwrap();
@@ -1719,6 +1747,179 @@ mod tests {
         }
         assert_eq!(last["error"], serde_json::Value::Null);
         assert!(!servers.is_restoring(&id));
+        listening.stop().await;
+    }
+
+    /// A process is only the last thing that can be using a server's files.
+    /// Asked about nothing else, a delete took the folder away from under a
+    /// backup still going back over it, and a move sent half of each away and
+    /// then had it deleted.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_server_in_use_is_neither_deleted_nor_sent_away() {
+        let scratch = Scratch::new("daemon-in-use");
+        let id = with_a_server(&scratch).await.id;
+        let host = host(&scratch);
+        let servers = host.state.servers.clone();
+        let listening = started(host).await;
+        let refused = |saying: &str| {
+            for (method, path) in [
+                ("DELETE", format!("/v1/servers/{id}")),
+                ("GET", format!("/v1/servers/{id}/transfer?mode=move")),
+            ] {
+                let answer = signed(listening.local_addr, method, &path, None);
+                assert!(answer.starts_with("HTTP/1.1 400 "), "{method}: {answer}");
+                assert!(body_of(&answer).contains(saying), "{method}: {answer}");
+            }
+            assert!(scratch.paths.server(&id).join("server.json").exists());
+        };
+
+        let restoring = servers.claim_restore(&id).unwrap();
+        refused("Wait for the backup to finish being restored");
+        drop(restoring);
+        let archiving = servers.claim_backup(&id).unwrap();
+        refused("Wait for the backup being taken");
+        drop(archiving);
+        let starting = servers.claim_start(&id).unwrap();
+        refused("Wait for the server to finish starting");
+        let _console = servers.fake_start(&id, ServerKind::Paper);
+        drop(starting);
+        refused("stop the server before");
+        servers.remove(&id);
+
+        let answer = signed(listening.local_addr, "DELETE", &format!("/v1/servers/{id}"), None);
+        assert!(answer.starts_with("HTTP/1.1 200 "), "nothing is using it now: {answer}");
+        listening.stop().await;
+    }
+
+    /// A start can be a Java runtime to fetch first, which is longer than most
+    /// clients wait. One that hung up took the start with it, half-way through
+    /// whatever it was doing, and the console was never told it was over.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_client_that_hangs_up_does_not_stop_a_start() {
+        use std::io::Write;
+        use std::time::Duration;
+
+        let scratch = Scratch::new("daemon-start-hangup");
+        let mut server = with_a_server(&scratch).await;
+        server.jar = "server.jar".into();
+        // One this machine does not have, so it has to be asked for.
+        server.java_major = Some(9999);
+        server.save(&scratch.paths).await.unwrap();
+        let run = scratch.paths.server_run(&server.id);
+        std::fs::write(run.join("server.jar"), b"").unwrap();
+        std::fs::write(run.join("server.properties"), "server-port=0\n").unwrap();
+        let (host, upstream) = host_asking_nobody(&scratch);
+        let servers = host.state.servers.clone();
+        let mut console = host.console.subscribe();
+        let listening = started(host).await;
+
+        let mut client = std::net::TcpStream::connect(listening.local_addr).unwrap();
+        write!(
+            client,
+            "POST /v1/servers/{}/start HTTP/1.1\r\nHost: localhost\r\n\
+             Authorization: Bearer {TOKEN}\r\nContent-Length: 0\r\n\r\n",
+            server.id
+        )
+        .unwrap();
+        assert_eq!(next(&mut console).await["stage"], "Finding Java 9999");
+        drop(client);
+        // Long enough for the listener to have noticed, as with a restore.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(servers.starting_count(), 1, "the start went with the client");
+
+        drop(upstream);
+        let mut last = next(&mut console).await;
+        while last["done"] != true {
+            last = next(&mut console).await;
+        }
+        assert_ne!(last["error"], serde_json::Value::Null, "there was no Java to be had");
+        listening.stop().await;
+    }
+
+    /// A folder is removed a file at a time by a thread that knows nothing of
+    /// the request that asked, so a client that hangs up has not stopped it.
+    /// The server stays held until the last file has gone: let go of before
+    /// that, it could be started on what was left of its world.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_client_that_hangs_up_does_not_let_go_of_a_delete() {
+        use std::io::Write;
+        use std::time::Duration;
+
+        let scratch = Scratch::new("daemon-delete-hangup");
+        let id = with_a_server(&scratch).await.id;
+        // Enough of them that removing them outlasts noticing the hang-up.
+        let world = scratch.paths.server_run(&id).join("world");
+        std::fs::create_dir_all(&world).unwrap();
+        for i in 0..20_000 {
+            std::fs::File::create(world.join(i.to_string())).unwrap();
+        }
+        let folder = scratch.paths.server(&id);
+        let host = host(&scratch);
+        let servers = host.state.servers.clone();
+        let listening = started(host).await;
+
+        let mut client = std::net::TcpStream::connect(listening.local_addr).unwrap();
+        write!(
+            client,
+            "DELETE /v1/servers/{id} HTTP/1.1\r\nHost: localhost\r\n\
+             Authorization: Bearer {TOKEN}\r\nContent-Length: 0\r\n\r\n"
+        )
+        .unwrap();
+        while !servers.is_held(&id) && folder.exists() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        drop(client);
+        while servers.is_held(&id) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert!(!folder.exists(), "let go of with the server half deleted");
+        listening.stop().await;
+    }
+
+    /// Whether it is running was asked once, before a transfer that lasts as
+    /// long as the world is big. Started half-way through, the server is sent
+    /// as it was in places and as it is in others, and then a move deletes it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_server_is_not_started_or_deleted_while_it_is_being_sent() {
+        use std::io::{Read, Write};
+
+        let scratch = Scratch::new("daemon-sending");
+        let id = with_a_server(&scratch).await.id;
+        // More than the sockets between the two will hold, so the sending waits
+        // for a client that has stopped reading.
+        let world = std::fs::File::create(scratch.paths.server_run(&id).join("r.0.0.mca")).unwrap();
+        world.set_len(256 * 1024 * 1024).unwrap();
+        let listening = started(host(&scratch)).await;
+        let addr = listening.local_addr;
+        let start = || signed(addr, "POST", &format!("/v1/servers/{id}/start"), None);
+
+        let mut client = std::net::TcpStream::connect(addr).unwrap();
+        write!(
+            client,
+            "GET /v1/servers/{id}/transfer?mode=move HTTP/1.1\r\nHost: localhost\r\n\
+             Authorization: Bearer {TOKEN}\r\n\r\n"
+        )
+        .unwrap();
+        client.read_exact(&mut [0; 64 * 1024]).unwrap();
+
+        let answer = start();
+        assert!(body_of(&answer).contains("Wait for Geode to finish with this server"), "{answer}");
+        let answer = signed(addr, "DELETE", &format!("/v1/servers/{id}"), None);
+        assert!(answer.starts_with("HTTP/1.1 400 "), "{answer}");
+        assert!(scratch.paths.server(&id).join("server.json").exists());
+
+        // Given up on, the server is let go, and gets as far as one with no
+        // software ever does.
+        drop(client);
+        for _ in 0..200 {
+            if !body_of(&start()).contains("Wait for Geode") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let answer = start();
+        assert!(body_of(&answer).contains("install one before starting it"), "{answer}");
         listening.stop().await;
     }
 
@@ -2018,6 +2219,25 @@ mod tests {
         listening.stop().await;
     }
 
+    /// A host whose every question for the internet goes to the listener beside
+    /// it, which takes the connection and never answers: a download that is
+    /// under way for as long as the test wants it to be, off the network, and
+    /// that fails once the listener is dropped.
+    fn host_asking_nobody(scratch: &Scratch) -> (Arc<Host>, std::net::TcpListener) {
+        let upstream = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let silence = format!("http://{}", upstream.local_addr().unwrap());
+        let mut state = crate::state::AppState::new(
+            scratch.paths.clone(),
+            crate::config::Config::default(),
+        );
+        state.http = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all(&silence).unwrap())
+            .build()
+            .unwrap();
+        let token = super::super::token::Token::new(TOKEN);
+        (Arc::new(Host::new(Arc::new(state), token, None)), upstream)
+    }
+
     /// Ask for a job until this host will take it, which is until the one
     /// before it is over.
     fn until_accepted(addr: std::net::SocketAddr, path: &str) {
@@ -2086,25 +2306,8 @@ mod tests {
     /// folder — or compiles Spigot — for every request that starts one.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_servers_software_is_fetched_once_at_a_time() {
-        // Everything the install asks the internet for goes to this instead,
-        // which takes the connection and never answers: an install that is
-        // under way for as long as the test wants it to be, off the network.
-        let upstream = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let silence = format!("http://{}", upstream.local_addr().unwrap());
         let scratch = Scratch::new("daemon-install-one");
-        let mut state = crate::state::AppState::new(
-            scratch.paths.clone(),
-            crate::config::Config::default(),
-        );
-        state.http = reqwest::Client::builder()
-            .proxy(reqwest::Proxy::all(&silence).unwrap())
-            .build()
-            .unwrap();
-        let host = Arc::new(Host::new(
-            Arc::new(state),
-            super::super::token::Token::new(TOKEN),
-            None,
-        ));
+        let (host, upstream) = host_asking_nobody(&scratch);
         with_a_server(&scratch).await;
         let listening = started(host).await;
         let addr = listening.local_addr;
@@ -2147,6 +2350,31 @@ mod tests {
             "the refused server was left behind"
         );
 
+        listening.stop().await;
+    }
+
+    /// The same name, arriving from another machine instead of being made here.
+    /// The install writes to the folder by id, so it would put one server's
+    /// software in another's.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_server_does_not_arrive_where_an_old_install_is_still_going() {
+        let here = Scratch::new("daemon-arrive-from");
+        let there = Scratch::new("daemon-arrive-taken");
+        let id = with_a_server(&here).await.id;
+        let host = host(&there);
+        let install = host.jobs.claim("server:survival").expect("nothing is under way");
+        let listening = started(host.clone()).await;
+        let cupboard = a_host(listening.local_addr);
+        let quiet = Progress::silent("t");
+        let push = || crate::remote::push(&here.paths, &cupboard, &id, Mode::Copy, &quiet);
+
+        let refused = push().await.expect_err("an install is writing there").to_string();
+        assert!(refused.contains("still being installed"), "{refused}");
+        assert!(!there.paths.server(&id).exists(), "the refused server arrived anyway");
+
+        drop(install);
+        push().await.expect("nothing is in the way now");
+        assert!(host.jobs.claim("server:survival").is_some(), "the transfer kept its place");
         listening.stop().await;
     }
 

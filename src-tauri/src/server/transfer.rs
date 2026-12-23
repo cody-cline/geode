@@ -117,6 +117,10 @@ pub const DECLARED_BYTES: &str = "x-geode-transfer-bytes";
 /// this is the whole of what one can cost.
 pub const MAX_BUNDLE_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 
+/// What sending a running server is refused with, by whichever side sends it.
+pub const STOP_FIRST: &str =
+    "stop the server before transferring it — a world that is being written cannot be copied";
+
 /// How much is handed over at a time between the blocking archive and the
 /// socket. Big enough that a gigabyte is a few thousand messages rather than a
 /// hundred thousand; small enough to be nothing in memory.

@@ -1,12 +1,13 @@
 //! A server's share state, kept in its own file beside `server.json`.
 //!
 //! Not in `server.json`, because that file is rewritten whole by jobs that load
-//! it, work for minutes — a backup, an install, a Java download — and save the
-//! copy they loaded. The server's password is the secret that decides who can
-//! download its pack; if it lived there, replacing a leaked password during a
-//! backup would be quietly undone when the backup saved, and the leaked
-//! password would work again. Nothing but sharing ever writes this file, and it
-//! is written by rename, so a reader never sees half of it.
+//! it and then work for minutes: a backup, an install, a Java download. Such a
+//! job keeps what changed on disk meanwhile ([`super::Server::save_if_present`]),
+//! but a change landing between its last read and its write is still lost. The
+//! server's password is the secret that decides who can download its pack; if it
+//! lived there, a leaked password replaced in that moment would quietly work
+//! again. Nothing but sharing ever writes this file, and it is written by
+//! rename, so a reader never sees half of it.
 //!
 //! The share outlives sharing. A server gets its password the first time it is
 //! shared, and keeps it through stopping, sharing again and restarts, until the

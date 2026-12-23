@@ -323,6 +323,9 @@ pub struct ServerRegistry {
     /// big. See [`Self::claim_restore`] and [`Self::claim_backup`].
     restoring: Claims,
     archiving: Claims,
+    /// Servers being deleted, sent to another machine, or having a mod moved
+    /// between their folders. See [`Self::hold`].
+    held: Claims,
     /// Set once Geode is going away, and never cleared.
     ///
     /// A server Geode stopped on its way out asked for nothing and must stay
@@ -377,7 +380,53 @@ impl ServerRegistry {
                  It would hold half of what is there now and half of what was put back.",
             ));
         }
+        if self.is_held(id) {
+            return Err(still_held("restoring a backup"));
+        }
         Ok(claim)
+    }
+
+    /// Take a stopped server to delete it, send it to another machine or move
+    /// one of its mods, or say what is in the way. `running` is what somebody
+    /// is told to do about one that is running.
+    ///
+    /// Everything that uses a server's files is asked about and not only a
+    /// process, for the reasons [`Self::claim_restore`] gives and in the same
+    /// order. And it is held rather than asked, because each of these goes on
+    /// after the asking: a delete or a transfer for as long as the world is
+    /// big, and a server started part-way through is running on what is left.
+    pub fn hold(&self, id: &str, running: &str) -> Result<Claim> {
+        let claim = self
+            .held
+            .take_alone(id)
+            .ok_or_else(|| still_held("doing anything else to it"))?;
+        if self.starting.holds(id) {
+            return Err(Error::msg(
+                "Wait for the server to finish starting, then stop it. A start reads and rewrites \
+                 the same files.",
+            ));
+        }
+        if self.is_running(id) {
+            return Err(Error::msg(running));
+        }
+        if self.is_restoring(id) {
+            return Err(Error::msg(
+                "Wait for the backup to finish being restored. Half of this server's files are \
+                 still the ones being replaced.",
+            ));
+        }
+        if self.archiving.holds(id) {
+            return Err(Error::msg(
+                "Wait for the backup being taken of this server to finish. It is still reading \
+                 the same files.",
+            ));
+        }
+        Ok(claim)
+    }
+
+    /// Whether something has a [`Self::hold`] of this server.
+    pub fn is_held(&self, id: &str) -> bool {
+        self.held.holds(id)
     }
 
     /// Whether a backup is being unpacked over this server right now.
@@ -398,6 +447,9 @@ impl ServerRegistry {
                 "Wait for the backup being restored to finish before taking another. It would \
                  hold half of what was there before and half of what is being put back.",
             ));
+        }
+        if self.is_held(id) {
+            return Err(still_held("backing it up"));
         }
         Ok(claim)
     }
@@ -672,6 +724,15 @@ impl ServerRegistry {
     }
 }
 
+/// The refusal of whatever would use the files of a server that something has a
+/// [`ServerRegistry::hold`] of.
+fn still_held(before: &str) -> Error {
+    Error::msg(format!(
+        "Wait for Geode to finish with this server before {before}. It is being deleted, sent to \
+         another machine or having a mod moved."
+    ))
+}
+
 /// The servers one kind of work is being done to, an entry for each doing.
 #[derive(Clone, Default)]
 struct Claims(Arc<Mutex<Vec<String>>>);
@@ -709,8 +770,8 @@ impl Claims {
     }
 }
 
-/// One server's start, restore or backup, held from the [`ServerRegistry`]
-/// call that handed it out until dropped.
+/// One server's start, restore or backup, or a [`ServerRegistry::hold`] of it,
+/// kept from the call that handed it out until dropped.
 ///
 /// A guard rather than a pair of calls, so a start that returns early — no
 /// jar, no Java, an EULA nobody accepted — still frees the server.
@@ -907,7 +968,6 @@ async fn install_if_the_software_is_gone(
     let outcome = super::install::install_jar(http, paths, server, &progress).await;
     match outcome {
         Ok(()) => {
-            server.save_if_present(paths).await?;
             progress.finish().await;
             Ok(())
         }
@@ -1014,6 +1074,9 @@ async fn start_again(
              its world is still the one being replaced.",
         ));
     }
+    if registry.is_held(id) {
+        return Err(still_held("starting it"));
+    }
     let mut server = super::load(paths, id).await?;
 
     // Before anything is moved or pruned, because a start that is going to be
@@ -1070,7 +1133,13 @@ async fn start_again(
     let java = match server.settings.java_path.clone() {
         Some(path) => PathBuf::from(path),
         None => match server.java_major {
-            Some(major) => crate::java::ensure(http, paths, major, None, &progress).await?,
+            Some(major) => {
+                let found = crate::java::ensure(http, paths, major, None, &progress).await;
+                // Closed here and not at the end of the start: what comes after
+                // is quick, and is told by the console and the answer.
+                progress.settle(&found).await;
+                found?
+            }
             // Nothing told us which Java this wants — a proxy, or a jar
             // installed before we started asking. The newest one is the best
             // guess available.
@@ -1805,6 +1874,30 @@ mod tests {
         assert!(registry.claim_start("survival").is_some());
     }
 
+    /// A server being deleted or sent away is left alone by everything that
+    /// would write to it or read it, and not only by a start. A backup let in
+    /// beside a delete puts the folder back with nothing else in it, and the
+    /// name is then taken by a server that is not listed.
+    #[test]
+    fn nothing_else_begins_on_a_server_that_is_held() {
+        let registry = ServerRegistry::default();
+        let hold = registry.hold("survival", "stop it first").unwrap();
+        for refused in [
+            registry.hold("survival", "stop it first").err(),
+            registry.claim_restore("survival").err(),
+            registry.claim_backup("survival").err(),
+        ] {
+            let said = refused.expect("let in beside it").to_string();
+            assert!(said.starts_with("Wait for Geode to finish with this server"), "{said}");
+        }
+        let _other = registry.hold("creative", "stop it first").expect("a different server");
+
+        // And none of what was refused is still in the way.
+        drop(hold);
+        drop(registry.hold("survival", "stop it first").unwrap());
+        let _restoring = registry.claim_restore("survival").unwrap();
+    }
+
     /// The same guard from where it matters: [`start`] refuses while a start
     /// is under way, and refuses it *before* it has touched anything —
     /// a server with no jar otherwise gets as far as saying so, which is what
@@ -2370,6 +2463,48 @@ mod tests {
         // One that is exactly as long as is kept has lost nothing.
         let whole = "y".repeat(LINE_LIMIT);
         assert_eq!(shown(whole.as_bytes()).await, [whole]);
+    }
+
+    /// A server whose Java is not here has it fetched as it starts, which is a
+    /// job of its own on screen. Nothing ever said that one was over, so the
+    /// bar stayed, and the server's card said it was still installing something
+    /// once it had been stopped.
+    #[tokio::test]
+    async fn a_start_that_has_to_fetch_java_says_when_that_is_over() {
+        let scratch = crate::paths::Scratch::new("run-java");
+        let mut server = super::super::create(
+            &scratch.paths,
+            "Survival".into(),
+            ServerKind::Paper,
+            "1.21.1".into(),
+        )
+        .await
+        .unwrap();
+        server.jar = "server.jar".into();
+        server.java_major = Some(9999);
+        server.save(&scratch.paths).await.unwrap();
+        let run = scratch.paths.server_run(&server.id);
+        tokio::fs::write(run.join("server.jar"), b"").await.unwrap();
+        tokio::fs::write(run.join("server.properties"), "server-port=0\n").await.unwrap();
+
+        // Nothing listens there, so there is no Java to be had and no waiting
+        // to find that out.
+        let http = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all("http://127.0.0.1:1").unwrap())
+            .build()
+            .unwrap();
+        let recorder = std::sync::Arc::new(crate::events::Recorder::default());
+        let sink: EventSink = recorder.clone();
+        let registry = ServerRegistry::default();
+        let why = start(&sink, &scratch.paths, &http, &registry, &server.id, None)
+            .await
+            .expect_err("there is no Java 9999")
+            .to_string();
+
+        let said = recorder.events();
+        let (topic, last) = said.last().expect("the fetching was announced");
+        assert_eq!((topic.as_str(), &last["id"]), ("geode://progress", &"server:survival".into()));
+        assert_eq!((&last["done"], &last["error"]), (&true.into(), &why.into()), "{said:?}");
     }
 
     /// Off means off: the commands Geode learned while the probe was on are a

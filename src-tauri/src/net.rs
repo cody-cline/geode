@@ -178,12 +178,16 @@ impl Progress {
     /// one world is refused *because* the first is still going, and both are
     /// `world-backup:…` of the same thing. Failing the second put "Failed" on
     /// the first and turned Play back on for the rest of it. Whoever asked has
-    /// the refusal as their answer either way.
+    /// the refusal as their answer either way. Nor is there anything to close
+    /// when it turned out there was nothing to do, as when the Java a server
+    /// needs is already here.
     pub async fn settle<T>(&self, result: &Result<T>) {
+        if !self.reported.load(Ordering::Relaxed) {
+            return;
+        }
         match result {
             Ok(_) => self.finish().await,
-            Err(e) if self.reported.load(Ordering::Relaxed) => self.fail(&e.to_string()).await,
-            Err(_) => {}
+            Err(e) => self.fail(&e.to_string()).await,
         }
     }
 
@@ -710,6 +714,21 @@ pub async fn get_json<T: serde::de::DeserializeOwned>(
 mod tests {
     use super::*;
     use crate::paths::Scratch;
+
+    /// Every start of a server looks for its Java, and hardly any has to fetch
+    /// it. One that did not must not put a job on screen by finishing it.
+    #[tokio::test]
+    async fn a_job_that_never_said_anything_is_not_announced_as_over() {
+        let seen = Arc::new(crate::events::Recorder::default());
+        let progress = Progress::new(seen.clone(), "server:survival");
+        progress.settle(&Ok(())).await;
+        assert!(seen.events().is_empty(), "{:?}", seen.events());
+
+        progress.stage("Finding Java 21", 1).await;
+        progress.settle(&Ok(())).await;
+        let (_, last) = seen.events().pop().unwrap();
+        assert_eq!((&last["done"], &last["error"]), (&true.into(), &serde_json::Value::Null));
+    }
 
     /// One host answering every request with `body` and no
     /// `Content-Length`: the connection closing is the only end there is,

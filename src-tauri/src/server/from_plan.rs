@@ -123,7 +123,7 @@ pub async fn from_plan(
         }
     }
 
-    server.save(paths).await?;
+    server.save_if_present(paths).await?;
     Ok(report)
 }
 

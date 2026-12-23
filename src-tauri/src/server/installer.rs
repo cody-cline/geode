@@ -17,6 +17,7 @@
 
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use tokio::io::BufReader;
@@ -40,6 +41,16 @@ pub enum LaunchKind {
 
 /// How many of the process's own lines to keep for a failure message.
 const TAIL: usize = 15;
+
+/// How many minutes a tool may go without printing a line before it is taken to
+/// be stuck.
+///
+/// Not a limit on how long one may take, which nobody could put a number to:
+/// BuildTools compiles Minecraft, on whatever machine and connection this is.
+/// But all of them say what they are doing as they do it, and the longest any
+/// goes quiet for is one large download. An hour of nothing is well past that
+/// on a slow line, and still ends.
+const SILENCE: u32 = 60;
 
 /// Download a tool and run it, streaming its output into the progress detail.
 ///
@@ -103,7 +114,7 @@ pub async fn run_tool(
     // command keeps the last word said about each name. See
     // [`crate::childenv`].
     crate::childenv::keep_geodes_own_out(&mut command);
-    let mut child = command
+    let child = command
         .arg("-jar")
         .arg(&tool)
         .args(args)
@@ -115,16 +126,22 @@ pub async fn run_tool(
         .stdin(Stdio::null())
         .spawn()
         .map_err(|e| Error::msg(format!("could not start Java at {}: {e}", java.display())))?;
+    watch(child, progress).await
+}
 
+/// Report what a tool prints until it is over, and what it said if it failed.
+async fn watch(mut child: tokio::process::Child, progress: &Progress) -> Result<()> {
     // Both pipes feed one tail, so a failure message keeps whichever stream
-    // actually explained it.
+    // actually explained it, and one count of what has been said.
     let tail = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let said = std::sync::Arc::new(AtomicU64::new(0));
     let mut readers = Vec::new();
 
     if let Some(out) = child.stdout.take() {
         readers.push(tokio::spawn(pump(
             Box::pin(BufReader::new(out)),
             tail.clone(),
+            said.clone(),
             Some(progress.clone()),
         )));
     }
@@ -132,31 +149,65 @@ pub async fn run_tool(
         readers.push(tokio::spawn(pump(
             Box::pin(BufReader::new(err)),
             tail.clone(),
+            said.clone(),
             Some(progress.clone()),
         )));
     }
-    for reader in readers {
-        let _ = reader.await;
+    let ended = tokio::select! {
+        status = async {
+            for reader in &mut readers {
+                let _ = reader.await;
+            }
+            child.wait().await
+        } => Some(status?),
+        _ = gone_quiet(&said) => None,
+    };
+    // The tool's own last words are far more useful than an exit code.
+    let lines = || tail.lock().map(|t| t.join("\n")).unwrap_or_default();
+    match ended {
+        Some(status) if status.success() => Ok(()),
+        Some(status) => Err(Error::msg(format!("it failed ({status}):\n{}", lines()))),
+        None => {
+            // Not waited for any longer: a program the tool started may still
+            // have the other ends of these pipes.
+            for reader in readers {
+                reader.abort();
+            }
+            let _ = child.start_kill();
+            Err(Error::msg(format!(
+                "the installer said nothing for an hour, so Geode stopped it — the last it said was:\n{}",
+                lines()
+            )))
+        }
     }
+}
 
-    let status = child.wait().await?;
-    if !status.success() {
-        // The tool's own last words are far more useful than an exit code.
-        let lines = tail.lock().map(|t| t.join("\n")).unwrap_or_default();
-        return Err(Error::msg(format!("it failed ({status}):\n{lines}")));
+/// Wait until nothing has been `said` for [`SILENCE`].
+///
+/// Counted a minute at a time and not read off a clock, because a laptop that
+/// was shut overnight in the middle of a build has been silent all night by
+/// some clocks, and the build goes on from where it was.
+async fn gone_quiet(said: &AtomicU64) {
+    let (mut heard, mut minutes) = (said.load(Ordering::Relaxed), 0);
+    while minutes < SILENCE {
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        let now = said.load(Ordering::Relaxed);
+        minutes = if now == heard { minutes + 1 } else { 0 };
+        heard = now;
     }
-    Ok(())
 }
 
 /// Read a pipe to exhaustion, reporting each line and keeping the last few.
 async fn pump<R>(
     mut reader: std::pin::Pin<Box<BufReader<R>>>,
     tail: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    said: std::sync::Arc<AtomicU64>,
     progress: Option<Progress>,
 ) where
     R: tokio::io::AsyncRead + Unpin,
 {
     while let Some(line) = super::run::next_line(&mut reader).await {
+        said.fetch_add(1, Ordering::Relaxed);
         let line = line.trim().to_string();
         if line.is_empty() {
             continue;
@@ -346,11 +397,68 @@ mod tests {
     async fn a_byte_that_is_not_utf8_does_not_lose_the_reason_it_failed() {
         let said: &[u8] = b"Compiling in /home/Andr\xe9\nBUILD FAILURE\n";
         let tail = std::sync::Arc::<std::sync::Mutex<Vec<String>>>::default();
-        pump(Box::pin(BufReader::new(said)), tail.clone(), None).await;
+        pump(Box::pin(BufReader::new(said)), tail.clone(), Default::default(), None).await;
         assert_eq!(
             *tail.lock().unwrap(),
             ["Compiling in /home/Andr\u{fffd}", "BUILD FAILURE"]
         );
+    }
+
+    /// A download with no limit of its own, on a connection that went away
+    /// without saying so, is how one of these never ends. The install it was
+    /// for never did either, and every other one of that server waited for it.
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn a_tool_that_goes_quiet_is_given_up_on() {
+        let mut command = tokio::process::Command::new("sleep");
+        crate::childenv::keep_geodes_own_out(&mut command);
+        let stuck = command
+            .arg("1000")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let pid = stuck.id().unwrap() as i32;
+
+        let quiet = Progress::silent("test");
+        let day = std::time::Duration::from_secs(24 * 60 * 60);
+        let said = tokio::time::timeout(day, watch(stuck, &quiet))
+            .await
+            .expect("still waiting for it a day later")
+            .expect_err("it never finished")
+            .to_string();
+        assert!(said.contains("said nothing for an hour"), "{said}");
+        // By a real clock: the one here is paused, and the process is not.
+        let killed = std::time::Instant::now();
+        // SAFETY: signal 0 only asks whether the process is there.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(killed.elapsed().as_secs() < 10, "given up on and left running");
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    }
+
+    /// How long it has been going is nobody's business, only how long since it
+    /// last said something: a Spigot build that takes all night on a slow
+    /// machine is still a Spigot build.
+    #[tokio::test(start_paused = true)]
+    async fn a_tool_that_is_still_talking_is_left_to_it() {
+        let minutes = |n: u64| std::time::Duration::from_secs(n * 60);
+        let said = std::sync::Arc::new(AtomicU64::new(0));
+        let began = tokio::time::Instant::now();
+        tokio::spawn({
+            let said = said.clone();
+            async move {
+                for _ in 0..12 {
+                    tokio::time::sleep(minutes(50)).await;
+                    said.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        });
+        gone_quiet(&said).await;
+        let gone = began.elapsed();
+        // Ten hours of an odd line now and then, and an hour of nothing.
+        assert!(gone >= minutes(600 + 60) && gone <= minutes(600 + 62), "{gone:?}");
     }
 
     #[test]

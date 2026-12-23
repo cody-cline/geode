@@ -2630,10 +2630,9 @@ pub async fn create_server(
 
 #[tauri::command]
 pub async fn delete_server(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<()> {
-    if state.servers.is_running(&id) {
-        return Err(Error::msg("stop the server before deleting it"));
-    }
+    let hold = state.servers.hold(&id, "stop the server before deleting it")?;
     let deleted = crate::server::delete(&state.paths, &id).await;
+    drop(hold);
     // Whichever way the delete went. If that was the last one shared, the pack
     // server and the router's port go too, rather than staying open for a
     // server that no longer exists.
@@ -3202,11 +3201,9 @@ pub async fn move_server_mod(
     file: String,
     to_client: bool,
 ) -> Result<()> {
-    if state.servers.is_running(&id) {
-        return Err(Error::msg(
-            "Stop the server before moving mods between folders",
-        ));
-    }
+    let _hold = state
+        .servers
+        .hold(&id, "Stop the server before moving mods between folders")?;
     let mut server = crate::server::load(&state.paths, &id).await?;
     crate::server::move_mod(&state.paths, &mut server, &file, to_client).await?;
     server.save(&state.paths).await
@@ -3446,11 +3443,9 @@ pub async fn send_server_to_host(
     id: String,
     mode: crate::server::transfer::Mode,
 ) -> Result<crate::server::transfer::Arrived> {
-    if state.servers.is_running(&id) {
-        return Err(Error::msg(
-            "stop the server before transferring it — a world that is being written cannot be copied",
-        ));
-    }
+    // Until the end, and so past a move's delete: a server that came up again
+    // while it was being sent would have its world deleted from under it.
+    let _hold = state.servers.hold(&id, crate::server::transfer::STOP_FIRST)?;
     let hosts = crate::remote::Hosts::load(&state.paths).await?;
     let host = hosts.get(&host)?;
 
@@ -3468,17 +3463,6 @@ pub async fn send_server_to_host(
     };
 
     if mode == crate::server::transfer::Mode::Move {
-        // Running again, somehow, between the check above and here: it would
-        // be a server deleted out from under its own process. Reported rather
-        // than forced, and the host has the copy either way.
-        if state.servers.is_running(&id) {
-            progress.finish().await;
-            return Err(Error::msg(format!(
-                "{} has the server, but this one started up again in the meantime, so it was \
-                 left here — stop it and delete it yourself",
-                host.name
-            )));
-        }
         crate::server::delete(&state.paths, &id).await?;
         // Whichever way the delete went, as a delete from the Servers list
         // does: if that was the last shared server, the pack listener and the
