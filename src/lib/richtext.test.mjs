@@ -220,6 +220,9 @@ test("only the attributes a description needs survive", () => {
     "open",
     "colspan",
     "start",
+    "type",
+    "checked",
+    "disabled",
     "HREF",
   ]) {
     assert.equal(attributeDropped(keep), false, keep);

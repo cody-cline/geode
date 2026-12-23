@@ -52,6 +52,8 @@ export const DROPPED_ELEMENTS =
 /**
  * The attributes a description may keep: where a link goes, which picture is
  * shown, and the plain-HTML layout these descriptions are written in.
+ * `checked` and `disabled` are a Markdown task list: without them every item
+ * reads as not done, and its box can be ticked.
  *
  * An allowlist, because the denylist this replaced named `on*` and `style` and
  * a mod description could still draw over the whole window without either.
@@ -74,6 +76,8 @@ const KEPT_ATTRIBUTES = new Set([
   "start",
   "type",
   "value",
+  "checked",
+  "disabled",
   "open",
   "color",
   "size",
