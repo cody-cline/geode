@@ -855,16 +855,23 @@ async fn archive(
     })?;
 
     progress.advance(1, &name).await;
-    let size = tokio::fs::metadata(&dest)
-        .await
-        .map(|m| m.len())
-        .unwrap_or(0);
+    let meta = tokio::fs::metadata(&dest).await?;
     Ok(WorldBackup {
         world: folder.to_string(),
         name,
-        size,
-        created_at: chrono::Utc::now().timestamp(),
+        size: meta.len(),
+        created_at: taken_at(&meta),
     })
+}
+
+/// When a backup was taken, off the file itself and not the clock, so that the
+/// one just taken and the one listed a moment later are given the same time.
+fn taken_at(meta: &std::fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or_default()
 }
 
 /// Every copy of every world in this instance, newest first.
@@ -897,12 +904,7 @@ pub async fn list_backups(paths: &Paths, id: &str) -> Result<Vec<WorldBackup>> {
                 world: folder.clone(),
                 name,
                 size: meta.len(),
-                created_at: meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs() as i64)
-                    .unwrap_or_default(),
+                created_at: taken_at(&meta),
             });
         }
     }
