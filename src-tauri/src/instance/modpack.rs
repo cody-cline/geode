@@ -560,9 +560,10 @@ const MRPACK_CLIENT_TREES: [&str; 2] = ["overrides", "client-overrides"];
 /// departed.
 ///
 /// And each entry is read the way [`extract_trees`] reads it, so what is said
-/// to have arrived is what arrived: separators put right first, and a folder's
-/// own entry left out. A folder can be called `x.jar/`, and counted as a file
-/// it is a mod the pack claims without carrying a byte of it.
+/// to have arrived is what arrived: separators put right first, matched against
+/// a tree by the same [`inside`], and a folder's own entry left out. A folder
+/// can be called `x.jar/`, and counted as a file it is a mod the pack claims
+/// without carrying a byte of it.
 pub(crate) fn carried_files(archive: &Path) -> Result<Vec<String>> {
     let trees: Vec<String> = match read_pack(archive)? {
         PackKind::Modrinth(_) => MRPACK_CLIENT_TREES.iter().map(|t| t.to_string()).collect(),
@@ -576,12 +577,18 @@ pub(crate) fn carried_files(archive: &Path) -> Result<Vec<String>> {
         .file_names()
         .map(|name| name.replace('\\', "/"))
         .filter(|name| !name.ends_with('/'))
-        .filter_map(|name| {
-            trees
-                .iter()
-                .find_map(|tree| name.strip_prefix(&format!("{tree}/")).map(str::to_string))
-        })
+        .filter_map(|name| trees.iter().find_map(|tree| inside(tree, &name).map(str::to_string)))
         .collect())
+}
+
+/// Where an archive's entry sits inside one of its trees, or `None` when it is
+/// not in it. A tree with no name is the archive's own root, which is what a
+/// CurseForge manifest with an empty `overrides` means, and holds everything.
+fn inside<'a>(tree: &str, name: &'a str) -> Option<&'a str> {
+    if tree.is_empty() {
+        return Some(name);
+    }
+    name.strip_prefix(&format!("{tree}/"))
 }
 
 pub async fn preview(archive: PathBuf) -> Result<PackPreview> {
@@ -1428,14 +1435,10 @@ async fn extract_trees(
                 // that way had its overrides silently dropped or flattened
                 // rather than installed.
                 let name = entry.name().replace('\\', "/");
-                let Some((rel, under)) = trees.iter().find_map(|(prefix, under)| {
-                    if prefix.is_empty() {
-                        Some((name.as_str(), under))
-                    } else {
-                        name.strip_prefix(&format!("{prefix}/"))
-                            .map(|rel| (rel, under))
-                    }
-                }) else {
+                let Some((rel, under)) = trees
+                    .iter()
+                    .find_map(|(prefix, under)| inside(prefix, &name).map(|rel| (rel, under)))
+                else {
                     continue;
                 };
 

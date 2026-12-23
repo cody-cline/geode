@@ -1446,8 +1446,13 @@ mod tests {
         zip.start_file("manifest.json", options).unwrap();
         zip.write_all(&serde_json::to_vec(&manifest).unwrap())
             .unwrap();
-        zip.start_file(format!("{overrides}/{carried}"), options)
-            .unwrap();
+        // A manifest naming no folder means the archive's own root.
+        let tree = if overrides.is_empty() {
+            String::new()
+        } else {
+            format!("{overrides}/")
+        };
+        zip.start_file(format!("{tree}{carried}"), options).unwrap();
         zip.write_all(b"carried").unwrap();
         zip.finish().unwrap();
     }
@@ -1733,20 +1738,22 @@ mod tests {
     #[tokio::test]
     async fn a_curseforge_pack_is_read_from_the_overrides_folder_it_names() {
         let scratch = Scratch::new("pu-cf-tree");
-        let archive = scratch.paths.cache().join("packs").join("theirs.zip");
-        write_cf_pack(&archive, "theirfiles", "mods/carried.jar");
+        for tree in ["theirfiles", ""] {
+            let archive = scratch.paths.cache().join("packs").join("theirs.zip");
+            write_cf_pack(&archive, tree, "mods/carried.jar");
 
-        let brings = brings(&archive, "curseforge").await.unwrap();
+            let brings = brings(&archive, "curseforge").await.unwrap();
 
-        assert!(
-            brings
-                .named
-                .contains_key(&(ContentKind::Mod, "carried.jar".to_string())),
-            "the import extracts whatever tree the manifest names, so a reader \
-             that looks in overrides/ decides this jar departed and deletes the \
-             copy the import just wrote: {:?}",
-            brings.named.keys()
-        );
+            assert!(
+                brings
+                    .named
+                    .contains_key(&(ContentKind::Mod, "carried.jar".to_string())),
+                "the import extracts whatever tree the manifest names, so a \
+                 reader that looks anywhere but '{tree}' decides this jar \
+                 departed and deletes the copy the import just wrote: {:?}",
+                brings.named.keys()
+            );
+        }
     }
 
     /// A folder called `mine.jar/` carries no bytes, so it is not a file this
