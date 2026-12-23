@@ -180,6 +180,10 @@ export default function AccountsModal({ onClose }: { onClose: () => void }) {
             : "Adding the same name back gives the same account: an offline UUID is derived from the name, so the worlds and inventories under it are untouched."}
           {accounts.length === 1 &&
             " It is also the only account here, and Geode cannot launch anything without one."}
+          {accounts.length > 1 &&
+            askRemove.kind === "microsoft" &&
+            accounts.filter((a) => a.kind === "microsoft").length === 1 &&
+            " It is also the only Microsoft account here, so your offline accounts will not play until you add one again."}
         </p>
       </Modal>
     );
@@ -327,7 +331,8 @@ export default function AccountsModal({ onClose }: { onClose: () => void }) {
         {!ownsTheGame && (
           <p className={styles.gate}>
             Add a Microsoft account first. An offline account plays a copy of
-            Minecraft you already own, so Geode asks once who owns it.
+            Minecraft you already own, so it only works while the account that
+            owns it is here too.
           </p>
         )}
         <div className={styles.offlineRow}>

@@ -185,10 +185,9 @@ impl AccountsFile {
     /// has to be here. Asked once per install, which is the shape Prism
     /// Launcher settled on for the same reason.
     ///
-    /// Asked when an offline account is *added*, and at no other time. Taking
-    /// the last Microsoft account away stops another offline one being added;
-    /// the ones already here go on launching, because [`session_for`] does not
-    /// come back to ask.
+    /// Asked when an offline account is added and again whenever one is played,
+    /// in [`resolve`], so taking the last Microsoft account away stops the
+    /// offline ones until there is one here again. They stay in the list.
     pub fn owns_the_game(&self) -> bool {
         self.accounts
             .iter()
@@ -302,17 +301,28 @@ pub struct Session {
     pub user_type: &'static str,
 }
 
-/// The account a launch is for: the one it named, else the active one.
+/// Said when an offline account is added or played with no Microsoft account
+/// here. See [`AccountsFile::owns_the_game`].
+pub const NEEDS_OWNER: &str = "Add a Microsoft account first. An offline account plays a copy of \
+     Minecraft you already own, so it only works while the account that owns it is here too.";
+
+/// The account a launch is for: the one it named, else the active one. An
+/// offline one is refused while nothing here owns the game.
 fn resolve(file: &AccountsFile, account_id: Option<&str>) -> Result<Account> {
     let id = account_id
         .map(str::to_string)
         .or_else(|| file.active.clone())
         .ok_or(Error::NoAccount)?;
-    file.accounts
+    let account = file
+        .accounts
         .iter()
         .find(|a| a.id == id)
         .cloned()
-        .ok_or(Error::NoAccount)
+        .ok_or(Error::NoAccount)?;
+    if account.kind == AccountKind::Offline && !file.owns_the_game() {
+        return Err(Error::msg(NEEDS_OWNER));
+    }
+    Ok(account)
 }
 
 /// A session that plays as this account without a sign-in behind it.
@@ -582,9 +592,8 @@ mod tests {
     }
 
     /// The answer is read off the accounts that are here now and never
-    /// remembered, so once the owner is removed no further offline account can
-    /// be added on the strength of it. It says nothing about the ones added
-    /// before that, which still launch.
+    /// remembered, so once the owner is removed no offline account can be added
+    /// or played on the strength of it.
     #[test]
     fn taking_the_owning_account_away_takes_the_proof_with_it() {
         let mut file = with(&[AccountKind::Microsoft, AccountKind::Offline]);
@@ -597,6 +606,34 @@ mod tests {
         assert!(file.owns_the_game());
         file.remove(&owner);
         assert!(!file.owns_the_game());
+    }
+
+    /// Every way a launch gets a session, since either one alone would leave the
+    /// other as the way round it.
+    #[tokio::test]
+    async fn an_offline_account_plays_only_beside_a_microsoft_one() {
+        let scratch = crate::paths::Scratch::new("accounts-owner");
+        tokio::fs::create_dir_all(&scratch.paths.root).await.unwrap();
+        let client = reqwest::Client::new();
+        let steve = super::super::offline_uuid("Steve");
+
+        let mut file = AccountsFile::default();
+        file.upsert(signed_in("Notch", "069a79f4-44e9-4726-a5be-fca90e38aaf5"));
+        file.upsert(Account::offline("Steve".into()));
+        file.save(&scratch.paths).await.unwrap();
+        let session = session_for(&client, &scratch.paths, None, Some(&steve)).await;
+        assert_eq!(session.unwrap().username, "Steve");
+
+        file.remove("069a79f4-44e9-4726-a5be-fca90e38aaf5");
+        file.save(&scratch.paths).await.unwrap();
+        for refused in [
+            session_for(&client, &scratch.paths, None, Some(&steve)).await,
+            session_for(&client, &scratch.paths, None, None).await,
+            offline_session_for(&scratch.paths, Some(&steve)).await,
+        ] {
+            let said = refused.map(|s| s.username).unwrap_err().to_string();
+            assert!(said.starts_with("Add a Microsoft account first."), "{said}");
+        }
     }
 
     #[test]

@@ -3763,10 +3763,7 @@ pub async fn add_offline_account(
     // Asked before the name is, because "pick a shorter name" is no use to
     // somebody who cannot add this account at all.
     if !file.owns_the_game() {
-        return Err(Error::msg(
-            "Add a Microsoft account first. An offline account plays a copy of \
-             Minecraft you already own, so Geode asks once who owns it.",
-        ));
+        return Err(Error::msg(crate::auth::store::NEEDS_OWNER));
     }
 
     let username = username.trim().to_string();

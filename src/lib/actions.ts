@@ -13,7 +13,7 @@ export async function launchInstance(instance: Instance, offline = false) {
     toast({
       kind: "error",
       title: "No account",
-      body: "Add a Microsoft or offline account before launching.",
+      body: "Add a Microsoft account before launching.",
     });
     return;
   }
