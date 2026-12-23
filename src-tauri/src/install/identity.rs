@@ -793,20 +793,20 @@ pub async fn identify(
                     // says in the next breath that nothing can be left out.
                     catalogue.trouble.push(format!(
                         "CurseForge was not asked about {unasked} files nothing else could name, \
-                         because no API key is set — add one in Settings and the ones it has will \
-                         arrive named instead of anonymous"
+                         because CurseForge is off in this build. Any it has arrive anonymous \
+                         instead of named"
                     ));
                 } else if unasked > 0 && index {
                     catalogue.trouble.push(format!(
                         "CurseForge was not asked about {unasked} files nothing else could name, \
-                         because no API key is set — add one in Settings and the ones it has will \
-                         be linked instead of bundled in"
+                         because CurseForge is off in this build. Any it has are bundled in instead \
+                         of linked"
                     ));
                 } else if unasked > 0 {
                     catalogue.trouble.push(format!(
-                        "CurseForge was not asked about {unasked} files, because no API key is \
-                         set — this format links only what CurseForge names, so add one in \
-                         Settings and the ones it has will be linked instead of bundled in"
+                        "CurseForge was not asked about {unasked} files, because CurseForge is off \
+                         in this build. This format links only what CurseForge names, so any it \
+                         has are bundled in instead of linked"
                     ));
                 }
             }
@@ -1295,7 +1295,7 @@ mod tests {
         let about_the_key = |c: &Catalogue| {
             c.trouble
                 .iter()
-                .any(|line| line.contains("CurseForge") && line.contains("no API key"))
+                .any(|line| line.contains("CurseForge is off in this build"))
         };
         let record = a_record("modrinth", "sodium.jar");
 
@@ -1858,16 +1858,16 @@ mod tests {
             catalogue
                 .trouble
                 .iter()
-                .find(|line| line.contains("no API key"))
+                .find(|line| line.contains("CurseForge is off in this build"))
                 .cloned()
                 .expect("the sharer is told the key was not there")
         };
 
         for (carry, expected, refused) in [
-            (Carry::PRISM, "arrive named instead of anonymous", "bundled"),
+            (Carry::PRISM, "arrive anonymous instead of named", "bundled"),
             (
                 Carry::GEODEPACK,
-                "linked instead of bundled in",
+                "bundled in instead of linked",
                 "anonymous",
             ),
         ] {

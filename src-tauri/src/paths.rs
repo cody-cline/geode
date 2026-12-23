@@ -190,6 +190,22 @@ impl Paths {
     pub fn cache(&self) -> PathBuf {
         self.root.join("cache")
     }
+    /// Where a modpack's archive is downloaded to, under the name its provider
+    /// gives it.
+    ///
+    /// That name is whatever the pack's author uploaded, `net::fetch_one`
+    /// creates the parent directory of anything it is given, and what lands
+    /// here is written before a byte of it is read. So it has to be a name.
+    pub fn pack_archive(&self, file_name: &str) -> Result<PathBuf> {
+        let name = Path::new(file_name);
+        if !is_one_name(name) {
+            return Err(Error::msg(format!(
+                "this pack's file is called {file_name:?}, which is not a name Geode will write \
+                 into a folder"
+            )));
+        }
+        Ok(self.cache().join("packs").join(name))
+    }
     pub fn icon_cache(&self) -> PathBuf {
         self.cache().join("icons")
     }
@@ -273,12 +289,23 @@ pub fn maven_relative_path(coord: &str) -> PathBuf {
 /// arrive from outside: safe, and exactly one component.
 fn version_name(id: &str) -> Result<&Path> {
     let p = Path::new(id);
-    if !is_safe_relative(p) || p.components().count() != 1 {
+    if !is_one_name(p) {
         return Err(Error::msg(format!(
             "'{id}' is not a version name Geode can keep files under"
         )));
     }
     Ok(p)
+}
+
+/// Whether `p` is the name of one thing inside whatever it is joined onto.
+///
+/// Asked as this rather than as [`is_safe_relative`] and a count of one,
+/// because `.` passes both: it is one component and it escapes nothing. What
+/// it names is the directory it is joined onto, so an id of `.` handed
+/// `remove_dir_all` the folder every instance is kept in.
+pub fn is_one_name(p: &Path) -> bool {
+    let mut parts = p.components();
+    matches!(parts.next(), Some(std::path::Component::Normal(_))) && parts.next().is_none()
 }
 
 /// Reject path components that would escape the destination directory.
@@ -291,8 +318,7 @@ fn version_name(id: &str) -> Result<&Path> {
 /// * An empty name has no components, so this is `true` for `""`. Joined, it
 ///   names the destination directory itself, and the create then fails with
 ///   the operating system's "Is a directory". Callers that need a name rather
-///   than a path — [`version_name`] above, and the `components().count() != 1`
-///   checks beside the other external names — reject it; an extractor walking
+///   than a path ask [`is_one_name`], which rejects it; an extractor walking
 ///   a tree does not need to, because there is nothing to write.
 /// * A NUL in a name is not checked here. It cannot bypass anything:
 ///   `File::create` refuses an interior NUL outright and creates nothing, so
@@ -441,6 +467,21 @@ mod tests {
         assert!(is_safe_relative(Path::new("mods/cool.jar")));
     }
 
+    /// The file name in a provider's answer is its uploader's to choose.
+    #[test]
+    fn a_pack_whose_file_is_not_one_name_reaches_no_path() {
+        let paths = Paths {
+            root: PathBuf::from("/home/somebody/.local/share/geode"),
+        };
+        for name in ["../../accounts.json", "/etc/cron.d/evil", "a/b.mrpack", "..", ".", ""] {
+            assert!(paths.pack_archive(name).is_err(), "pack_archive accepted {name:?}");
+        }
+        assert_eq!(
+            paths.pack_archive("Fabulously Optimized v5.4.1.mrpack").unwrap(),
+            paths.cache().join("packs/Fabulously Optimized v5.4.1.mrpack")
+        );
+    }
+
     /// A version id comes from a pack a stranger built, so the four accessors
     /// that turn one into a path refuse anything but a single safe name.
     ///
@@ -463,6 +504,7 @@ mod tests {
             "/etc/cron.d/evil",
             "fabric-loader-0.16.9-../../../escaped",
             "",
+            ".",
         ] {
             assert!(
                 paths.version_dir(id).is_err(),

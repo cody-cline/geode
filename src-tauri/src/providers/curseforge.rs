@@ -946,6 +946,12 @@ mod tests {
         for (name, text) in [
             ("providers/curseforge.rs", include_str!("curseforge.rs")),
             ("providers/mod.rs", include_str!("mod.rs")),
+            ("commands.rs", include_str!("../commands.rs")),
+            ("install/identity.rs", include_str!("../install/identity.rs")),
+            ("instance/modpack.rs", include_str!("../instance/modpack.rs")),
+            ("instance/pack_update.rs", include_str!("../instance/pack_update.rs")),
+            ("plan/pack.rs", include_str!("../plan/pack.rs")),
+            ("plan/resolve.rs", include_str!("../plan/resolve.rs")),
         ] {
             // Only the half of the file that can be read on screen. A test
             // naming the words it is looking for is still a test.

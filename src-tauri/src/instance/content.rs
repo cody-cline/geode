@@ -728,7 +728,7 @@ pub async fn count_in(dir: &Path, kind: ContentKind) -> usize {
 /// that tries to escape it.
 fn resolve_in(dir: &Path, file: &str) -> Result<PathBuf> {
     let rel = Path::new(file);
-    if !crate::paths::is_safe_relative(rel) || rel.components().count() != 1 {
+    if !crate::paths::is_one_name(rel) {
         return Err(Error::msg("invalid filename"));
     }
     Ok(dir.join(rel))

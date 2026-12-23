@@ -38,7 +38,9 @@ services:
       # A Minecraft server here runs as the same user as the host, so a mod
       # inside one can read `geoded`'s environment block out of
       # /proc/<pid>/environ — which is why the secret goes in a file and only
-      # the path to it goes in the environment. A path is not a credential.
+      # the path to it goes in the environment. It is a narrower door, not a
+      # closed one: the same user can still open the file, so run only mods you
+      # would trust with this host.
       GEODE_TOKEN_FILE: /run/secrets/geode_token
 
       # The older way, still read exactly as it always was, and what every host

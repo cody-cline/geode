@@ -55,7 +55,7 @@ pub struct LogFile {
 pub fn resolve(dir: &Path, name: &str) -> Result<PathBuf> {
     let rel = Path::new(name);
     let looks_right = name.ends_with(".log") || name.ends_with(".log.gz");
-    if !crate::paths::is_safe_relative(rel) || rel.components().count() != 1 || !looks_right {
+    if !crate::paths::is_one_name(rel) || !looks_right {
         return Err(Error::msg("invalid log name"));
     }
     Ok(dir.join(rel))

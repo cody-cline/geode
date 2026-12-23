@@ -377,14 +377,13 @@ impl Instance {
 /// and resolves no `..`, so `instances/..` passes a guard that compares it
 /// against `instances` and names `GEODE_HOME` on the disk.
 ///
-/// The same rule, in the same two parts, that [`crate::logs::resolve`],
+/// The same rule, [`crate::paths::is_one_name`], that [`crate::logs::resolve`],
 /// [`crate::server::backup`]'s `resolve`, `instance::content`'s `resolve_in`
 /// and [`crate::paths`]'s `version_name` hold for the other names that come
 /// from outside. It belongs on the `Paths` accessors — where no caller can
 /// forget it — and sits here until they take it.
 pub fn one_name(id: &str) -> Result<()> {
-    let p = std::path::Path::new(id);
-    if !crate::paths::is_safe_relative(p) || p.components().count() != 1 {
+    if !crate::paths::is_one_name(std::path::Path::new(id)) {
         return Err(Error::msg(format!(
             "'{id}' is not a name Geode can keep files under"
         )));
@@ -609,6 +608,9 @@ mod tests {
 
         for id in [
             "..",
+            // The tree itself: safe to join, one component, and no name at all.
+            ".",
+            "./",
             "../instances",
             "survival/../..",
             "../../../../../../tmp",

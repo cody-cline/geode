@@ -1255,7 +1255,7 @@ async fn remove_departed(
         // A record names one file in its folder. One naming anything else
         // was not written by Geode, and nothing is deleted on its word.
         let one_file = Path::new(&record.file_name);
-        if crate::paths::is_safe_relative(one_file) && one_file.components().count() == 1 {
+        if crate::paths::is_one_name(one_file) {
             for file in [record.file_name.clone(), disabled_name(&record.file_name)] {
                 match tokio::fs::remove_file(dir.join(file)).await {
                     Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
@@ -2277,7 +2277,7 @@ async fn resolve_references(
             continue;
         }
         let Some(key) = key else {
-            missing.push(format!("{} (needs your CurseForge API key)", note.path));
+            missing.push(format!("{} (CurseForge is off in this build)", note.path));
             continue;
         };
         let (Ok(project), Ok(file_id)) = (
@@ -4671,7 +4671,7 @@ mod tests {
         // that is quietly one mod short.
         assert_eq!(missing.len(), 1, "{missing:?}");
         assert!(missing[0].contains("create.jar"), "{missing:?}");
-        assert!(missing[0].contains("CurseForge API key"), "{missing:?}");
+        assert!(missing[0].contains("CurseForge is off in this build"), "{missing:?}");
     }
 
     /// Both halves together, in the order the app runs them. This is what

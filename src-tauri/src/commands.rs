@@ -1234,7 +1234,7 @@ pub async fn install_modpack(
     let progress = Progress::new(crate::desktop::sink(app), format!("pack:{}", project.id));
     state.register_cancel(progress.id(), progress.cancel_flag());
 
-    let archive = state.paths.cache().join("packs").join(&file.filename);
+    let archive = state.paths.pack_archive(&file.filename)?;
     progress.stage("Downloading pack", 1).await;
     let downloaded = crate::net::fetch_one(
         &state.http,
@@ -1256,8 +1256,7 @@ pub async fn install_modpack(
     if preview.needs_curseforge_key && cf_key.is_none() {
         state.clear_cancel(progress.id());
         let e = Error::msg(
-            "this CurseForge pack needs your CurseForge API key to resolve its \
-             contents — add one in Settings",
+            "CurseForge is off in this build, so what this pack holds cannot be looked up",
         );
         progress.fail(&e.to_string()).await;
         return Err(e);

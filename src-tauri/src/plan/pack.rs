@@ -87,7 +87,7 @@ pub async fn detailed(
         .ok_or_else(|| Error::msg(format!("{} has no downloadable file", project.name)))?;
 
     progress.stage("Downloading pack", 1).await;
-    let archive = paths.cache().join("packs").join(&file.filename);
+    let archive = paths.pack_archive(&file.filename)?;
     crate::net::fetch_one(
         client,
         &Download::new(file.url.clone(), archive.clone())

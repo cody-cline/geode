@@ -245,7 +245,7 @@ pub async fn install_into(
 /// exactly one component.
 fn in_folder(dir: &Path, name: &str) -> Option<std::path::PathBuf> {
     let rel = Path::new(name);
-    (crate::paths::is_safe_relative(rel) && rel.components().count() == 1).then(|| dir.join(rel))
+    crate::paths::is_one_name(rel).then(|| dir.join(rel))
 }
 
 /// Refuse an install that would replace a mod the server's pack owns.

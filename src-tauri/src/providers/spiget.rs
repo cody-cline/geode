@@ -427,7 +427,7 @@ mod tests {
         let name = &versions[0].files[0].filename;
         let rel = std::path::Path::new(name);
         assert!(
-            crate::paths::is_safe_relative(rel) && rel.components().count() == 1,
+            crate::paths::is_one_name(rel),
             "a version name composed into a path: {name}"
         );
     }
