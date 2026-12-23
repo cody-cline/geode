@@ -359,9 +359,19 @@ pub fn merge_inherited(child: VersionJson, parent: VersionJson) -> VersionJson {
         merged.downloads.insert(k, v);
     }
 
-    let mut libs = child.libraries;
-    libs.extend(merged.libraries);
-    merged.libraries = dedupe_libraries(libs);
+    // Mojang's list loses what the loader brings its own copy of and is
+    // otherwise left alone. It names one library several times on purpose —
+    // one version for macOS and one for everything else, and again for the
+    // natives — and the rules on each entry are what choose between them.
+    let mut libs = dedupe_libraries(child.libraries);
+    let theirs: std::collections::HashSet<String> = libs.iter().map(library_key).collect();
+    libs.extend(
+        merged
+            .libraries
+            .into_iter()
+            .filter(|lib| !theirs.contains(&library_key(lib))),
+    );
+    merged.libraries = libs;
 
     match (child.arguments, merged.arguments.take()) {
         (Some(c), Some(mut p)) => {
@@ -381,6 +391,16 @@ pub fn merge_inherited(child: VersionJson, parent: VersionJson) -> VersionJson {
     merged
 }
 
+/// `group:artifact[:classifier]`: a library whatever its version.
+fn library_key(lib: &Library) -> String {
+    let parts: Vec<&str> = lib.name.split(':').collect();
+    match parts.len() {
+        0 | 1 => lib.name.clone(),
+        2 | 3 => format!("{}:{}", parts[0], parts[1]),
+        _ => format!("{}:{}:{}", parts[0], parts[1], parts[3]),
+    }
+}
+
 /// Keep the first occurrence of each `group:artifact[:classifier]`, dropping
 /// later (lower-priority) versions. Without this a Forge instance ends up with
 /// two ASM versions on the classpath and crashes at startup.
@@ -388,13 +408,7 @@ fn dedupe_libraries(libs: Vec<Library>) -> Vec<Library> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::with_capacity(libs.len());
     for lib in libs {
-        let parts: Vec<&str> = lib.name.split(':').collect();
-        let key = match parts.len() {
-            0 | 1 => lib.name.clone(),
-            2 | 3 => format!("{}:{}", parts[0], parts[1]),
-            _ => format!("{}:{}:{}", parts[0], parts[1], parts[3]),
-        };
-        if seen.insert(key) {
+        if seen.insert(library_key(&lib)) {
             out.push(lib);
         }
     }
@@ -485,5 +499,55 @@ mod tests {
         let out = dedupe_libraries(libs);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].name, "org.ow2.asm:asm:9.6");
+    }
+
+    /// Mojang names one library several times on purpose: the macOS version
+    /// and the version for everybody else, and once more for the natives. Kept
+    /// to the first of each, a loader on 1.14.4 to 1.18.2 was left with LWJGL
+    /// for macOS only, and the game died looking for it everywhere else.
+    ///
+    /// The list is cut from 1.16.5's, in its order.
+    #[test]
+    fn a_loader_leaves_mojangs_own_list_whole() {
+        let vanilla: VersionJson = serde_json::from_value(serde_json::json!({
+            "id": "1.16.5",
+            "libraries": [
+                {"name": "org.ow2.asm:asm:9.3"},
+                {"name": "org.lwjgl:lwjgl:3.2.1",
+                 "rules": [{"action": "allow", "os": {"name": "osx"}}]},
+                {"name": "org.lwjgl:lwjgl:3.2.2",
+                 "rules": [{"action": "allow"}, {"action": "disallow", "os": {"name": "osx"}}]},
+                {"name": "org.lwjgl:lwjgl:3.2.1",
+                 "rules": [{"action": "allow", "os": {"name": "osx"}}],
+                 "natives": {"osx": "natives-macos"}},
+                {"name": "org.lwjgl:lwjgl:3.2.2",
+                 "rules": [{"action": "allow"}, {"action": "disallow", "os": {"name": "osx"}}],
+                 "natives": {"linux": "natives-linux", "windows": "natives-windows"}},
+            ]
+        }))
+        .unwrap();
+        let loader: VersionJson = serde_json::from_value(serde_json::json!({
+            "id": "1.16.5-forge",
+            "libraries": [{"name": "org.ow2.asm:asm:9.6"}, {"name": "org.ow2.asm:asm:9.5"}]
+        }))
+        .unwrap();
+
+        let merged = merge_inherited(loader, vanilla);
+        let names: Vec<(&str, bool)> = merged
+            .libraries
+            .iter()
+            .map(|l| (l.name.as_str(), l.is_native_only()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                // The loader's, once, in place of Mojang's.
+                ("org.ow2.asm:asm:9.6", false),
+                ("org.lwjgl:lwjgl:3.2.1", false),
+                ("org.lwjgl:lwjgl:3.2.2", false),
+                ("org.lwjgl:lwjgl:3.2.1", true),
+                ("org.lwjgl:lwjgl:3.2.2", true),
+            ]
+        );
     }
 }
