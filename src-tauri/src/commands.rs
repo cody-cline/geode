@@ -1946,7 +1946,10 @@ pub struct ServerView {
 /// of servers, not a feed, so that stays in the noise; a separate command
 /// would have cost the same reads and left the list able to disagree with
 /// itself between refreshes.
-async fn server_view(server: crate::server::Server, state: &AppState) -> ServerView {
+async fn server_view(mut server: crate::server::Server, state: &AppState) -> ServerView {
+    // The record can have come from another machine whole, links and all — see
+    // [`instance::PackSource::with_its_providers_links`].
+    server.pack = server.pack.map(instance::PackSource::with_its_providers_links);
     let media = state.paths.server_media(&server.id);
     ServerView {
         icon_path: media_path(&media, &server.icon),
@@ -7235,6 +7238,31 @@ mod tests {
             view.last_link_address, None,
             "a stopped share still offered the list an address to badge"
         );
+    }
+
+    /// A server's record can arrive whole from another machine, and its page
+    /// is opened from a badge while its picture is loaded with the server's
+    /// own. Neither is an address that machine gets to choose.
+    #[tokio::test]
+    async fn a_server_is_shown_only_the_links_its_packs_provider_could_have_given() {
+        let scratch = Scratch::new("server-pack-links");
+        let paths = scratch.paths.clone();
+        let (mut server, _) = shared_server(&paths).await;
+        let state = AppState::new(paths.clone(), crate::config::Config::default());
+        let page = "https://modrinth.com/modpack/awesome";
+        let mut pack =
+            instance::PackSource::local("Awesome".into(), "1.0".into(), Some("modrinth".into()));
+        pack.page_url = Some(page.into());
+        pack.icon_url = Some("https://elsewhere.example/icon.png".into());
+        pack.banner_url = Some("https://elsewhere.example/banner.png".into());
+        server.pack = Some(pack);
+
+        let shown = server_view(server, &state).await.server.pack.unwrap();
+
+        assert_eq!(shown.name, "Awesome");
+        assert_eq!(shown.page_url.as_deref(), Some(page));
+        assert_eq!(shown.icon_url, None);
+        assert_eq!(shown.banner_url, None);
     }
 
     /// An instance joined from a server, with a multiplayer list of the

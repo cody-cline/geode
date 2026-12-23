@@ -274,12 +274,13 @@ impl PackSource {
     /// The same source, with only the links its named provider could have
     /// given.
     ///
-    /// For a source read out of a pack somebody handed over. The page is opened
-    /// from a badge that names the provider — "Open Awesome SMP on Modrinth" —
-    /// and the artwork is loaded again on every launch, so an address of the
-    /// author's own choosing would be a link that lies about where it goes and
-    /// a way to be told each time Geode is opened. A pack with artwork of its
-    /// own carries it as a file, which none of this touches.
+    /// For a source read out of a pack somebody handed over, or out of a server
+    /// brought from another machine. The page is opened from a badge that names
+    /// the provider — "Open Awesome SMP on Modrinth" — and the artwork is
+    /// loaded again on every launch, so an address of the author's own choosing
+    /// would be a link that lies about where it goes and a way to be told each
+    /// time Geode is opened. A pack with artwork of its own carries it as a
+    /// file, which none of this touches.
     pub fn with_its_providers_links(mut self) -> Self {
         let homes: &[&str] = match self.provider.as_deref() {
             Some("modrinth") => &["modrinth.com"],
