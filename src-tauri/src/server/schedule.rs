@@ -97,7 +97,10 @@ async fn run_backup(
                 let _ = super::backup::prune(paths, &server.id, keep as usize).await;
             }
         }
-        Err(e) => announce(sink, &server.id, format!("scheduled backup failed: {e}")),
+        Err(e) => {
+            progress.fail(&e.to_string()).await;
+            announce(sink, &server.id, format!("scheduled backup failed: {e}"));
+        }
     }
 }
 
@@ -199,8 +202,6 @@ mod tests {
         let _loop = ticker(sink, paths, ServerRegistry::default());
     }
     use super::*;
-    // Only the pipe test below uses it, and that one is Unix-only.
-    #[cfg(unix)]
     use crate::paths::Scratch;
 
     fn every(minutes: u32, last_run: Option<i64>) -> Schedule {
@@ -257,6 +258,33 @@ mod tests {
 
         let backup = serde_json::to_string(&ScheduleAction::Backup).unwrap();
         assert!(backup.contains("backup"), "{backup}");
+    }
+
+    /// Nobody is waiting for a scheduled backup, and the console it is announced
+    /// in is empty by the next morning.
+    #[tokio::test]
+    async fn every_scheduled_backup_that_fails_is_in_geodes_own_log() {
+        use crate::server::{Server, ServerKind};
+
+        let scratch = Scratch::new("schedule-failed");
+        let paths = scratch.paths.clone();
+        for name in ["Creative", "Survival"] {
+            let mut server = Server::new(name.into(), ServerKind::Fabric, "1.21.1".into());
+            server.schedules = vec![every(60, None)];
+            server.save(&paths).await.unwrap();
+            std::fs::create_dir_all(paths.server_run(&server.id)).unwrap();
+            // A file where the backups go, so there is nowhere to put one.
+            std::fs::write(paths.server_backups(&server.id), "").unwrap();
+        }
+
+        let sink: EventSink = std::sync::Arc::new(crate::events::Recorder::default());
+        run_due(&sink, &paths, &ServerRegistry::default(), 1_000_000).await;
+
+        let logged = crate::ownlog::heard();
+        for job in ["schedule-backup:creative", "schedule-backup:survival"] {
+            let named = logged.iter().filter(|line| line.starts_with(&format!("{job} failed: ")));
+            assert_eq!(named.count(), 1, "{job}: {logged:?}");
+        }
     }
 
     /// Open a pipe's write end once something is reading it, without blocking

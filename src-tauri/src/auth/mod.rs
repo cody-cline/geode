@@ -478,9 +478,10 @@ pub async fn minecraft_session(
     // the developer's problem and not the player's: there is nothing they can
     // do about it, no setting that fixes it, and the detail only reads as
     // "this app is broken". So it says what it means for them — sign-in is
-    // not available — and the reason stays in the logs. See
+    // not available — and the reason goes in Geode's own log. See
     // `docs/releasing.md` for what actually causes it.
     if resp.status() == reqwest::StatusCode::FORBIDDEN {
+        crate::ownlog::record("Minecraft refused this build's application id with a 403");
         return Err(Error::msg(
             "Microsoft sign-in is unavailable in this copy of Geode.",
         ));

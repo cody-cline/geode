@@ -119,10 +119,10 @@ for (const [file, struct, field, mirror] of [
   ["auth/store.rs", "AccountView", "needs_reauth", "Account"],
 ]) {
   test(`${struct}.${field} is sent under the name the screens read`, async () => {
-    const rust = await readFile(
-      new URL(`../../src-tauri/src/${file}`, import.meta.url),
-      "utf8",
-    );
+    // Windows checks these files out with its own line endings.
+    const read = async (path) =>
+      (await readFile(new URL(path, import.meta.url), "utf8")).replaceAll("\r\n", "\n");
+    const rust = await read(`../../src-tauri/src/${file}`);
     const at = rust.indexOf(`pub struct ${struct} {`);
     assert.ok(at > 0, `${file} no longer has a ${struct}`);
     const attributes = rust.slice(rust.lastIndexOf("\n\n", at), at);
@@ -142,7 +142,7 @@ for (const [file, struct, field, mirror] of [
       `${struct} gives ${field} a serde rule of its own, so it may not arrive under its own name`,
     );
 
-    const types = await readFile(new URL("./types.ts", import.meta.url), "utf8");
+    const types = await read("./types.ts");
     const from = types.indexOf(`export interface ${mirror} {`);
     assert.ok(from > 0, `types.ts no longer has a ${mirror}`);
     const camel = field.replace(/_(.)/g, (_, letter) => letter.toUpperCase());

@@ -935,7 +935,9 @@ fn parsed<T: serde::de::DeserializeOwned>(body: &Bytes) -> std::result::Result<T
 /// for it — those are written for a person, and the person here holds the
 /// token.
 fn refused(e: crate::error::Error) -> Response<Body> {
-    message(StatusCode::BAD_REQUEST, &e.to_string())
+    let why = e.to_string();
+    crate::ownlog::failed(None, &why);
+    message(StatusCode::BAD_REQUEST, &why)
 }
 
 fn answer(result: crate::error::Result<()>) -> Response<Body> {
@@ -981,6 +983,14 @@ pub fn message(status: StatusCode, text: &str) -> Response<Body> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A command that fails in the app is written down as it reaches the
+    /// window. This is the only place a host's callers pass through.
+    #[test]
+    fn what_a_caller_is_refused_with_is_in_the_hosts_log() {
+        refused(crate::error::Error::msg("no room on disk"));
+        assert_eq!(crate::ownlog::heard(), ["failed: no room on disk"]);
+    }
 
     /// What a real id looks like, and the shapes that would reach outside one
     /// server's folder if `server::load` were handed them.

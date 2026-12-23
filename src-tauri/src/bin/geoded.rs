@@ -16,13 +16,18 @@ fn main() -> std::process::ExitCode {
         return std::process::ExitCode::FAILURE;
     }
 
+    // After the arguments, so a command line that was a mistake leaves no data
+    // directory behind.
+    geode_lib::ownlog::start(&geode_lib::paths::Paths::new(), "geoded");
+    geode_lib::ownlog::running();
+
     // A runtime of its own, built here rather than by a macro, so the only
     // thing in this file is the process and the only thing in the library is
     // the work.
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,
         Err(e) => {
-            eprintln!("geoded: could not start: {e}");
+            geode_lib::ownlog::say(format!("could not start: {e}"));
             return std::process::ExitCode::FAILURE;
         }
     };
@@ -32,7 +37,7 @@ fn main() -> std::process::ExitCode {
         Err(e) => {
             // The one thing a person sees when the host will not start, so it
             // is the error's own words and nothing added to them.
-            eprintln!("geoded: {e}");
+            geode_lib::ownlog::say(e);
             std::process::ExitCode::FAILURE
         }
     }

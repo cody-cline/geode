@@ -7,6 +7,10 @@
 //! [`daemon`], is built without it, so a container image compiles with no
 //! webview toolchain anywhere near it.
 
+// A line printed straight to stderr goes nowhere in an app that was started
+// from a desktop entry. `ownlog::say` puts it on stderr and in the log.
+#![warn(clippy::print_stderr)]
+
 pub mod auth;
 pub mod childenv;
 #[cfg(feature = "desktop")]
@@ -29,6 +33,7 @@ pub mod launch;
 pub mod logs;
 pub mod meta;
 pub mod net;
+pub mod ownlog;
 pub mod paths;
 pub mod plan;
 pub mod providers;
@@ -87,6 +92,8 @@ fn picture_scope(paths: &Paths) -> tauri::utils::config::FsScope {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let paths = Paths::new();
+    // Before anything that can panic, and building the app can.
+    ownlog::start(&paths, "geode");
     let mut context = tauri::generate_context!();
     context.config_mut().app.security.asset_protocol.scope = picture_scope(&paths);
 
@@ -135,13 +142,18 @@ pub fn run() {
 
     builder
         .setup(move |app| {
+            // Not a second copy handing its link over: those have exited.
+            ownlog::running();
             // Config has to exist before the first command lands, and `setup`
             // is synchronous, so block just for this one read.
             let config = tauri::async_runtime::block_on(async {
                 if let Err(e) = paths.ensure_all().await {
-                    eprintln!("geode: could not create {}: {e}", paths.root.display());
+                    ownlog::say(format!("could not create {}: {e}", paths.root.display()));
                 }
-                Config::load(&paths).await.unwrap_or_default()
+                Config::load(&paths).await.unwrap_or_else(|e| {
+                    ownlog::say(format!("starting with default settings: {e}"));
+                    Config::default()
+                })
             });
 
             let state = AppState::new(paths.clone(), config);
@@ -376,6 +388,9 @@ pub fn run() {
                 // The one place everything is stopped: games, servers and the
                 // pack host. Every exit path arrives here, and only here.
                 tray::teardown(app);
+                // So that a copy which died without a word can be told apart
+                // from one that was closed.
+                ownlog::record("closed");
             }
         });
 }

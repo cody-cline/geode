@@ -1214,16 +1214,14 @@ fn carry_out<'a>(
         let (attempt, wait) = match after {
             AfterExit::Nothing => return,
             AfterExit::GaveUp { attempts } => {
-                super::schedule::announce(
-                    sink,
-                    id,
-                    format!(
-                        "it has been started again {attempts} times and has not stayed \
-                         up for {} minutes, so Geode has stopped restarting it. Fix \
-                         what is stopping it, then press Start.",
-                        RESTART_HEALTHY.as_secs() / 60
-                    ),
+                let why = format!(
+                    "it has been started again {attempts} times and has not stayed \
+                     up for {} minutes, so Geode has stopped restarting it. Fix \
+                     what is stopping it, then press Start.",
+                    RESTART_HEALTHY.as_secs() / 60
                 );
+                crate::ownlog::failed(Some(&format!("server:{id}")), &why);
+                super::schedule::announce(sink, id, why);
                 return;
             }
             AfterExit::Restart { attempt, wait } => (attempt, wait),
@@ -1249,6 +1247,8 @@ fn carry_out<'a>(
         if let Err(e) =
             start_again(sink, paths, http, registry, id, heap_ceiling_mb, attempt).await
         {
+            // Nobody asked for this start, so nobody is handed its error.
+            crate::ownlog::failed(Some(&format!("server:{id}")), &e.to_string());
             super::schedule::announce(sink, id, format!("could not start it again: {e}"));
         }
     })
@@ -2204,6 +2204,13 @@ mod tests {
                 && line.contains("stopped restarting it")),
             "a server nobody was told about is a server that went quiet: {said:?}"
         );
+        // The console is a live view: whoever looks in the morning has this.
+        let logged = crate::ownlog::heard();
+        assert!(
+            logged.iter().any(|line| line.starts_with("server:survival failed: ")
+                && line.contains("stopped restarting it")),
+            "{logged:?}"
+        );
     }
 
     /// The restart is the same act as pressing Start, not a thinner one that
@@ -2269,6 +2276,12 @@ mod tests {
             said.iter()
                 .any(|line| line.contains("could not start it again") && line.contains("no jar")),
             "a restart that failed must say so in the console: {said:?}"
+        );
+        let logged = crate::ownlog::heard();
+        assert!(
+            logged.iter().any(|line| line.starts_with("server:survival failed: ")
+                && line.contains("no jar")),
+            "and in Geode's own log: {logged:?}"
         );
     }
 
