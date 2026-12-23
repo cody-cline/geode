@@ -408,8 +408,7 @@ pub struct InstanceView {
 
 /// An uploaded image's full path, if it is still there.
 fn media_path(dir: &std::path::Path, name: &Option<String>) -> Option<String> {
-    let name = name.as_ref()?;
-    let path = dir.join(name);
+    let path = crate::paths::media_file(dir, name.as_ref()?)?;
     path.is_file().then(|| path.to_string_lossy().to_string())
 }
 
@@ -467,6 +466,19 @@ async fn store_image(dir: &std::path::Path, slot: &str, source: &str) -> Result<
     let name = format!("{slot}-{}.{ext}", chrono::Utc::now().timestamp_millis());
     tokio::fs::copy(&source, dir.join(&name)).await?;
     Ok(name)
+}
+
+/// Remove the picture another one, or none, has taken the place of.
+///
+/// Only out of the media folder: the old name is whatever the record held, and
+/// a record can have come from another machine.
+async fn drop_image(dir: &std::path::Path, old: Option<String>, next: Option<&String>) {
+    let Some(old) = old.filter(|old| Some(old) != next) else {
+        return;
+    };
+    if let Some(path) = crate::paths::media_file(dir, &old) {
+        let _ = tokio::fs::remove_file(path).await;
+    }
 }
 
 #[tauri::command]
@@ -585,11 +597,7 @@ pub async fn set_instance_image(
         Some(path) => Some(store_image(&dir, slot, &path).await?),
         None => None,
     };
-    if let Some(old) = previous {
-        if Some(&old) != next.as_ref() {
-            let _ = tokio::fs::remove_file(dir.join(old)).await;
-        }
-    }
+    drop_image(&dir, previous, next.as_ref()).await;
 
     if slot == "icon" {
         inst.icon = next;
@@ -621,11 +629,7 @@ pub async fn set_server_image(
         Some(path) => Some(store_image(&dir, slot, &path).await?),
         None => None,
     };
-    if let Some(old) = previous {
-        if Some(&old) != next.as_ref() {
-            let _ = tokio::fs::remove_file(dir.join(old)).await;
-        }
-    }
+    drop_image(&dir, previous, next.as_ref()).await;
 
     if slot == "icon" {
         server.icon = next;
@@ -6113,6 +6117,34 @@ mod tests {
         .expect_err("a personal pack is not a server's");
         assert!(err.to_string().contains("server's pack"), "{err}");
         assert_eq!(instance_count(&player.paths).await, before);
+    }
+
+    /// A server brought here from another machine brings the picture name it
+    /// had there. Taking its picture away must not take a file of this
+    /// machine's instead, and showing it must not hand the webview one.
+    #[tokio::test]
+    async fn a_stored_picture_name_reaches_nothing_outside_the_media_folder() {
+        let scratch = Scratch::new("cmd-picture-out");
+        let media = scratch.paths.server_media("survival");
+        tokio::fs::create_dir_all(&media).await.unwrap();
+        let accounts = scratch.paths.root.join("accounts.json");
+        tokio::fs::write(&accounts, b"sign-ins").await.unwrap();
+        let out = "../../../accounts.json".to_string();
+        assert!(media.join(&out).is_file(), "the name reaches nothing, so this proves nothing");
+
+        assert_eq!(media_path(&media, &Some(out.clone())), None);
+        drop_image(&media, Some(out), None).await;
+        assert!(accounts.is_file(), "taking a picture away deleted the sign-ins");
+
+        // Its own picture is still shown, kept when it is the one chosen
+        // again, and removed when it is not.
+        let name = "icon-1.png".to_string();
+        tokio::fs::write(media.join(&name), b"png").await.unwrap();
+        assert!(media_path(&media, &Some(name.clone())).is_some());
+        drop_image(&media, Some(name.clone()), Some(&name)).await;
+        assert!(media.join(&name).is_file());
+        drop_image(&media, Some(name.clone()), None).await;
+        assert!(!media.join(&name).exists());
     }
 
     /// A joined instance remembers which server it came from, and which of

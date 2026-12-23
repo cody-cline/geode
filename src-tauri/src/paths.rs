@@ -307,6 +307,19 @@ pub fn is_safe_relative(p: &Path) -> bool {
     })
 }
 
+/// The picture a stored icon or banner name means: one file in its owner's
+/// media folder, or `None` for a name that is anything else.
+///
+/// Geode only ever writes a name it made up itself, but the record holding one
+/// is not always Geode's own work: a server brought from another machine
+/// arrives with that machine's `server.json` whole. Joined as it stands, a name
+/// like `../../../accounts.json` is this machine's sign-ins — read into a pack
+/// built for strangers, or unlinked when the picture is changed.
+pub fn media_file(media: &Path, name: &str) -> Option<PathBuf> {
+    let name = Path::new(name);
+    (is_safe_relative(name) && name.components().count() == 1).then(|| media.join(name))
+}
+
 /// A data directory of its own under the system's temporary directory,
 /// removed when the test ends however it ends.
 ///

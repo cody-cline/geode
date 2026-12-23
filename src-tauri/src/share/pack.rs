@@ -81,8 +81,11 @@ pub async fn manifest_for(
 }
 
 /// Where a picture goes in the zip, when the file it names is really there.
+///
+/// There, in the media folder: a name that reaches anywhere else is no picture
+/// of this pack's, whatever it finds — see [`crate::paths::media_file`].
 fn artwork(media: &Path, name: Option<&String>) -> Option<String> {
-    name.filter(|name| media.join(name).is_file())
+    name.filter(|name| crate::paths::media_file(media, name).is_some_and(|file| file.is_file()))
         .map(|name| media_entry(name))
 }
 
@@ -305,13 +308,14 @@ async fn extras_from(
         (manifest.icon.as_ref(), icon),
         (manifest.banner.as_ref(), banner),
     ] {
+        let source = source.and_then(|name| crate::paths::media_file(media, name));
         let (Some(entry), Some(source)) = (entry, source) else {
             continue;
         };
         // Artwork is the one thing that is always embedded rather than linked.
         // It is small, it is the author's own, and a pack that arrives without
         // its picture looks broken.
-        if let Ok(bytes) = tokio::fs::read(media.join(source)).await {
+        if let Ok(bytes) = tokio::fs::read(source).await {
             extras.push((entry.clone(), bytes));
         }
     }
@@ -6180,6 +6184,48 @@ mod tests {
                 .count(),
         );
         assert_eq!(info.config_files, 2);
+    }
+
+    /// A picture is remembered by file name, and the record holding the name can
+    /// come off another machine: a server brought from a host arrives with that
+    /// host's `server.json` whole. Joined to the media folder as it stands, a
+    /// name with a way out in it put any file on this machine into a pack that
+    /// goes to strangers, under `geode/media/` and past every allowlist there
+    /// is — the RCON password, the share's own password, the sign-ins.
+    ///
+    /// Both halves are asked, because a manifest naming an entry the zip does
+    /// not hold is a pack that lies about itself.
+    #[tokio::test]
+    async fn a_stored_picture_name_is_never_a_way_out_of_the_media_folder() {
+        let (scratch, mut server) = server_fixture("artwork-out", false).await;
+        let paths = scratch.paths.clone();
+        tokio::fs::write(paths.root.join("accounts.json"), b"refresh token")
+            .await
+            .unwrap();
+        let absolute = paths.server_run(&server.id).join("server.properties");
+        for name in [
+            "../run/server.properties",
+            "../share.json",
+            "../../../accounts.json",
+            absolute.to_str().unwrap(),
+        ] {
+            assert!(
+                paths.server_media(&server.id).join(name).is_file(),
+                "{name} reaches nothing, so refusing it would prove nothing"
+            );
+            let named = Some(name.to_string());
+            for (icon, banner) in [(named.clone(), None), (None, named)] {
+                (server.icon, server.banner) = (icon, banner);
+                let dest = pack_now(&paths, &server, "artwork-out").await;
+                let carried: Vec<String> = entries(&dest)
+                    .into_iter()
+                    .filter(|entry| entry.starts_with("geode/media/"))
+                    .collect();
+                assert!(carried.is_empty(), "{name} travelled as {carried:?}");
+                let manifest = read_manifest(&dest).unwrap().unwrap();
+                assert_eq!((manifest.icon, manifest.banner), (None, None), "{name}");
+            }
+        }
     }
 
     /// Pick which of a server's settings files travel, the way the admin's
