@@ -625,6 +625,58 @@ mod tests {
         }
     }
 
+    /// A request that failed says why, and still nothing of what it carried.
+    ///
+    /// `reqwest` says that it failed and to which address. The reason, a name
+    /// that does not resolve or a connection refused, is only in the errors
+    /// behind that one, and none of them reached the log.
+    #[tokio::test]
+    async fn a_request_that_failed_says_why_and_nothing_of_what_it_carried() {
+        use crate::error::{Context, Error};
+        use std::io::{Read, Write};
+
+        // A port nothing listens on, because the listener has gone.
+        let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let asked = || {
+            crate::net::client()
+                .get(format!("http://steve:hunter2@{gone}/a.jar?sig=hunter2&code=hunter2"))
+                .send()
+        };
+        // The two ways one becomes an `Error`, and with something said in front.
+        let plain = Error::from(asked().await.unwrap_err());
+        let said = asked().await.ctx("asking Mojang").unwrap_err();
+        let both = Err::<(), _>(Error::from(asked().await.unwrap_err()))
+            .ctx("installing Minecraft")
+            .unwrap_err();
+        for error in [plain, said, both] {
+            let scratch = Scratch::new("ownlog-cause");
+            log(&scratch).failed(None, &error.to_string(), Instant::now());
+            let written = written(&scratch);
+            // The number, because the words are the operating system's own.
+            assert_eq!(written.matches("(os error ").count(), 1, "{written}");
+            assert!(written.contains("/a.jar?…"), "{written}");
+            assert!(!written.contains("hunter2"), "{written}");
+        }
+
+        // An answer that is not what was asked for is quoted by whatever could
+        // not read it, and an answer can be a token.
+        let host = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/login", host.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = host.accept().unwrap();
+            let _ = stream.read(&mut [0u8; 4096]);
+            let body = r#"["hunter2"]"#;
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        });
+        let answer = crate::net::client().get(url).send().await.unwrap();
+        let error = Error::from(answer.json::<Vec<u16>>().await.unwrap_err());
+        let scratch = Scratch::new("ownlog-cause-body");
+        log(&scratch).failed(None, &error.to_string(), Instant::now());
+        let written = written(&scratch);
+        assert!(written.contains("error decoding response body"), "{written}");
+        assert!(!written.contains("hunter2"), "{written}");
+    }
+
     /// The other half. A log with the reason taken out of it is as empty as the
     /// one there was before.
     #[test]
