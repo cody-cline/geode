@@ -35,6 +35,7 @@ use crate::error::{Error, Result};
 use crate::net::Progress;
 use crate::paths::Paths;
 use crate::server::transfer::{self, Arrived, Measure, Mode};
+use crate::server::ServerKind;
 
 /// How long a management request may take to reach a host, and how long it may
 /// go quiet mid-answer before Geode gives up on it.
@@ -260,12 +261,16 @@ pub struct RemoteServer {
 
 /// What a host's list route answers with. Only the fields the app shows; serde
 /// ignores the rest, so a host a version ahead still lists.
+///
+/// `kind` is the word the host used rather than a [`ServerKind`], for the same
+/// reason: that enum is closed, so one server of a kind added since this copy
+/// was built would refuse the whole list and not its own row.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Listed {
     id: String,
     name: String,
-    kind: crate::server::ServerKind,
+    kind: String,
     mc_version: String,
     #[serde(default)]
     running: bool,
@@ -308,7 +313,13 @@ fn rows(host: &str, listed: Vec<Listed>) -> Result<Vec<RemoteServer>> {
             Ok(RemoteServer {
                 id: server.id,
                 name: server.name,
-                kind_name: server.kind.display_name().to_string(),
+                // The host's own word for a kind this copy does not know, so
+                // the row is there and says what it is. [`pull`] is where it
+                // stops.
+                kind_name: match ServerKind::parse(&server.kind) {
+                    Some(kind) => kind.display_name().to_string(),
+                    None => server.kind,
+                },
                 mc_version: server.mc_version,
                 running: server.running,
                 installed: server.installed,
@@ -403,6 +414,21 @@ pub async fn pull(
     progress: &Progress,
 ) -> Result<Arrived> {
     progress.stage("Asking the host for the server", 0).await;
+    // The record in a transfer is read last, once every file has landed and
+    // been verified, so a server of a kind this copy cannot run would be
+    // refused after the whole world had crossed the network. Asked for first,
+    // it is refused now.
+    let theirs: Listed = answered(asked(host, client().get(route(host, id))).await?)
+        .await
+        .map_err(|e| Error::msg(format!("{} did not say what {id} is: {e}", host.name)))?;
+    if ServerKind::parse(&theirs.kind).is_none() {
+        return Err(Error::msg(format!(
+            "Update Geode before bringing {id} here. It is a '{}' server, and this version \
+             does not know how to run one.",
+            a_line_of(&theirs.kind)
+        )));
+    }
+
     let path = format!("{id}/transfer{}", query(mode));
     let answer = asked(host, client().get(route(host, &path))).await?;
 
@@ -566,7 +592,7 @@ mod tests {
         let listed = |id: &str| Listed {
             id: id.to_string(),
             name: "Survival".into(),
-            kind: crate::server::ServerKind::Paper,
+            kind: "paper".into(),
             mc_version: "1.21.1".into(),
             running: false,
             installed: true,
@@ -692,6 +718,57 @@ mod tests {
         .into_bytes();
         out.extend_from_slice(body);
         out
+    }
+
+    /// A host is updated on its own schedule, so one running ahead of the app
+    /// is the ordinary case — and the first server of a kind this build has
+    /// never heard of used to cost the whole list, behind a sentence that read
+    /// like a broken host.
+    #[tokio::test]
+    async fn a_server_of_a_kind_this_copy_does_not_know_still_lists() {
+        let (host, _) = answering(|_| {
+            reply(
+                "200 OK",
+                "",
+                br#"[
+                    {"id":"survival","name":"Survival","kind":"paper","mcVersion":"1.21.1"},
+                    {"id":"sky","name":"Sky","kind":"tomorrow","mcVersion":"1.21.1"}
+                ]"#,
+            )
+        })
+        .await;
+
+        let listed = servers(&host).await.expect("one unknown kind is one row");
+        let kinds: Vec<&str> = listed.iter().map(|row| row.kind_name.as_str()).collect();
+        assert_eq!(kinds, ["Paper", "tomorrow"]);
+    }
+
+    /// And bringing it here is refused before the world crosses the network.
+    ///
+    /// The record inside a transfer is read last, when every file has landed
+    /// and been verified, so a kind nothing here can run would otherwise be
+    /// found out an hour and ten gigabytes too late.
+    #[tokio::test]
+    async fn a_server_this_copy_could_not_run_is_refused_before_it_is_fetched() {
+        let here = Scratch::new("remote-unknown-kind");
+        let (host, asked) = answering(|_| {
+            reply(
+                "200 OK",
+                "",
+                br#"{"id":"sky","name":"Sky","kind":"tomorrow","mcVersion":"1.21.1"}"#,
+            )
+        })
+        .await;
+
+        let refused = pull(&here.paths, &host, "sky", Mode::Move, &Progress::silent("t"))
+            .await
+            .expect_err("nothing here can run it")
+            .to_string();
+        assert!(
+            refused.contains("Update Geode") && refused.contains("tomorrow"),
+            "it should say what to do and why: {refused}"
+        );
+        assert_eq!(*asked.lock().unwrap(), ["/v1/servers/sky"], "the server itself was asked for");
     }
 
     /// What a host sends is held to a size before it is held in memory.
