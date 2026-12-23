@@ -870,7 +870,8 @@ async fn a_server_with_no_command_tree_is_offered_nothing_rather_than_assumed_va
         .expect_err("nothing should be guessed at");
     let text = refused.to_string();
     assert!(
-        text.contains("has not seen a `whitelist` command") && text.contains("Read commands"),
+        text.contains("has not seen a `whitelist` command")
+            && text.contains("Read this server's commands"),
         "the refusal should say what it has not seen and what to do: {text}"
     );
     println!("== {text}");

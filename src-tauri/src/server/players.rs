@@ -330,7 +330,7 @@ impl Manager<'_> {
             return Err(Error::msg(
                 "Geode has not seen a `list` command on this server, so it will not \
                  guess at one. The list of commands is read while the server runs — \
-                 start it with \"Read commands\" on in Settings.",
+                 start it with \"Read this server's commands\" on in Settings.",
             ));
         }
         let said = self.say(id, "list").await?;
@@ -740,7 +740,7 @@ fn unknown_command(command: &str) -> Error {
     Error::msg(format!(
         "Geode has not seen a `{command}` command on this server, so it will not guess \
          at one. Stop the server and change the list directly, or start it with \
-         \"Read commands\" on in Settings so Geode learns what it has."
+         \"Read this server's commands\" on in Settings so Geode learns what it has."
     ))
 }
 
@@ -1758,11 +1758,24 @@ mod tests {
             .await
             .expect_err("nothing may be sent to a server whose commands are unknown");
 
-        assert!(refused.to_string().contains("has not seen"), "{refused}");
+        let unasked = manager(&paths, &servers, &http)
+            .online("survival")
+            .await
+            .expect_err("nor may it be asked who is on");
         assert!(
             typed.try_recv().is_err(),
             "no command should have reached the console"
         );
+
+        // Both send somebody to a switch, so both have to call it what the
+        // screen does.
+        let switch = "Read this server's commands";
+        let screen = include_str!("../../../src/views/ServerView.tsx");
+        assert!(screen.contains(&switch.replace('\'', "&apos;")), "the switch was renamed");
+        for refused in [refused.to_string(), unasked.to_string()] {
+            assert!(refused.contains("has not seen"), "{refused}");
+            assert!(refused.contains(switch), "{refused}");
+        }
     }
 
     /// `/op` has no level argument, so a level asked for while the server runs
