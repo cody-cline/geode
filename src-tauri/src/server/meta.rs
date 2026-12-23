@@ -558,12 +558,15 @@ async fn neoforge_versions(client: &reqwest::Client) -> Result<Vec<String>> {
     Ok(out)
 }
 
+/// A finished build before a beta, and a beta before nothing: a good third of
+/// the Minecraft versions NeoForge has builds for have never had anything else.
+/// `26.1.0.0-alpha.9+snapshot-6` is for that snapshot and not for 26.1.
 fn newest_neoforge(builds: Vec<String>, game: &str) -> Option<String> {
     builds
         .into_iter()
-        .filter(|b| !b.contains("-beta"))
+        .filter(|b| !b.contains('+'))
         .filter(|b| neoforge_mc_candidates(b).iter().any(|c| c == game))
-        .max_by_key(|b| build_key(b))
+        .max_by_key(|b| (!b.contains('-'), build_key(b)))
 }
 
 async fn neoforge_installer(client: &reqwest::Client, game: &str) -> Result<ServerJar> {
@@ -1062,13 +1065,26 @@ mod tests {
         );
     }
 
-    /// `26.1.2.130` is a build for 26.1.2 and does not run on 26.1.
+    /// As NeoForge publishes them. `26.1.2.130` is a build for 26.1.2 and does
+    /// not run on 26.1, whose own builds never left beta, and one with a `+` is
+    /// for the snapshot named after it.
     #[test]
-    fn a_neoforge_server_is_not_given_a_later_patchs_build() {
-        let feed = ["26.1.0.21", "26.1.0.19", "26.1.2.130", "26.1.2.109"];
-        let newest = |game| newest_neoforge(feed.iter().map(|b| b.to_string()).collect(), game);
-        assert_eq!(newest("26.1").as_deref(), Some("26.1.0.21"));
-        assert_eq!(newest("26.1.2").as_deref(), Some("26.1.2.130"));
+    fn a_neoforge_server_gets_the_newest_build_that_is_for_its_version() {
+        let feed = [
+            "26.1.0.0-alpha.1+snapshot-1",
+            "26.1.0.0-alpha.15+pre-3",
+            "26.1.0.1-beta",
+            "26.1.0.19-beta",
+            "26.1.2.76",
+            "26.1.2.130",
+            "26.1.2.131-beta",
+        ];
+        let newest = |feed: &[&str], game| {
+            newest_neoforge(feed.iter().map(|b| b.to_string()).collect(), game)
+        };
+        assert_eq!(newest(&feed, "26.1.2").as_deref(), Some("26.1.2.130"));
+        assert_eq!(newest(&feed, "26.1").as_deref(), Some("26.1.0.19-beta"));
+        assert_eq!(newest(&feed[..2], "26.1"), None);
     }
 
     #[test]
