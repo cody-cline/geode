@@ -755,12 +755,16 @@ async fn the_console_tells_a_reply_from_silence_and_silence_from_nothing_running
     );
     println!("== /list said: {said:?}");
 
-    // And the reply really is in the shape `read_online` claims, off a real
-    // server rather than a fixture: nobody is on, and that is a list of nobody
-    // rather than an unreadable answer.
-    let online = geode_lib::server::players::read_online(&said)
-        .unwrap_or_else(|| panic!("a real /list reply was unreadable: {said:?}"));
-    assert!(online.is_empty(), "nobody is connected, yet {online:?}");
+    // And the Players tab can read it, off a real server rather than a
+    // fixture: nobody is on, and that is a list of nobody rather than an
+    // unreadable answer.
+    let online = live.manager().online(ID).await.expect("a server that lists who is on");
+    assert_eq!(
+        online.players,
+        Some(Vec::new()),
+        "nobody is connected, and the reply was {:?}",
+        online.said
+    );
 
     // Silence: a line the console reader throws away. The same `Some`, with
     // nothing in it — which is the distinction the whole rule rests on.

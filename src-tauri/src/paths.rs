@@ -47,7 +47,7 @@ impl Paths {
         self.root.join("instances")
     }
     pub fn instance(&self, id: &str) -> PathBuf {
-        self.instances().join(id)
+        named(self.instances(), id)
     }
     /// Images the user uploaded for this instance — its icon and its banner.
     ///
@@ -95,13 +95,13 @@ impl Paths {
         self.root.join("plans")
     }
     pub fn plan(&self, id: &str) -> PathBuf {
-        self.plans().join(format!("{id}.json"))
+        named(self.plans(), &format!("{id}.json"))
     }
     pub fn servers(&self) -> PathBuf {
         self.root.join("servers")
     }
     pub fn server(&self, id: &str) -> PathBuf {
-        self.servers().join(id)
+        named(self.servers(), id)
     }
     /// A server's uploaded icon and banner, kept out of the run directory so a
     /// backup of the server is the server and not its decoration.
@@ -142,7 +142,7 @@ impl Paths {
         self.root.join("transfers")
     }
     pub fn transfer(&self, id: &str) -> PathBuf {
-        self.transfers().join(id)
+        named(self.transfers(), id)
     }
     /// The `geoded` hosts this copy of Geode can reach, and the token for
     /// each. Beside `accounts.json`, written the same way, because it holds
@@ -310,9 +310,35 @@ fn version_name(id: &str) -> Result<&Path> {
 /// because `.` passes both: it is one component and it escapes nothing. What
 /// it names is the directory it is joined onto, so an id of `.` handed
 /// `remove_dir_all` the folder every instance is kept in.
+///
+/// Windows reads any name made only of dots and spaces that way. `...`,
+/// `.. ` and ` ..` are each an ordinary component to Rust, and on a Windows
+/// machine each of them, joined, was the directory itself. Refused everywhere,
+/// since nothing is called that anywhere.
 pub fn is_one_name(p: &Path) -> bool {
     let mut parts = p.components();
-    matches!(parts.next(), Some(std::path::Component::Normal(_))) && parts.next().is_none()
+    let Some(std::path::Component::Normal(name)) = parts.next() else {
+        return false;
+    };
+    parts.next().is_none() && !name.to_string_lossy().trim_matches(['.', ' ']).is_empty()
+}
+
+/// `dir/name`, or a path nothing can be at when `name` is not one name.
+///
+/// The ids these are built from arrive from a webview, a host's listing and a
+/// stranger's bundle, and several hundred places ask for a path by one. A
+/// refusal here, rather than at each of them, is the only one a new caller
+/// cannot forget. It is a path rather than a `Result` so that asking for one
+/// stays an expression: a NUL is in no name on any system Geode runs on, so
+/// the standard library refuses every read, write, create and delete of it
+/// before the system is asked. Where a person can meet that refusal,
+/// [`crate::instance::one_name`] says it in words first.
+fn named(dir: PathBuf, name: &str) -> PathBuf {
+    if is_one_name(Path::new(name)) {
+        dir.join(name)
+    } else {
+        dir.join("\0")
+    }
 }
 
 /// Reject path components that would escape the destination directory.
@@ -474,6 +500,68 @@ mod tests {
         assert!(is_safe_relative(Path::new("mods/cool.jar")));
     }
 
+    /// Every path an id is part of, given ids that would lead somewhere else.
+    ///
+    /// Asked of the disk rather than of the path, because that is where the
+    /// guard is: `...` is a plain component to Rust, and only Windows can say
+    /// that it is the folder it was joined onto. CI runs this there.
+    #[test]
+    fn an_id_that_is_not_one_name_leads_nowhere_from_any_accessor() {
+        let scratch = Scratch::new("ids");
+        let paths = &scratch.paths;
+        type Accessor = fn(&Paths, &str) -> PathBuf;
+        let accessors: [(&str, Accessor); 13] = [
+            ("instance", Paths::instance),
+            ("instance_media", Paths::instance_media),
+            ("instance_sync", Paths::instance_sync),
+            ("instance_saves", Paths::instance_saves),
+            ("instance_world_backups", Paths::instance_world_backups),
+            ("game_dir", Paths::game_dir),
+            ("server", Paths::server),
+            ("server_media", Paths::server_media),
+            ("server_run", Paths::server_run),
+            ("server_backups", Paths::server_backups),
+            ("server_published", Paths::server_published),
+            ("transfer", Paths::transfer),
+            ("plan", Paths::plan),
+        ];
+        // What the ids below would reach: each folder itself, the one above
+        // it, and somebody's real things in both.
+        let kept = [
+            paths.accounts_file(),
+            paths.instances().join("survival/instance.json"),
+            paths.servers().join("survival/server.json"),
+            paths.transfers().join("survival/server.json"),
+            paths.plans().join("survival.json"),
+        ];
+        for file in &kept {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, b"kept").unwrap();
+        }
+
+        let absolute = paths.instances().display().to_string();
+        for id in ["", ".", "..", "...", ".. ", " ..", ". .", "../servers", "a/../..", &absolute] {
+            for (name, accessor) in accessors {
+                // A plan's file is `<id>.json`, which is one name for the ids
+                // that are nothing but dots and spaces.
+                if name == "plan" && !id.contains(['/', '\\']) {
+                    continue;
+                }
+                let path = accessor(paths, id);
+                assert!(std::fs::create_dir_all(&path).is_err(), "{name} made {id:?}: {path:?}");
+                assert!(std::fs::write(&path, b"").is_err(), "{name} wrote {id:?}: {path:?}");
+                assert!(std::fs::read_dir(&path).is_err(), "{name} read {id:?}: {path:?}");
+                assert!(std::fs::remove_dir_all(&path).is_err(), "{name} deleted {id:?}: {path:?}");
+            }
+        }
+        for file in &kept {
+            assert_eq!(std::fs::read(file).unwrap(), b"kept", "{} is gone", file.display());
+        }
+
+        assert_eq!(paths.server_run("my server 1.21"), paths.servers().join("my server 1.21").join("run"));
+        assert_eq!(paths.plan("plan-2"), paths.plans().join("plan-2.json"));
+    }
+
     /// The file name in a provider's answer is its uploader's to choose.
     #[test]
     fn a_pack_whose_file_is_not_one_name_reaches_no_path() {
@@ -512,6 +600,8 @@ mod tests {
             "fabric-loader-0.16.9-../../../escaped",
             "",
             ".",
+            "...",
+            " ..",
         ] {
             assert!(
                 paths.version_dir(id).is_err(),

@@ -380,8 +380,8 @@ impl Instance {
 /// The same rule, [`crate::paths::is_one_name`], that [`crate::logs::resolve`],
 /// [`crate::server::backup`]'s `resolve`, `instance::content`'s `resolve_in`
 /// and [`crate::paths`]'s `version_name` hold for the other names that come
-/// from outside. It belongs on the `Paths` accessors — where no caller can
-/// forget it — and sits here until they take it.
+/// from outside. The `Paths` accessors hold it too, where no caller can forget
+/// it, but all they can do is lead nowhere. This is the refusal that says why.
 pub fn one_name(id: &str) -> Result<()> {
     if !crate::paths::is_one_name(std::path::Path::new(id)) {
         return Err(Error::msg(format!(
@@ -611,6 +611,8 @@ mod tests {
             // The tree itself: safe to join, one component, and no name at all.
             ".",
             "./",
+            "...",
+            ".. ",
             "../instances",
             "survival/../..",
             "../../../../../../tmp",
