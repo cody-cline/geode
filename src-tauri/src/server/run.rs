@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use crate::events::{self, EventSink};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{broadcast, mpsc};
 
 use crate::error::{Error, Result};
@@ -46,6 +46,14 @@ const REPLY_SETTLE: std::time::Duration = std::time::Duration::from_millis(400);
 /// busy server is not only the answer. A ceiling keeps that from arriving as a
 /// wall of text; what it costs is the tail of a very long `banlist`.
 const REPLY_LINES: usize = 24;
+
+/// How much of one line of output is kept.
+///
+/// The console keeps a number of lines, which is no limit on one that never
+/// ends, and a mod printing without a line break was held here whole and then
+/// sent to the screen whole. A real line, a crash's longest included, is well
+/// inside this.
+const LINE_LIMIT: usize = 16 * 1024;
 
 /// How many console lines a listener may fall behind before it loses some.
 const CONSOLE_BACKLOG: usize = 256;
@@ -1262,17 +1270,60 @@ enum Pipe {
     Err(tokio::process::ChildStderr),
 }
 
+/// The next line of what a program printed, without its ending, or `None` once
+/// there is no more.
+///
+/// Not tokio's `lines()`, which is wrong for output nobody here wrote in two
+/// ways. It keeps all of a line however long that gets; this keeps
+/// [`LINE_LIMIT`] of it and says how much it left out. And a byte that is not
+/// UTF-8 is an error to it, which ends the loop reading them — so one plugin
+/// printing Latin-1 silenced a server's console until its next start. Here
+/// that byte is a `\u{fffd}` in a line that is otherwise as it was printed.
+pub(super) async fn next_line<R>(reader: &mut R) -> Option<String>
+where
+    R: AsyncBufRead + Unpin,
+{
+    let mut kept = Vec::new();
+    let mut left_out = 0;
+    loop {
+        let read = reader.fill_buf().await.unwrap_or_default();
+        if read.is_empty() {
+            if kept.is_empty() {
+                return None;
+            }
+            break;
+        }
+        let end = read.iter().position(|b| *b == b'\n');
+        let text = &read[..end.unwrap_or(read.len())];
+        let (keep, rest) = text.split_at(text.len().min(LINE_LIMIT - kept.len()));
+        kept.extend_from_slice(keep);
+        left_out += rest.len();
+        let used = text.len() + usize::from(end.is_some());
+        reader.consume(used);
+        if end.is_some() {
+            break;
+        }
+    }
+    let line = String::from_utf8_lossy(&kept);
+    if left_out > 0 {
+        return Some(format!(
+            "{line}… [Geode] the other {} KB of this line are not shown",
+            left_out.div_ceil(1024)
+        ));
+    }
+    Some(line.strip_suffix('\r').unwrap_or(&line).to_string())
+}
+
 async fn emit_lines<R>(
     sink: EventSink,
     console: broadcast::Sender<String>,
     id: String,
     stream: String,
-    reader: BufReader<R>,
+    mut reader: BufReader<R>,
 ) where
     R: tokio::io::AsyncRead + Unpin,
 {
-    let mut lines = reader.lines();
-    while let Ok(Some(line)) = lines.next_line().await {
+    while let Some(line) = next_line(&mut reader).await {
         // No receivers is the ordinary case — nobody is waiting on a reply —
         // and an error here means exactly that, not a failure.
         let _ = console.send(line.clone());
@@ -2126,6 +2177,60 @@ mod tests {
         let (registry, _typed, _console) = ServerRegistry::fake_running("survival");
         assert!(registry.send("survival", "say do not\nsay stop"));
         assert!(!asked_to_stop(&registry, "survival"), "nothing here stops it");
+    }
+
+    /// What a console is shown of `output`, one string a line.
+    async fn shown(output: &[u8]) -> Vec<String> {
+        let recorder = std::sync::Arc::new(crate::events::Recorder::default());
+        let (console, _) = broadcast::channel(CONSOLE_BACKLOG);
+        emit_lines(
+            recorder.clone(),
+            console,
+            "survival".into(),
+            "out".into(),
+            BufReader::new(output),
+        )
+        .await;
+        console_lines(&recorder)
+    }
+
+    /// A server prints what its mods print, in whatever encoding they print
+    /// it. One byte that was not UTF-8 used to end the reading there and then,
+    /// so the console went quiet for as long as the server ran, and the server
+    /// went on writing into a pipe with nobody at the other end.
+    #[tokio::test]
+    async fn a_byte_that_is_not_utf8_does_not_end_the_console() {
+        assert_eq!(
+            shown(b"before\r\nCaf\xe9\n\nafter\nunfinished").await,
+            ["before", "Caf\u{fffd}", "", "after", "unfinished"]
+        );
+    }
+
+    /// The console keeps so many lines, which is no limit at all on one that
+    /// never ends.
+    #[tokio::test]
+    async fn a_line_that_goes_on_forever_is_cut_and_says_so() {
+        let mut output = vec![b'x'; LINE_LIMIT * 3];
+        output.extend_from_slice(b"\nDone (5.1s)!\n");
+        let lines = shown(&output).await;
+
+        assert_eq!(lines.len(), 2, "the next line is still a line of its own");
+        assert!(
+            lines[0].len() < LINE_LIMIT + 100,
+            "{} bytes of one line were kept",
+            lines[0].len()
+        );
+        assert!(lines[0].starts_with("xxx"));
+        assert!(
+            lines[0].ends_with("[Geode] the other 32 KB of this line are not shown"),
+            "{}",
+            &lines[0][LINE_LIMIT..]
+        );
+        assert_eq!(lines[1], "Done (5.1s)!");
+
+        // One that is exactly as long as is kept has lost nothing.
+        let whole = "y".repeat(LINE_LIMIT);
+        assert_eq!(shown(whole.as_bytes()).await, [whole]);
     }
 
     /// The stop word is a fact about the software, not a list of every word
