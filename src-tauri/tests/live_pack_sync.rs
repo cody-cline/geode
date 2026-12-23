@@ -58,20 +58,19 @@
 //! rather than being skipped: a sequence that silently lost a mod would assert
 //! nothing.
 //!
-//! **Two tests pin a hole rather than a guard**, and carry `…_today` for it
+//! **One test pins a hole rather than a guard**, and carries `…_today` for it
 //! the way `live_pack_hostile.rs`'s do:
-//! [`a_preview_that_promised_no_config_still_installs_the_admins_config_today`]
-//! and [`a_recorded_jars_bytes_can_be_swapped_under_the_revision_today`]. Each
-//! says in its own documentation what the assertion should become when the
-//! hole is closed. A test asserting the behaviour somebody wants would fail on
-//! every run until that day, which is a broken suite rather than a finding;
-//! one asserting what the code does now fails the day it changes, which is the
+//! [`a_recorded_jars_bytes_can_be_swapped_under_the_revision_today`]. It says
+//! in its own documentation what the assertion should become when the hole is
+//! closed. A test asserting the behaviour somebody wants would fail on every
+//! run until that day, which is a broken suite rather than a finding; one
+//! asserting what the code does now fails the day it changes, which is the
 //! notice that is actually wanted — so a failure there is a result to read
-//! rather than a regression to fix. The other five tests here pin rules, and
-//! nothing but the suffix tells the two kinds apart:
-//! [`a_renamed_and_relinked_jar_ships_the_published_name`] was a record of
-//! this kind until the gap it recorded was closed, and that had to be
-//! reconstructed from its prose afterwards.
+//! rather than a regression to fix. The other six tests here pin rules, and
+//! nothing but the suffix tells the two kinds apart. Two of them,
+//! [`a_renamed_and_relinked_jar_ships_the_published_name`] and
+//! [`a_preview_that_promised_no_config_refuses_a_pack_that_brings_some`], were
+//! records of this kind until the gaps they recorded were closed.
 //!
 //! What a green run does **not** prove:
 //!
@@ -509,8 +508,6 @@ async fn install_joined(
     let described = instance::modpack::preview(archive.to_path_buf())
         .await
         .expect("the pack describes itself");
-    join::check_matches(approved, &described)
-        .expect("the pack is the setup the description promised");
 
     let manifest = pack::read_manifest(archive)
         .expect("the manifest reads")
@@ -520,6 +517,9 @@ async fn install_joined(
         Kind::Server,
         "a server's pack has to arrive as a server's, or the join refuses it"
     );
+    let settings = pack::settings_brought(archive, &manifest).expect("the pack can be counted");
+    join::check_matches(approved, &described, settings)
+        .expect("the pack is the setup the description promised");
     pack::check_server_downloads(archive)
         .await
         .expect("every file in the pack is one the player can get");
@@ -742,12 +742,13 @@ async fn a_servers_pack_tracks_its_admin_through_a_real_update_cycle() {
     let joined_revision = revision_of(paths, &server).await;
     let (link, info) = preview_of(link).await;
     say("preview", format!(
-        "{} mods, {} server-only, {} config files, revision {}",
+        "{} mods, {} server-only, {:?} config files, revision {}",
         info.mods, info.server_mods, info.config_files, &info.revision[..12]
     ));
     assert_eq!(info.mods, 3, "three jars travel to the player");
     assert_eq!(
-        info.config_files, 2,
+        info.config_files,
+        Some(2),
         "the two picked settings files are what is promised"
     );
 
@@ -1546,7 +1547,8 @@ async fn a_folder_behaviour_moves_the_revision_only_when_its_files_travel() {
         .unwrap();
     let info = pack::server_pack_info(paths, &server).await.unwrap();
     assert_eq!(
-        info.config_files, 1,
+        info.config_files,
+        Some(1),
         "only the one client file travels, so no config/ file reaches anybody"
     );
     for name in entries(&first) {
@@ -1713,32 +1715,22 @@ async fn a_folder_behaviour_moves_the_revision_only_when_its_files_travel() {
     );
 }
 
-/// A join preview that promised no settings files can be followed by a pack
-/// full of them, and nothing between the two refuses it.
+/// A join preview that promised no settings files, followed by a pack full of
+/// them, is refused — and looking again names them, and then installs.
 ///
 /// `PackInfo::config_files` exists to tell a player, before they press Import,
-/// that a server's own config is coming — "config was the one thing that
-/// arrived, and kept arriving, with nobody ever told". But `/info` and `/pack`
-/// are two requests, the webview holds the first for as long as the dialog is
-/// open, and the only thing standing between them is
-/// `share::join::check_matches`, which compares the Minecraft version, the
-/// loader and the loader version and nothing else. `instance::modpack::
-/// PackPreview` has no config field at all, so it could not compare one.
+/// that a server's own config is coming. But `/info` and `/pack` are two
+/// requests, and the webview holds the first for as long as the dialog is
+/// open, so the admin can turn config on in between with the link and the
+/// password both still good. This test used to end in `…_today` and record
+/// what came of that: the admin's config installed without a word.
 ///
-/// So this asserts the hole as it is: the player approves a description saying
-/// `config_files: 0`, the admin turns config on, and the import that follows —
-/// the real `check_matches`, the real manifest read, the real
-/// `check_server_downloads`, the real `pack::import` — installs the admin's
-/// config without a word. If a later change makes the gate see config, this
-/// fails and should be rewritten rather than deleted: what it should become is
-/// that the import is refused and the player is sent back to a description
-/// that names the config coming.
-///
-/// `…_today` for that reason, as in `live_pack_hostile.rs`: this records what
-/// happens now rather than claiming it is right.
+/// Both halves matter. The refusal says what changed in the words the dialog
+/// uses; and the second look has to be one the pack then satisfies, or the
+/// refusal would be a server nobody can join.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "binds a port and speaks real TLS"]
-async fn a_preview_that_promised_no_config_still_installs_the_admins_config_today() {
+async fn a_preview_that_promised_no_config_refuses_a_pack_that_brings_some() {
     let scratch = Scratch::new("consent");
     let paths = &scratch.paths;
     paths.ensure_all().await.unwrap();
@@ -1774,34 +1766,27 @@ async fn a_preview_that_promised_no_config_still_installs_the_admins_config_toda
     // What the player is shown, and holds while the dialog is open.
     let (link, approved) = preview_of(link).await;
     assert_eq!(
-        approved.config_files, 0,
+        approved.config_files,
+        Some(0),
         "this share sends no config, which is what the dialog says"
     );
     assert!(!approved.config_kept, "and nothing is kept in sync");
-    say("approved", format!("{} config files promised", approved.config_files));
+    say("approved", format!("{:?} config files promised", approved.config_files));
 
     // The admin ticks the box. The link and the password are untouched, so
     // what the player holds stays valid.
     //
     // Two clicks rather than one, and `at` is why. Enforce is what a share
-    // that has chosen nothing already does — `Settings::policy_for` answers
-    // Enforce for a path nothing covers — and `Settings::choose` writes
+    // that has chosen nothing already does, and `Settings::choose` writes
     // nothing when handed the behaviour already in force, so ticking the box
     // and asking for Enforce moves the push counter not at all. The
     // `settings_at` assertion at the end would then be comparing `Some(0)` to
-    // `Some(0)`, which is a state the offline suite pins as its own case
-    // (`assert_eq!(player.settings_at, Some(0))`) and which would hold
-    // whatever the import did. So the admin makes a real push: Merge, then
-    // Enforce — picking a behaviour and changing their mind, which is the
-    // ordinary way two of them happen — and the behaviour the player ends up
-    // under is still Enforce.
+    // `Some(0)`, which would hold whatever the import did. So the admin makes
+    // a real push: Merge, then Enforce — picking a behaviour and changing
+    // their mind — and the behaviour the player ends up under is still
+    // Enforce.
     share.send_config(true, Some(Policy::Merge));
     share.send_config(true, Some(Policy::Enforce));
-    assert_eq!(
-        share.settings.policy_for(Path::new("config")),
-        Policy::Enforce,
-        "the standing commitment asserted at the end is Enforce's"
-    );
     assert!(
         share.settings.at > 0,
         "nothing was pushed, so the settings_at assertion at the end would hold \
@@ -1827,40 +1812,47 @@ async fn a_preview_that_promised_no_config_still_installs_the_admins_config_toda
         entries(&archive)
     );
 
-    // The real sequence, with the *stale* approval.
+    // The real gate, with the *stale* approval.
+    let described = instance::modpack::preview(archive.clone()).await.unwrap();
+    let manifest = pack::read_manifest(&archive).unwrap().unwrap();
+    let brought = pack::settings_brought(&archive, &manifest).unwrap();
+    let said = join::check_matches(&approved, &described, brought)
+        .expect_err("a player told there was no config was sent some")
+        .to_string();
+    say("refused", &said);
+    assert!(
+        said.contains("no settings files") && said.contains("now sends 1 settings file"),
+        "{said}"
+    );
+    assert!(said.contains("look it up again"), "{said}");
+
+    // So they look again. The host may answer from a description worked out in
+    // the last few seconds, so this asks until it is one from after the change
+    // — for longer than that lasts, and no longer.
+    let mut again = preview_of(link.clone()).await;
+    for _ in 0..20 {
+        if again.1.config_files != approved.config_files {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        again = preview_of(link.clone()).await;
+    }
+    let (link, approved) = again;
+    assert_eq!(approved.config_files, Some(1), "the second look names the config");
+
+    // And what they were shown this time is what they get.
     let (inst, missing) = install_joined(&client, paths, &link, &approved, &archive).await;
     assert!(missing.is_empty(), "{missing:?}");
     host.stop().await;
-
     let landed = paths
         .game_dir(&inst.id)
         .join("config")
         .join("geode-live.toml");
-    assert!(
-        landed.is_file(),
-        "nothing refused the pack, so the admin's config should have landed"
-    );
     assert_eq!(std::fs::read_to_string(&landed).unwrap(), "tick_rate = 20\n");
-    // And the standing commitment the player was never shown: Enforce means
-    // the admin's copy replaces theirs on every update from here on.
     assert_eq!(
         inst.settings_at,
         Some(share.settings.at),
-        "the instance caught up with a push the player was never told about"
-    );
-    assert!(
-        inst.settings_at.is_some_and(|at| at > 0),
-        "a push that never happened cannot be caught up with: {:?}",
-        inst.settings_at
-    );
-    say(
-        "finding",
-        format!(
-            "the player approved config_files: {} and received {}, with Enforce — \
-             check_matches compares only the version and the loader",
-            approved.config_files,
-            landed.display()
-        ),
+        "the instance starts from the push its pack was built at"
     );
 }
 
@@ -2019,7 +2011,7 @@ async fn a_recorded_jars_bytes_can_be_swapped_under_the_revision_today() {
     let (link, info) = preview_of(link_to(host.local_addr.port(), &code, pin)).await;
     let archive = fetch_pack(paths, &link, "swapped-join").await;
     let described = instance::modpack::preview(archive.clone()).await.unwrap();
-    join::check_matches(&info, &described).expect("nothing about the setup changed");
+    join::check_matches(&info, &described, 0).expect("nothing about the setup changed");
     let mut inst = instance::create(
         paths,
         described.name.clone(),

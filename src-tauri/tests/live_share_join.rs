@@ -12,7 +12,7 @@
 //! `share::join::preview` and `share::join::download` — the real client, with
 //! the real pinned TLS and the real strict parser in front of it — and the
 //! happy path carries on past the download into `instance::modpack::preview`,
-//! `share::join::check_matches`, `share::pack::read_manifest`,
+//! `share::pack::read_manifest`, `share::join::check_matches`,
 //! `share::pack::check_server_downloads` and `share::pack::import`, which is
 //! the sequence `commands::install_joined` performs. That sequence lives in
 //! `commands.rs`, behind the `desktop` feature, so no test anywhere runs it:
@@ -563,9 +563,6 @@ async fn install_joined(
     let described = instance::modpack::preview(archive.to_path_buf())
         .await
         .expect("the pack describes itself");
-    // What gets installed must be what the player said yes to.
-    join::check_matches(approved, &described)
-        .expect("the pack is the setup the description promised");
 
     // A joined pack must be a server's: a personal pack's manifest may set the
     // player's memory and Java arguments, and a server has no business doing
@@ -578,6 +575,10 @@ async fn install_joined(
         Kind::Server,
         "a server's pack has to arrive as a server's, or the join refuses it"
     );
+    // What gets installed must be what the player said yes to.
+    let settings = pack::settings_brought(archive, &manifest).expect("the pack can be counted");
+    join::check_matches(approved, &described, settings)
+        .expect("the pack is the setup the description promised");
     pack::check_server_downloads(archive)
         .await
         .expect("every file in the pack is one the player can get");
@@ -760,7 +761,7 @@ async fn a_player_joins_a_shared_server_and_lands_an_instance_they_could_play() 
     assert_eq!(preview.info.server_id, server.id);
     assert_eq!(preview.info.mods, 2, "both jars travel to the player");
     assert_eq!(preview.info.server_mods, 1);
-    assert_eq!(preview.info.config_files, 0, "this share sends no config");
+    assert_eq!(preview.info.config_files, Some(0), "this share sends no config");
     assert_eq!(
         preview.info.listing.as_ref(),
         Some(&listing),

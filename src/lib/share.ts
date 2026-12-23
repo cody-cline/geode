@@ -170,9 +170,12 @@ export function listingLine(info: PackInfo): StatusLine | null {
  * A row rather than a footnote, beside Mods, because it is the other thing the
  * import writes into the instance and the only one a player was never told
  * about. A server that sends none says so plainly: "None" reads as an answer,
- * where a missing row reads as a question nobody asked.
+ * where a missing row reads as a question nobody asked. A server that could
+ * not answer says that, because "None" would be a promise it never made — and
+ * one the import could not hold it to.
  */
 export function settingsFact(info: PackInfo): string {
+  if (info.configFiles === null) return "Not said";
   if (info.configFiles === 0) return "None";
   return `${info.configFiles} ${info.configFiles === 1 ? "file" : "files"}`;
 }
@@ -201,6 +204,14 @@ export function settingsFact(info: PackInfo): string {
  * (`share::pack::server_pack_info`).
  */
 export function settingsLine(info: PackInfo): StatusLine | null {
+  if (info.configFiles === null) {
+    return {
+      tone: "info",
+      title: "This server did not say whether it sends settings files",
+      detail:
+        "It runs a Geode too old to tell you. If it does send some, they are the admin's own mod settings: they arrive in place of yours, and are replaced again each time the server updates.",
+    };
+  }
   if (info.configFiles === 0) return null;
   const files =
     info.configFiles === 1 ? "1 settings file" : `${info.configFiles} settings files`;

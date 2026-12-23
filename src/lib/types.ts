@@ -1277,9 +1277,10 @@ export interface PackInfo {
   /**
    * Settings files the server sends from its own config folder, which land in
    * the instance on import and replace whatever is there again on every
-   * update. 0 from a server that sends none, and from an older Geode.
+   * update. 0 from a server that sends none, and `null` from a Geode too old
+   * to say — which is not the same answer, and must not read as it.
    */
-  configFiles: number;
+  configFiles: number | null;
   /**
    * Whether those files are the player's to keep once they have them. False
    * from a server that replaces them on every update, and from an older Geode.

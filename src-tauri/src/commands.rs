@@ -5517,20 +5517,24 @@ async fn install_joined(
     progress: &Progress,
 ) -> Result<(Instance, Vec<String>)> {
     let described = instance::modpack::preview(archive.to_path_buf()).await?;
-    // What gets installed must be what the player said yes to.
-    share::join::check_matches(approved, &described)?;
 
     // A joined pack must be a server's. A personal pack's manifest may set the
     // player's memory and Java arguments; a server has no business doing that,
     // and only a server manifest is refused those settings on import.
     let probe = archive.to_path_buf();
-    let manifest = tokio::task::spawn_blocking(move || share::pack::read_manifest(&probe))
-        .await
-        .map_err(|e| Error::msg(format!("reading the pack's manifest panicked: {e}")))??
-        .filter(|m| m.kind == share::manifest::Kind::Server)
-        .ok_or_else(|| {
-            Error::msg("that address did not send a server's pack, so nothing was installed")
-        })?;
+    let (manifest, settings) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let manifest = share::pack::read_manifest(&probe)?
+            .filter(|m| m.kind == share::manifest::Kind::Server)
+            .ok_or_else(|| {
+                Error::msg("that address did not send a server's pack, so nothing was installed")
+            })?;
+        let settings = share::pack::settings_brought(&probe, &manifest)?;
+        Ok((manifest, settings))
+    })
+    .await
+    .map_err(|e| Error::msg(format!("reading the pack's manifest panicked: {e}")))??;
+    // What gets installed must be what the player said yes to.
+    share::join::check_matches(approved, &described, settings)?;
     // The import checks this too; checked here as well so a refusal leaves no
     // empty instance behind.
     share::pack::check_server_downloads(archive).await?;
@@ -6145,6 +6149,80 @@ mod tests {
         assert!(media.join(&name).is_file());
         drop_image(&media, Some(name.clone()), None).await;
         assert!(!media.join(&name).exists());
+    }
+
+    /// The description a player says yes to and the pack that arrives are two
+    /// requests, and the admin can turn settings files on, or add to them, in
+    /// between. More of them than the player was told about is refused, in
+    /// words, with nothing made — so they look again and decide on what is
+    /// really coming.
+    ///
+    /// Only more. The ordinary join, where nothing moved, is never held up,
+    /// and neither is a pack that turned out to hold fewer.
+    #[tokio::test]
+    async fn a_joined_pack_with_settings_files_nobody_mentioned_is_refused() {
+        let admin = Scratch::new("cmd-consent-admin");
+        let (server, mut share) = shared_server(&admin.paths).await;
+        let config = admin.paths.server_run(&server.id).join("config");
+        tokio::fs::create_dir_all(&config).await.unwrap();
+        tokio::fs::write(config.join("a.toml"), b"a = 1\n").await.unwrap();
+        let link = Link {
+            address: Address::Direct { host: "127.0.0.1".into(), port: 25590 },
+            code: share.code.clone(),
+            pin: Some(Pin([1; 32])),
+        };
+        let player = Scratch::new("cmd-consent-player");
+        let state = AppState::new(player.paths.clone(), crate::config::Config::default());
+        let quiet = Progress::silent("t");
+        let archive = admin.paths.root.join("pack.geodepack");
+
+        let promised_none = share::pack::server_pack_info(&admin.paths, &server).await.unwrap();
+        share.include_config = true;
+        crate::server::share::save(&admin.paths, &server.id, &share).await.unwrap();
+        share::pack::export_server(&admin.paths, &server, archive.clone(), &quiet).await.unwrap();
+        let said = install_joined(&state, &link, &promised_none, true, None, &archive, &quiet)
+            .await
+            .expect_err("a player told there were no settings files was sent one")
+            .to_string();
+        assert!(
+            said.contains("no settings files") && said.contains("1 settings file"),
+            "{said}"
+        );
+        assert!(said.contains("look it up again"), "{said}");
+        assert_eq!(instance_count(&player.paths).await, 0, "a refused join left an instance behind");
+
+        // Looked up again, it is what they were told, and it goes in.
+        let promised_one = share::pack::server_pack_info(&admin.paths, &server).await.unwrap();
+        let (inst, problems) =
+            install_joined(&state, &link, &promised_one, true, None, &archive, &quiet)
+                .await
+                .expect("the pack is what the second look described");
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(player.paths.game_dir(&inst.id).join("config/a.toml").is_file());
+
+        // One more than was said is the same surprise in a smaller size.
+        tokio::fs::write(config.join("b.toml"), b"b = 1\n").await.unwrap();
+        let promised_two = share::pack::server_pack_info(&admin.paths, &server).await.unwrap();
+        share::pack::export_server(&admin.paths, &server, archive.clone(), &quiet).await.unwrap();
+        let said = install_joined(&state, &link, &promised_one, true, None, &archive, &quiet)
+            .await
+            .expect_err("a settings file nobody mentioned")
+            .to_string();
+        assert!(said.contains("1 settings file") && said.contains("2 settings files"), "{said}");
+
+        // And one fewer is nobody's surprise.
+        tokio::fs::remove_file(config.join("a.toml")).await.unwrap();
+        share::pack::export_server(&admin.paths, &server, archive.clone(), &quiet).await.unwrap();
+        install_joined(&state, &link, &promised_two, true, None, &archive, &quiet)
+            .await
+            .expect("a pack holding less than it said was refused");
+
+        // A server whose Geode is too old to say how many it sends was never
+        // held to an answer, and can still be joined.
+        let unsaid = share::host::PackInfo { config_files: None, ..promised_none };
+        install_joined(&state, &link, &unsaid, true, None, &archive, &quiet)
+            .await
+            .expect("a server on an older Geode could not be joined");
     }
 
     /// A joined instance remembers which server it came from, and which of
@@ -7190,7 +7268,7 @@ mod tests {
             mods: 1,
             server_mods: 0,
             server_kind: "fabric".into(),
-            config_files: 0,
+            config_files: Some(0),
             config_kept: false,
             config_pushed: false,
             revision: "r1".into(),

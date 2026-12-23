@@ -223,33 +223,63 @@ pub async fn existing_instance(
 }
 
 /// Refuse a pack that is not what the player approved: a different Minecraft
-/// version, loader or loader version from what the preview showed.
+/// version, loader or loader version from what the preview showed, or more
+/// settings files than it said were coming.
 ///
 /// The description and the pack are two requests, and an admin can change the
 /// server between them — or a hostile one can describe one thing and send
 /// another. The name and the mod count are left alone: a renamed server is
 /// still the one approved, and a pack counts its files differently from the
 /// way a description counts mods.
-pub fn check_matches(approved: &PackInfo, described: &crate::instance::modpack::PackPreview) -> Result<()> {
+///
+/// `settings` is what the pack brings, from
+/// [`settings_brought`](super::pack::settings_brought). Only more than was
+/// said is refused. Those files decide what the server's mods do on this
+/// machine and can go on replacing the player's own, so one nobody mentioned
+/// is a thing they never agreed to — while fewer takes nothing from them. A
+/// server too old to have said is held to nothing: it was asked, and the
+/// dialog says it did not answer.
+pub fn check_matches(
+    approved: &PackInfo,
+    described: &crate::instance::modpack::PackPreview,
+    settings: usize,
+) -> Result<()> {
     let same = approved.mc_version == described.mc_version
         && Loader::parse(&approved.loader) == Some(described.loader)
         && approved.loader_version == described.loader_version;
-    if same {
-        return Ok(());
+    if !same {
+        return Err(Error::msg(format!(
+            "the server's pack changed since you looked (it was {}, and is now {}) — look it up again",
+            setup(
+                &approved.mc_version,
+                &approved.loader,
+                &approved.loader_version
+            ),
+            setup(
+                &described.mc_version,
+                described.loader.as_str(),
+                &described.loader_version
+            ),
+        )));
     }
-    Err(Error::msg(format!(
-        "the server's pack changed since you looked (it was {}, and is now {}) — look it up again",
-        setup(
-            &approved.mc_version,
-            &approved.loader,
-            &approved.loader_version
-        ),
-        setup(
-            &described.mc_version,
-            described.loader.as_str(),
-            &described.loader_version
-        ),
-    )))
+    match approved.config_files {
+        Some(said) if settings > said => Err(Error::msg(format!(
+            "the server's pack changed since you looked (it said it sends {}, and now sends {}) — look it up again",
+            settings_files(said),
+            settings_files(settings)
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// `no settings files`, `1 settings file`, or `3 settings files` — the words
+/// the join dialog counts them in.
+fn settings_files(count: usize) -> String {
+    match count {
+        0 => "no settings files".to_string(),
+        1 => "1 settings file".to_string(),
+        n => format!("{n} settings files"),
+    }
 }
 
 /// `Minecraft 1.21.1`, or `Minecraft 1.21.1 with Fabric 0.16.9`.
@@ -1060,7 +1090,7 @@ mod tests {
             mods: 1,
             server_mods: 0,
             server_kind: "fabric".into(),
-            config_files: 0,
+            config_files: Some(0),
             config_kept: false,
             config_pushed: false,
             revision: String::new(),
@@ -1072,8 +1102,8 @@ mod tests {
     /// An admin on an older Geode sends a description without a revision, a
     /// server id, a count of server-side mods or a count of the settings files
     /// it sends. It still reads, as a server that says nothing about any of
-    /// them — and a settings count of zero says nothing rather than promising
-    /// none, which is the honest reading of a field that was not sent.
+    /// them — and a settings count that was not sent is not a count of none,
+    /// which is what the pack that follows would then be refused for breaking.
     #[test]
     fn a_pack_info_from_an_older_geode_still_reads() {
         let info: PackInfo = serde_json::from_value(serde_json::json!({
@@ -1084,8 +1114,15 @@ mod tests {
         assert_eq!(info.revision, "");
         assert_eq!(info.server_id, "");
         assert_eq!(info.server_mods, 0);
-        assert_eq!(info.config_files, 0);
+        assert_eq!(info.config_files, None);
         assert_eq!(info.mods, 3);
+        // And stays unsaid on its way through the dialog and back.
+        let back = serde_json::to_value(&info).unwrap();
+        assert_eq!(back["configFiles"], serde_json::Value::Null);
+        assert_eq!(
+            serde_json::from_value::<PackInfo>(back).unwrap().config_files,
+            None
+        );
     }
 
     fn pack(
@@ -1111,9 +1148,10 @@ mod tests {
     #[test]
     fn a_pack_is_refused_unless_it_is_the_setup_the_player_approved() {
         let fabric = described("1.21.1", Loader::Fabric, "0.16.9");
-        check_matches(&fabric, &pack("1.21.1", Loader::Fabric, "0.16.9")).expect("the same setup");
+        check_matches(&fabric, &pack("1.21.1", Loader::Fabric, "0.16.9"), 0)
+            .expect("the same setup");
         let vanilla = described("1.21.1", Loader::Vanilla, "");
-        check_matches(&vanilla, &pack("1.21.1", Loader::Vanilla, ""))
+        check_matches(&vanilla, &pack("1.21.1", Loader::Vanilla, ""), 0)
             .expect("the same vanilla setup");
 
         for (what, approved, arrived) in [
@@ -1135,7 +1173,7 @@ mod tests {
                 pack("1.21.1", Loader::Fabric, "0.16.9"),
             ),
         ] {
-            let err = check_matches(approved, &arrived)
+            let err = check_matches(approved, &arrived, 0)
                 .expect_err(what)
                 .to_string();
             assert!(
@@ -1144,13 +1182,50 @@ mod tests {
             );
         }
 
-        let err = check_matches(&vanilla, &pack("1.21.1", Loader::Fabric, "0.16.9")).unwrap_err();
+        let err =
+            check_matches(&vanilla, &pack("1.21.1", Loader::Fabric, "0.16.9"), 0).unwrap_err();
         assert!(
             err.to_string().contains(
                 "it was Minecraft 1.21.1, and is now Minecraft 1.21.1 with Fabric 0.16.9"
             ),
             "{err}"
         );
+    }
+
+    /// Settings files nobody mentioned are refused, and nothing else about
+    /// their number is: not the same count, not a smaller one, and not any
+    /// count at all from a server whose Geode is too old to have said.
+    #[test]
+    fn a_pack_may_not_bring_more_settings_files_than_the_player_was_told_about() {
+        let arrived = pack("1.21.1", Loader::Fabric, "0.16.9");
+        let said = |count: Option<usize>| {
+            let mut info = described("1.21.1", Loader::Fabric, "0.16.9");
+            info.config_files = count;
+            info
+        };
+        for (told, brought) in [
+            (Some(0), 0),
+            (Some(3), 3),
+            (Some(3), 1),
+            (Some(3), 0),
+            (None, 0),
+            (None, 14),
+        ] {
+            check_matches(&said(told), &arrived, brought)
+                .unwrap_or_else(|e| panic!("told {told:?}, brought {brought}: {e}"));
+        }
+
+        let refused = |told: usize, brought: usize| {
+            check_matches(&said(Some(told)), &arrived, brought)
+                .expect_err("more than was said")
+                .to_string()
+        };
+        assert_eq!(
+            refused(0, 3),
+            "the server's pack changed since you looked (it said it sends no settings files, \
+             and now sends 3 settings files) — look it up again"
+        );
+        assert!(refused(1, 2).contains("it said it sends 1 settings file, and now sends 2"));
     }
 
     /// The frontend reads `existing` as `{ id, name }` or `null`, never absent.

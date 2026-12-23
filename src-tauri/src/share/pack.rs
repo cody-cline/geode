@@ -1698,7 +1698,50 @@ pub(crate) fn arrivals(
                 project,
             });
     };
+    each_file_brought(archive, manifest, |rel, off, project| add(rel, off, project))?;
 
+    for note in &manifest.files {
+        if let Some((kind, base, _)) = content_file(&note.path) {
+            if let Some(arrival) = found.get_mut(&(kind, base)) {
+                arrival.side = note.side;
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// How many settings files a server's pack writes into a player's instance:
+/// everything it brings that is not one of its mods, each path once.
+///
+/// What [`server_pack_info`] promises as `config_files`, counted off the pack
+/// that arrived so the two can be held to each other — see
+/// [`super::join::check_matches`]. Everything but a mod, rather than what lies
+/// under `config/`, because a client file lands wherever it likes, and because
+/// a pack bringing something the description has no word for should count
+/// against it and not slip past.
+///
+/// Blocking: it reads the zip.
+pub fn settings_brought(archive: &Path, manifest: &Manifest) -> Result<usize> {
+    let mut found: HashSet<String> = HashSet::new();
+    each_file_brought(archive, manifest, |rel, _, _| {
+        let a_mod = content_file(rel)
+            .is_some_and(|(kind, ..)| kind == instance::content::ContentKind::Mod);
+        if !a_mod {
+            found.insert(rel.to_string());
+        }
+    })?;
+    Ok(found.len())
+}
+
+/// Every file a server's pack puts in a player's instance, by the path it
+/// lands at, whether the pack has it turned off, and the project it names: the
+/// index entries a client installs, the references, and what it carries as
+/// bytes. One file named in two of those is handed over twice.
+fn each_file_brought(
+    archive: &Path,
+    manifest: &Manifest,
+    mut found: impl FnMut(&str, bool, Option<(String, String)>),
+) -> Result<()> {
     for file in instance::modpack::read_index(archive)?
         .into_iter()
         .flat_map(|index| index.files)
@@ -1716,26 +1759,18 @@ pub(crate) fn arrivals(
             .iter()
             .find_map(|url| crate::install::content::ids_from_modrinth_url(url))
             .map(|(project, _)| ("modrinth".to_string(), project));
-        add(&file.path, false, project);
+        found(&file.path, false, project);
     }
     for note in &manifest.files {
         if let Some(source) = &note.source {
             let project = (source.provider.clone(), source.project_id.clone());
-            add(&note.path, note.disabled, Some(project));
+            found(&note.path, note.disabled, Some(project));
         }
     }
     for rel in instance::modpack::carried_files(archive)? {
-        add(&rel, false, None);
+        found(&rel, false, None);
     }
-
-    for note in &manifest.files {
-        if let Some((kind, base, _)) = content_file(&note.path) {
-            if let Some(arrival) = found.get_mut(&(kind, base)) {
-                arrival.side = note.side;
-            }
-        }
-    }
-    Ok(found)
+    Ok(())
 }
 
 /// A pack path naming a content file directly inside its folder: the kind,
@@ -2762,7 +2797,7 @@ pub async fn server_pack_info(
             .filter(|side| **side == instance::jar::Side::Server)
             .count(),
         server_kind: server.kind.as_str().to_string(),
-        config_files: carried.len(),
+        config_files: Some(carried.len()),
         // The only thing a player asks about those files, answered here
         // rather than by naming the behaviour: a bool cannot fail to read the
         // way a policy name a newer Geode invented would, and a description
@@ -5776,7 +5811,7 @@ mod tests {
             info.config_kept,
             "a player is still told the server will replace what it sent once"
         );
-        assert_eq!(info.config_files, 1, "{info:?}");
+        assert_eq!(info.config_files, Some(1), "{info:?}");
         let manifest = {
             export_server(&paths, &server, dest.clone(), &Progress::silent("t")).await.unwrap();
             read_manifest(&dest).unwrap().unwrap()
@@ -5808,7 +5843,7 @@ mod tests {
         share.include_config = false;
         crate::server::share::save(&paths, &server.id, &share).await.unwrap();
         let info = server_pack_info(&paths, &server).await.unwrap();
-        assert_eq!((info.config_files, info.config_kept), (0, false), "{info:?}");
+        assert_eq!((info.config_files, info.config_kept), (Some(0), false), "{info:?}");
     }
 
     /// Changing a config file the server replaces still reaches every player,
@@ -6061,7 +6096,7 @@ mod tests {
                 server_kind: "fabric".into(),
                 // This server does not send config, so no settings file is on
                 // its way even though `run/config` has one in it.
-                config_files: 0,
+                config_files: Some(0),
                 config_kept: false,
                 config_pushed: false,
                 revision: info.revision.clone(),
@@ -6079,6 +6114,97 @@ mod tests {
         let dest = paths.root.join("server.geodepack");
         export_server(&paths, &server, dest.clone(), &Progress::silent("t")).await.unwrap();
         assert_eq!(info.mods, mods_in(&dest));
+    }
+
+    /// The settings files a player is told about and the ones counted off the
+    /// pack that arrives are one number, whatever the server sends and wherever
+    /// each lands. A join is refused when the second is larger, so a pack that
+    /// counted higher than its own description would be a server nobody could
+    /// join.
+    #[tokio::test]
+    async fn a_pack_brings_the_settings_files_its_description_counted() {
+        let (scratch, mut server) = server_fixture("settings-agree", true).await;
+        let paths = scratch.paths.clone();
+        add_client_mods(&paths, &mut server).await;
+        let run = paths.server_run(&server.id);
+        for file in [
+            "config/nested/deep.toml",
+            "client-files/options.txt",
+            "client-files/config/client.toml",
+            "client-files/resourcepacks/faithful.zip",
+        ] {
+            let path = run.join(file);
+            tokio::fs::create_dir_all(path.parent().unwrap()).await.unwrap();
+            tokio::fs::write(path, b"x").await.unwrap();
+        }
+        let agree = |what: &'static str| {
+            let (paths, server) = (paths.clone(), server.clone());
+            async move {
+                let info = server_pack_info(&paths, &server).await.unwrap();
+                let dest = pack_now(&paths, &server, "settings-agree").await;
+                let manifest = read_manifest(&dest).unwrap().unwrap();
+                let brought = settings_brought(&dest, &manifest).unwrap();
+                assert_eq!(info.config_files, Some(brought), "{what}");
+                brought
+            }
+        };
+        assert_eq!(agree("the config folder whole").await, 2);
+        pick(
+            &paths,
+            &server.id,
+            &[
+                ("config/nested/deep.toml", Policy::Merge),
+                ("client-files/options.txt", Policy::ShipOnce),
+                ("client-files/config/client.toml", Policy::ShipOnce),
+                ("client-files/resourcepacks/faithful.zip", Policy::Enforce),
+            ],
+        )
+        .await;
+        assert_eq!(agree("a file picked from everywhere one can be").await, 4);
+        let mut share = crate::server::share::load(&paths, &server.id)
+            .await
+            .unwrap()
+            .unwrap();
+        share.include_config = false;
+        crate::server::share::save(&paths, &server.id, &share).await.unwrap();
+        assert_eq!(agree("no settings at all, and mods of every kind").await, 0);
+
+        // A pack Geode would not write cannot hide one: named by the index
+        // rather than carried, zipped with backslashes, or in a mods folder
+        // under a name no loader reads. One path twice is one file, and what
+        // the index says no client installs is none.
+        let dest = pack_now(&paths, &server, "settings-hidden").await;
+        let manifest = read_manifest(&dest).unwrap().unwrap();
+        let entry = |path: &str, client: &str| {
+            serde_json::json!({
+                "path": path,
+                "hashes": { "sha1": "0" },
+                "env": { "client": client, "server": "required" },
+                "downloads": ["https://cdn.modrinth.com/data/P/versions/V/x.toml"],
+            })
+        };
+        let index = serde_json::json!({
+            "formatVersion": 1, "game": "minecraft", "versionId": "1", "name": "S",
+            "files": [
+                entry("config/indexed.toml", "required"),
+                entry("config/never.toml", "unsupported"),
+                entry("mods/a.jar", "required"),
+            ],
+            "dependencies": { "minecraft": "1.21.1" }
+        });
+        let hidden = paths.root.join("hidden.geodepack");
+        write_pack(
+            &hidden,
+            &index,
+            &manifest,
+            &[
+                ("overrides/config/indexed.toml", b"x"),
+                ("client-overrides\\config\\windows.toml", b"x"),
+                ("overrides/mods/notes.txt", b"x"),
+                ("overrides/config/empty/", b""),
+            ],
+        );
+        assert_eq!(settings_brought(&hidden, &manifest).unwrap(), 3);
     }
 
     /// Config was the one thing a player received — and kept receiving on every
@@ -6103,7 +6229,7 @@ mod tests {
 
         // `config/secret.toml` and `config/nested/deep.toml`. Not the link.
         let info = server_pack_info(&paths, &server).await.unwrap();
-        assert_eq!(info.config_files, 2, "a link under config/ was counted");
+        assert_eq!(info.config_files, Some(2), "a link under config/ was counted");
 
         // What the link points at is not a file the pack sends, so changing it
         // tells no player to update either.
@@ -6111,7 +6237,7 @@ mod tests {
             .await
             .unwrap();
         let unmoved = server_pack_info(&paths, &server).await.unwrap();
-        assert_eq!(unmoved.config_files, 2);
+        assert_eq!(unmoved.config_files, Some(2));
         assert_eq!(
             unmoved.revision, info.revision,
             "a link's target moved the revision"
@@ -6122,7 +6248,7 @@ mod tests {
             .await
             .unwrap();
         let moved = server_pack_info(&paths, &server).await.unwrap();
-        assert_eq!(moved.config_files, 2);
+        assert_eq!(moved.config_files, Some(2));
         assert_ne!(
             moved.revision, info.revision,
             "a nested config file left the revision alone"
@@ -6132,7 +6258,7 @@ mod tests {
         // nothing to tell a player about.
         crate::server::share::stop(&paths, &server.id).await.unwrap();
         let stopped = server_pack_info(&paths, &server).await.unwrap();
-        assert_eq!(stopped.config_files, 0);
+        assert_eq!(stopped.config_files, Some(0));
     }
 
     /// Every mod a pack brings, however it brings it: indexed, referenced, or
@@ -6265,12 +6391,14 @@ mod tests {
         // is coming is what the pack holds — links and strays in neither.
         assert_eq!(
             info.config_files,
-            entries(&dest)
-                .iter()
-                .filter(|name| name.starts_with("overrides/config/"))
-                .count(),
+            Some(
+                entries(&dest)
+                    .iter()
+                    .filter(|name| name.starts_with("overrides/config/"))
+                    .count()
+            ),
         );
-        assert_eq!(info.config_files, 2);
+        assert_eq!(info.config_files, Some(2));
     }
 
     /// A picture is remembered by file name, and the record holding the name can
@@ -6424,8 +6552,8 @@ mod tests {
         // The count the join preview promises is the number of files in the
         // zip, because one function answered both.
         let info = server_pack_info(&paths, &server).await.unwrap();
-        assert_eq!(info.config_files, 1);
-        assert_eq!(info.config_files, settings_in(&picked).len());
+        assert_eq!(info.config_files, Some(1));
+        assert_eq!(info.config_files, Some(settings_in(&picked).len()));
         let before = info.revision;
 
         // And a picked file that is no longer there to send stops travelling,
@@ -6446,7 +6574,7 @@ mod tests {
             picker.refused[0].why
         );
         let info = server_pack_info(&paths, &server).await.unwrap();
-        assert_eq!(info.config_files, 0);
+        assert_eq!(info.config_files, Some(0));
         assert_ne!(info.revision, before);
     }
 
@@ -6513,7 +6641,7 @@ mod tests {
                 "overrides/mods/server-side.jar",
             ],
         );
-        assert_eq!(server_pack_info(&paths, &server).await.unwrap().config_files, 0);
+        assert_eq!(server_pack_info(&paths, &server).await.unwrap().config_files, Some(0));
 
         let picker = settings_picker(&paths, &server.id).await.unwrap();
         assert_eq!(
@@ -6619,7 +6747,7 @@ mod tests {
         assert_eq!(settings_in(&dest), vec!["options.txt"]);
         assert_eq!(
             server_pack_info(&paths, &server).await.unwrap().config_files,
-            1
+            Some(1)
         );
         let picker = settings_picker(&paths, &server.id).await.unwrap();
         assert_eq!(

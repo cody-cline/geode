@@ -1078,10 +1078,21 @@ test("a player is told the server sends settings files, and what happens to them
   assert.match(one.title, /1 settings file\b/);
   assert.doesNotMatch(one.title, /files/);
 
-  // A server that sends none, and an admin on a Geode too old to say, both
-  // say nothing at all rather than reassuring a player about a folder that is
-  // not coming.
+  // A server that sends none says nothing at all rather than reassuring a
+  // player about a folder that is not coming.
   assert.equal(settingsLine(described(null, "1.21.1", 0)), null);
+});
+
+test("a server too old to say whether it sends settings files is not read as sending none", () => {
+  // Rust hands over null for a description without the field. Read as none,
+  // the dialog would promise a player something nobody said — and the import,
+  // which refuses a pack that breaks that promise, holds this one to nothing.
+  const unsaid = described(null, "1.21.1", null);
+  assert.equal(settingsFact(unsaid), "Not said");
+  const line = settingsLine(unsaid);
+  assert.match(line.title, /did not say/);
+  assert.match(line.detail, /too old to tell you/);
+  assert.match(line.detail, /arrive in place of yours/);
 });
 
 test("a server that lets players keep their settings is not described as replacing them", () => {
