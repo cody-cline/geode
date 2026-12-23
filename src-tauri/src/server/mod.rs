@@ -845,26 +845,34 @@ fn level_name(declared: Option<&str>) -> String {
 /// exception that matters: a server reads datapacks from *inside its world*,
 /// not from the run root. Putting them in `run/datapacks` would create a folder
 /// the server never looks at — files that appear installed and do nothing.
+///
+/// That one can be refused. The world's name is a path to Minecraft, so it can
+/// name a folder outside the server, and what is installed, removed and listed
+/// here follows it there. Nor is it taken for `world` when it cannot be read or
+/// used, for the reason above.
 pub async fn content_dir(
     paths: &Paths,
     id: &str,
     kind: crate::instance::content::ContentKind,
-) -> std::path::PathBuf {
+) -> Result<std::path::PathBuf> {
     let run = paths.server_run(id);
     if kind != crate::instance::content::ContentKind::DataPack {
-        return run.join(kind.folder());
+        return Ok(run.join(kind.folder()));
     }
 
     let declared = properties::read(paths, id)
-        .await
-        .ok()
-        .and_then(|props| {
-            props
-                .into_iter()
-                .find(|p| p.key == "level-name")
-                .map(|p| p.value)
-        });
-    run.join(level_name(declared.as_deref())).join(kind.folder())
+        .await?
+        .into_iter()
+        .find(|p| p.key == "level-name")
+        .map(|p| p.value);
+    let world = level_name(declared.as_deref());
+    if !crate::paths::is_safe_relative(std::path::Path::new(&world)) {
+        return Err(Error::msg(format!(
+            "this server keeps its world outside its own folder (level-name is “{world}”), so \
+             Geode leaves its datapacks alone"
+        )));
+    }
+    Ok(run.join(world).join(kind.folder()))
 }
 
 /// How many content files this server holds, across every folder it has.
@@ -896,7 +904,9 @@ pub async fn content_count(paths: &Paths, id: &str) -> usize {
         ContentKind::ClientMod,
         ContentKind::DataPack,
     ] {
-        total += count_in(&content_dir(paths, id, kind).await, kind).await;
+        if let Ok(dir) = content_dir(paths, id, kind).await {
+            total += count_in(&dir, kind).await;
+        }
     }
     total
 }
@@ -956,7 +966,7 @@ pub(crate) async fn install_one(
 
     crate::install::content::install_into(
         client,
-        &content_dir(paths, &server.id, kind).await,
+        &content_dir(paths, &server.id, kind).await?,
         &mut server.content,
         best,
         kind,
@@ -997,8 +1007,8 @@ pub async fn move_mod(
     } else {
         (ContentKind::ClientMod, ContentKind::Mod)
     };
-    let from_dir = content_dir(paths, &server.id, from).await;
-    let to_dir = content_dir(paths, &server.id, to).await;
+    let from_dir = content_dir(paths, &server.id, from).await?;
+    let to_dir = content_dir(paths, &server.id, to).await?;
 
     // The other folder may have this mod under its name, or under another
     // name as the same project, such as a library a mod there brought in at a
@@ -1169,7 +1179,7 @@ async fn a_mod_to_choose_about(
     // Keyed on the enabled name, as every record is, while the file itself may
     // be on disk under either.
     let base = strip_disabled(file).0.to_string();
-    let dir = content_dir(paths, &server.id, kind).await;
+    let dir = content_dir(paths, &server.id, kind).await?;
     for name in [base.clone(), disabled_name(&base)] {
         if tokio::fs::symlink_metadata(dir.join(name)).await.is_ok() {
             return Ok(base);
@@ -1249,7 +1259,7 @@ pub async fn listed_client_only(
     if !server.takes_mods() {
         return Ok(Vec::new());
     }
-    let dir = content_dir(paths, &server.id, ContentKind::Mod).await;
+    let dir = content_dir(paths, &server.id, ContentKind::Mod).await?;
     let items =
         crate::instance::content::list_in(&dir, &server.content, ContentKind::Mod, jars).await?;
     Ok(items
@@ -1287,8 +1297,12 @@ pub async fn move_client_only_mods(paths: &Paths, server: &mut Server) -> Vec<St
     if !server.takes_mods() {
         return Vec::new();
     }
-    let dir = content_dir(paths, &server.id, ContentKind::Mod).await;
-    let client_dir = content_dir(paths, &server.id, ContentKind::ClientMod).await;
+    let (Ok(dir), Ok(client_dir)) = (
+        content_dir(paths, &server.id, ContentKind::Mod).await,
+        content_dir(paths, &server.id, ContentKind::ClientMod).await,
+    ) else {
+        return Vec::new();
+    };
     let client_only = tokio::task::spawn_blocking(move || {
         if !std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
             return Vec::new();
@@ -1486,6 +1500,41 @@ mod tests {
         assert_eq!(level_name(Some(" hardcore ")), "hardcore");
     }
 
+    /// The name is one a mod, a transferred server or a host's API can set,
+    /// and a server takes it as a path. Its Content tab removes and overwrites
+    /// files wherever this points, which has to be inside the server.
+    #[tokio::test]
+    async fn a_world_outside_the_server_is_nowhere_geode_puts_a_datapack() {
+        use crate::instance::content::ContentKind;
+
+        let scratch = Scratch::new("server-level-name");
+        let paths = scratch.paths.clone();
+        let run = paths.server_run("survival");
+        std::fs::create_dir_all(run.join("mods")).unwrap();
+        std::fs::write(run.join("mods/lithium.jar"), b"").unwrap();
+        let named = |name: &str| {
+            std::fs::write(run.join("server.properties"), format!("level-name={name}\n")).unwrap()
+        };
+
+        for name in ["../../creative/run/world", "/srv/world", "worlds/../../world"] {
+            named(name);
+            let said = content_dir(&paths, "survival", ContentKind::DataPack)
+                .await
+                .expect_err(name)
+                .to_string();
+            assert!(said.contains(name), "{said}");
+            // The rest of the server's content has nothing to do with it.
+            assert_eq!(content_count(&paths, "survival").await, 1);
+        }
+
+        // Minecraft takes more than one folder here, so Geode does.
+        named("worlds/survival");
+        assert_eq!(
+            content_dir(&paths, "survival", ContentKind::DataPack).await.unwrap(),
+            run.join("worlds/survival/datapacks")
+        );
+    }
+
     #[test]
     fn a_forge_server_is_installed_even_though_it_has_no_jar() {
         let mut forge = Server::new("F".into(), ServerKind::Forge, "1.20.1".into());
@@ -1657,7 +1706,7 @@ mod tests {
         let scratch = scratch("side-by-hand");
         let paths = scratch.paths.clone();
         let mut server = Server::new("Survival".into(), ServerKind::Fabric, "1.21.1".into());
-        let dir = content_dir(&paths, &server.id, ContentKind::Mod).await;
+        let dir = content_dir(&paths, &server.id, ContentKind::Mod).await.unwrap();
         tokio::fs::create_dir_all(&dir).await.unwrap();
         tokio::fs::write(dir.join("anticheat.jar"), fabric_jar("anticheat", "*"))
             .await
@@ -1710,7 +1759,7 @@ mod tests {
         let scratch = scratch("side-cleared");
         let paths = scratch.paths.clone();
         let mut server = Server::new("Survival".into(), ServerKind::Fabric, "1.21.1".into());
-        let dir = content_dir(&paths, &server.id, ContentKind::Mod).await;
+        let dir = content_dir(&paths, &server.id, ContentKind::Mod).await.unwrap();
         tokio::fs::create_dir_all(&dir).await.unwrap();
         tokio::fs::write(dir.join("spark.jar.disabled"), b"off but installed")
             .await
@@ -1761,7 +1810,7 @@ mod tests {
         let scratch = scratch("offer-client-only");
         let paths = scratch.paths.clone();
         let mut server = Server::new("Survival".into(), ServerKind::Fabric, "1.21.1".into());
-        let dir = content_dir(&paths, &server.id, ContentKind::Mod).await;
+        let dir = content_dir(&paths, &server.id, ContentKind::Mod).await.unwrap();
         tokio::fs::create_dir_all(&dir).await.unwrap();
         for (file, environment) in [
             ("zoom.jar", "*"),
@@ -1831,7 +1880,7 @@ mod tests {
         let paths = scratch.paths.clone();
         let mut server = Server::new("Survival".into(), ServerKind::Fabric, "1.21.1".into());
         server.content = vec![record("spark.jar", "modrinth", "SPARK")];
-        let dir = content_dir(&paths, &server.id, ContentKind::Mod).await;
+        let dir = content_dir(&paths, &server.id, ContentKind::Mod).await.unwrap();
         tokio::fs::create_dir_all(&dir).await.unwrap();
         tokio::fs::write(dir.join("spark.jar"), b"the admin's own build")
             .await
@@ -1872,7 +1921,7 @@ mod tests {
         let paths = scratch.paths.clone();
         let mut server = Server::new("Survival".into(), ServerKind::Fabric, "1.21.1".into());
         server.content = vec![record("spark-1.jar", "modrinth", "SPARK")];
-        let dir = content_dir(&paths, &server.id, ContentKind::Mod).await;
+        let dir = content_dir(&paths, &server.id, ContentKind::Mod).await.unwrap();
         tokio::fs::create_dir_all(&dir).await.unwrap();
         tokio::fs::write(dir.join("spark-1.jar"), b"the admin's own build")
             .await
@@ -1921,7 +1970,7 @@ mod tests {
         let paths = scratch.paths.clone();
         let mut server = Server::new("Survival".into(), ServerKind::Fabric, "1.21.1".into());
         server.content = vec![record("spark.jar", "modrinth", "SPARK")];
-        let dir = content_dir(&paths, &server.id, ContentKind::Mod).await;
+        let dir = content_dir(&paths, &server.id, ContentKind::Mod).await.unwrap();
         tokio::fs::create_dir_all(&dir).await.unwrap();
         tokio::fs::write(dir.join("spark.jar"), b"a profiler, listed client-only")
             .await

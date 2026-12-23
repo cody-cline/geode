@@ -694,7 +694,10 @@ async fn content(host: &Arc<Host>, id: &str, kind: &str) -> Response<Body> {
         Ok(server) => server,
         Err(e) => return refused(e),
     };
-    let dir = server::content_dir(&host.state.paths, id, kind).await;
+    let dir = match server::content_dir(&host.state.paths, id, kind).await {
+        Ok(dir) => dir,
+        Err(e) => return refused(e),
+    };
     match crate::instance::content::list_in(&dir, &server.content, kind, &host.state.jars).await {
         Ok(items) => json(StatusCode::OK, &items),
         Err(e) => refused(e),

@@ -2397,7 +2397,7 @@ mod tests {
         server.settings.auto_restart = true;
         server.save(&paths).await.unwrap();
 
-        let mods = super::super::content_dir(&paths, &server.id, ContentKind::Mod).await;
+        let mods = super::super::content_dir(&paths, &server.id, ContentKind::Mod).await.unwrap();
         tokio::fs::create_dir_all(&mods).await.unwrap();
         tokio::fs::write(mods.join("minimap.jar"), fabric_jar("minimap", "client"))
             .await
@@ -2428,7 +2428,7 @@ mod tests {
         );
 
         let client_mods =
-            super::super::content_dir(&paths, &server.id, ContentKind::ClientMod).await;
+            super::super::content_dir(&paths, &server.id, ContentKind::ClientMod).await.unwrap();
         assert!(
             client_mods.join("minimap.jar").is_file(),
             "a restart has to move client-only mods out of the way, as a start does"
