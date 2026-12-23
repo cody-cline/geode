@@ -81,6 +81,24 @@ async fn put_in_place(
         meta::Source::Build(builder) => {
             progress.advance(1, &builder.jar.file_name).await;
 
+            let workspace = match builder.workspace {
+                Some(name) => paths.cache().join(name),
+                None => run.clone(),
+            };
+            // One at a time in one folder, which every Spigot build shares, and
+            // which a start putting this server's software back shares with an
+            // install somebody asked for. Said if there is a wait, because the
+            // one ahead can be a quarter of an hour.
+            let mut turn = std::pin::pin!(crate::net::turn(&workspace));
+            let soon = tokio::time::timeout(std::time::Duration::from_secs(1), &mut turn);
+            let _turn = match soon.await {
+                Ok(turn) => turn,
+                Err(_) => {
+                    progress.stage("Waiting for another build to finish", 0).await;
+                    turn.await
+                }
+            };
+
             // The Java that runs the *tool*, which is not always the Java the
             // finished server will use. BuildTools names a range it insists on
             // and stops rather than trying, and it compiles, so it needs a JDK.
@@ -90,11 +108,6 @@ async fn put_in_place(
                     crate::java::ensure(client, paths, java_major.unwrap_or(21), None, progress)
                         .await?
                 }
-            };
-
-            let workspace = match builder.workspace {
-                Some(name) => paths.cache().join(name),
-                None => run.clone(),
             };
 
             if builder.preflight == meta::Preflight::BuildTools {
@@ -240,6 +253,69 @@ mod tests {
         server.save_if_present(&paths).await.unwrap();
         let after = load(&paths, &server.id).await.unwrap();
         assert_eq!((after.settings.memory_mb, after.last_started), (8192, Some(7)));
+    }
+
+    /// Every Spigot build uses one folder in the cache, whichever server it is
+    /// for, and an installer run by a start uses the same one as an installer
+    /// run by hand. Two at once were two BuildTools checking out different
+    /// versions of one repository under each other.
+    ///
+    /// The `java` here says in that folder when it began and when it was done.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn two_builds_in_one_folder_take_turns() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let scratch = crate::paths::Scratch::new("install-together");
+        let paths = &scratch.paths;
+        let runtime = paths.java().join("fake");
+        std::fs::create_dir_all(runtime.join("bin")).unwrap();
+        let java = runtime.join("bin/java");
+        let script = "#!/bin/sh\necho 'openjdk version \"9998.0.1\"' >&2\n\
+                      [ \"$1\" = -jar ] || exit 0\n\
+                      echo began >> log; sleep 0.3; touch \"$3\"; echo done >> log\n";
+        std::fs::write(&java, script).unwrap();
+        std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // A process another test is starting right now may hold a copy of the
+        // handle that wrote this, and a file open for writing cannot be run.
+        let mut tried = tokio::process::Command::new(&java);
+        crate::childenv::keep_geodes_own_out(&mut tried);
+        while tried.status().await.is_err() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        // Already in the cache, so nothing is asked of the network.
+        std::fs::create_dir_all(paths.cache()).unwrap();
+        std::fs::write(paths.cache().join("Tool.jar"), b"tool").unwrap();
+
+        let build = |name: &'static str| async move {
+            let kind = ServerKind::Spigot;
+            let mut server =
+                crate::server::create(paths, name.into(), kind, "1.21.1".into()).await.unwrap();
+            let source = meta::Source::Build(Box::new(meta::Builder {
+                jar: meta::ServerJar {
+                    url: "http://127.0.0.1:1/Tool.jar".into(),
+                    file_name: "Tool.jar".into(),
+                    sha1: None,
+                    sha256: None,
+                    size: None,
+                    build: "1".into(),
+                },
+                args: vec!["{run}/built.jar".into()],
+                workspace: Some("workspace"),
+                jdk: None,
+                heap_mb: None,
+                preflight: meta::Preflight::None,
+                produces: meta::Produces::Jar("built.jar".into()),
+                stage: "Building",
+            }));
+            let quiet = Progress::silent("test");
+            put_in_place(&crate::net::client(), paths, &mut server, source, Some(9998), &quiet).await
+        };
+        let (first, second) = tokio::join!(build("Survival"), build("Creative"));
+        first.unwrap();
+        second.unwrap();
+        let log = std::fs::read_to_string(paths.cache().join("workspace/log")).unwrap();
+        assert_eq!(log.lines().collect::<Vec<_>>(), ["began", "done", "began", "done"]);
     }
 
     /// Nobody waits for an install before deciding against the server, and the
