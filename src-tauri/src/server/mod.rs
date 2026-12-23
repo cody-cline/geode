@@ -1533,6 +1533,14 @@ mod tests {
             content_dir(&paths, "survival", ContentKind::DataPack).await.unwrap(),
             run.join("worlds/survival/datapacks")
         );
+
+        // Nor is a name nobody could read taken for `world`, which would be a
+        // folder this server never looks in.
+        std::fs::remove_file(run.join("server.properties")).unwrap();
+        std::fs::create_dir(run.join("server.properties")).unwrap();
+        content_dir(&paths, "survival", ContentKind::DataPack)
+            .await
+            .expect_err("it went to the default world");
     }
 
     #[test]

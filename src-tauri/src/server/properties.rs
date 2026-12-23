@@ -90,8 +90,9 @@ fn without_javas_escapes(value: &str) -> String {
 /// The character the `\uXXXX` at the front of `text` names, and how long it is
 /// written: one of them, or two for a character outside the first 65,536.
 ///
-/// `None` for one that names an ASCII character. Those are not Java's doing,
-/// and undoing `\u000A` would put a line break in the middle of a value.
+/// `None` for one that names an ASCII character. Java writes those only for
+/// control characters, which nobody could see here, and undoing `\u000A` would
+/// put a line break in the middle of a value.
 fn numbered(text: &str) -> Option<(char, usize)> {
     let unit = |at: usize| {
         let digits = text.get(at..at + 6)?.strip_prefix("\\u")?;
@@ -581,6 +582,9 @@ max-players=20
         // the start of the escape its second half looks like.
         assert_eq!(of("motd=one\\ntwo"), "one\\ntwo");
         assert_eq!(of("motd=a\\\\u00E9"), "a\\\\u00E9");
+        // So is a control character, by number: undone, this line break would
+        // end the value where it stands.
+        assert_eq!(of("motd=a\\u000Aop=b\\u001Bc"), "a\\u000Aop=b\\u001Bc");
         // Nor is anything that is only shaped like one.
         assert_eq!(of("motd=\\u00G9 \\u+0E9 \\uD83D \\u00"), "\\u00G9 \\u+0E9 \\uD83D \\u00");
     }
