@@ -408,6 +408,19 @@ fn named(dir: PathBuf, name: &str) -> PathBuf {
     }
 }
 
+/// How a file on disk goes into a zip Geode writes.
+///
+/// An entry that will pass 4 GiB has to say so before its first byte, or the
+/// writer stops there and drops it. Said from a little under that, because a
+/// file that will not shrink comes out slightly bigger than it went in, and one
+/// in a running server can grow while it is read.
+pub fn zip_entry(file: &Path) -> zip::write::FileOptions<'static, ()> {
+    let size = std::fs::metadata(file).map_or(0, |meta| meta.len());
+    zip::write::FileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .large_file(size > 4_000_000_000)
+}
+
 /// Reject path components that would escape the destination directory.
 /// Used when extracting archives we did not create (mrpacks, natives, JREs).
 ///

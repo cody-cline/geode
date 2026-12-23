@@ -2450,7 +2450,10 @@ pub(super) fn lay_out(
                 unnameable.push(rel.to_string_lossy().to_string());
                 continue;
             };
-            zip.start_file(format!("{root}/{}", shown.replace('\\', "/")), options)?;
+            zip.start_file(
+                format!("{root}/{}", shown.replace('\\', "/")),
+                crate::paths::zip_entry(&path),
+            )?;
             let mut source = std::fs::File::open(&path)?;
             std::io::copy(&mut source, &mut zip)?;
         }

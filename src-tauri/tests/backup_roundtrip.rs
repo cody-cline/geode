@@ -220,3 +220,49 @@ async fn a_server_with_no_files_cannot_be_backed_up() {
 
     let _ = tokio::fs::remove_dir_all(&paths.root).await;
 }
+
+/// A zip entry has to be told beforehand that it will pass 4 GiB. One that was
+/// not is cut off there and dropped, and a server's backup goes on without a
+/// file it cannot read, so the backup said nothing of what it had left out.
+#[tokio::test]
+#[ignore = "writes 13 GB to the temporary directory; build it optimised"]
+async fn a_file_over_four_gigabytes_comes_back() {
+    use std::io::{Read, Write};
+
+    let paths = scratch("huge");
+    populate(&paths, "srv").await;
+    let huge = paths.server_run("srv").join("plugins/database.db");
+    // Too far apart for deflate to find the repeats, so it does not shrink.
+    let mut block = vec![0u8; 1 << 20];
+    getrandom::fill(&mut block).unwrap();
+    let blocks = 4200;
+    let mut file = std::fs::File::create(&huge).unwrap();
+    for _ in 0..blocks {
+        file.write_all(&block).unwrap();
+    }
+    drop(file);
+
+    let info = backup::create(&paths, &ServerRegistry::default(), "srv", &Progress::silent("test"))
+        .await
+        .expect("backup");
+    std::fs::remove_file(&huge).unwrap();
+    backup::restore(
+        &paths,
+        &ServerRegistry::default(),
+        "srv",
+        &info.name,
+        &Progress::silent("test"),
+    )
+    .await
+    .expect("restore");
+
+    let mut back = std::fs::File::open(&huge).expect("the file was left out of the backup");
+    let mut read = vec![0u8; block.len()];
+    for n in 0..blocks {
+        back.read_exact(&mut read).unwrap();
+        assert!(read == block, "block {n} came back different");
+    }
+    assert_eq!(back.read(&mut read).unwrap(), 0, "it came back longer");
+
+    let _ = std::fs::remove_dir_all(&paths.root);
+}

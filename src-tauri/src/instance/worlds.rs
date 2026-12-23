@@ -796,8 +796,6 @@ async fn archive(
     tokio::task::spawn_blocking(move || -> Result<()> {
         let file = std::fs::File::create(&part_for_write)?;
         let mut zip = zip::ZipWriter::new(file);
-        let options: zip::write::FileOptions<'_, ()> =
-            zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
 
         let mut stack = vec![world.clone()];
         while let Some(current) = stack.pop() {
@@ -816,7 +814,10 @@ async fn archive(
                 // Entries are named relative to the world, not to `saves/`, so
                 // a restore can put the world back under whichever folder it
                 // is asked for.
-                zip.start_file(rel.to_string_lossy().replace('\\', "/"), options)?;
+                zip.start_file(
+                    rel.to_string_lossy().replace('\\', "/"),
+                    crate::paths::zip_entry(&path),
+                )?;
                 // Strict, where `server::backup::create` skips a file it
                 // cannot read. That tolerance is for a *running* server, whose
                 // world is being written as it is archived — a torn read there

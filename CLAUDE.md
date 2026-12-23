@@ -146,11 +146,13 @@ gated by `tsc` alone, which is strict (`noUnusedLocals`,
 on its own serves a UI with no backend to talk to, which is why the palette
 page at `?palette` exists.
 
-Integration tests live in `src-tauri/tests/`. Three of the files run offline in a
-normal `cargo test` — `backup_roundtrip.rs` (five tests that write and restore a
-real zip), `header_wire_format.rs` (one that proves a bcrypt CurseForge key
-reaches the socket unmangled) and `curseforge_fingerprints.rs` (24 that pin
-what a fingerprint lookup puts on the wire). All three serve themselves from a
+Integration tests live in `src-tauri/tests/`. Three of the files run offline in
+a normal `cargo test` — `backup_roundtrip.rs` (five tests that write and
+restore a real zip, and an ignored sixth that does it with a file over 4 GiB),
+`header_wire_format.rs` (one that proves a bcrypt CurseForge key reaches the
+socket unmangled) and `curseforge_fingerprints.rs` (24 that pin what a
+fingerprint lookup puts on the wire).
+All three serve themselves from a
 `TcpListener` on localhost or a scratch directory; none reaches a real API. The
 fourteen `live_*` files hold 97 tests, all but two `#[ignore]`d (`live_launch.rs`
 has two offline ones, for how it judges a log and stops what it started) because

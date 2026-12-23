@@ -298,8 +298,6 @@ pub async fn create(
     let (part_for_write, dest_for_write) = (part.clone(), dest.clone());
     tokio::task::spawn_blocking(move || -> Result<()> {
         let mut zip = zip::ZipWriter::new(file);
-        let options: zip::write::FileOptions<'_, ()> =
-            zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
 
         let mut stack = vec![run.clone()];
         while let Some(current) = stack.pop() {
@@ -319,7 +317,7 @@ pub async fn create(
                     continue;
                 }
                 let name = rel.to_string_lossy().replace('\\', "/");
-                zip.start_file(name, options)?;
+                zip.start_file(name, crate::paths::zip_entry(&path))?;
                 // A world file being written as we read it is a torn read, not
                 // a failure: skip it rather than abandoning the whole backup.
                 if let Ok(mut source) = std::fs::File::open(&path) {
