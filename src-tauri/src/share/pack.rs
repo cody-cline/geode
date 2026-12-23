@@ -81,8 +81,11 @@ pub async fn manifest_for(
 }
 
 /// Where a picture goes in the zip, when the file it names is really there.
+///
+/// There, in the media folder: a name that reaches anywhere else is no picture
+/// of this pack's, whatever it finds — see [`crate::paths::media_file`].
 fn artwork(media: &Path, name: Option<&String>) -> Option<String> {
-    name.filter(|name| media.join(name).is_file())
+    name.filter(|name| crate::paths::media_file(media, name).is_some_and(|file| file.is_file()))
         .map(|name| media_entry(name))
 }
 
@@ -305,13 +308,14 @@ async fn extras_from(
         (manifest.icon.as_ref(), icon),
         (manifest.banner.as_ref(), banner),
     ] {
+        let source = source.and_then(|name| crate::paths::media_file(media, name));
         let (Some(entry), Some(source)) = (entry, source) else {
             continue;
         };
         // Artwork is the one thing that is always embedded rather than linked.
         // It is small, it is the author's own, and a pack that arrives without
         // its picture looks broken.
-        if let Ok(bytes) = tokio::fs::read(media.join(source)).await {
+        if let Ok(bytes) = tokio::fs::read(source).await {
             extras.push((entry.clone(), bytes));
         }
     }
@@ -491,15 +495,19 @@ pub fn apply(manifest: &Manifest, instance: &mut Instance) {
     if personal && p.fullscreen.is_some() {
         instance.overrides.fullscreen = p.fullscreen;
     }
-    if manifest.source.is_some() {
-        instance.pack = manifest.source.clone();
+    if let Some(source) = &manifest.source {
+        instance.pack = Some(source.clone().with_its_providers_links());
     }
     // Not a launcher setting and not the player's to choose: it is how far
     // this instance has caught up with the sender's settings pushes, and the
     // files this pack just wrote whole are the ones it names. Without it they
     // would be written whole again on the next update, over whatever the
     // player had changed in the meantime.
-    if let Some(settings) = &manifest.settings {
+    //
+    // Off the checked half, as everything else that acts on one is: a half
+    // refused for what it holds has no number worth keeping either, and one
+    // too high to be real would read as caught up with every push to come.
+    if let (Some(settings), _) = settings_half(Some(manifest)) {
         instance.settings_at = Some(settings.at);
     }
     // A Java path is never carried, so there is nothing to apply and nothing
@@ -562,9 +570,12 @@ fn landings(
 /// pack instead would cost the recipient every mod in it over a list they
 /// cannot see, and trimming it would apply half of what a stranger sent.
 ///
-/// Geode cannot build a half this refuses — `settings::push::push` checks the
-/// same ceilings before writing one — so a refusal here means the pack came
-/// from something else.
+/// Nothing an admin can save makes a half this refuses —
+/// `settings::push::push` and the picker's
+/// [`ServerShare::pick`](crate::server::share::ServerShare::pick) check the
+/// same ceilings before either writes, and [`never_nameable`] keeps out a path
+/// it would not accept — so a refusal here means the pack came from something
+/// else.
 fn settings_half(manifest: Option<&Manifest>) -> (Option<&Settings>, Vec<String>) {
     let Some(half) = manifest.and_then(|m| m.settings.as_ref()) else {
         return (None, Vec::new());
@@ -1124,9 +1135,10 @@ pub async fn update(
     //
     // Nothing of it moves while the player keeps the server's settings off:
     // none of it was written, so a number saying it had been would lose the
-    // whole backlog the moment they turned it back on.
+    // whole backlog the moment they turned it back on. Nor for a half that was
+    // refused: nothing it says was used, and that number is part of it.
     if allowed {
-        if let Some(settings) = &manifest.settings {
+        if let Some(settings) = half {
             instance.settings_at = Some(settings.at);
         }
         // And the paths this run could not write, which that number cannot
@@ -1686,7 +1698,50 @@ pub(crate) fn arrivals(
                 project,
             });
     };
+    each_file_brought(archive, manifest, |rel, off, project| add(rel, off, project))?;
 
+    for note in &manifest.files {
+        if let Some((kind, base, _)) = content_file(&note.path) {
+            if let Some(arrival) = found.get_mut(&(kind, base)) {
+                arrival.side = note.side;
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// How many settings files a server's pack writes into a player's instance:
+/// everything it brings that is not one of its mods, each path once.
+///
+/// What [`server_pack_info`] promises as `config_files`, counted off the pack
+/// that arrived so the two can be held to each other — see
+/// [`super::join::check_matches`]. Everything but a mod, rather than what lies
+/// under `config/`, because a client file lands wherever it likes, and because
+/// a pack bringing something the description has no word for should count
+/// against it and not slip past.
+///
+/// Blocking: it reads the zip.
+pub fn settings_brought(archive: &Path, manifest: &Manifest) -> Result<usize> {
+    let mut found: HashSet<String> = HashSet::new();
+    each_file_brought(archive, manifest, |rel, _, _| {
+        let a_mod = content_file(rel)
+            .is_some_and(|(kind, ..)| kind == instance::content::ContentKind::Mod);
+        if !a_mod {
+            found.insert(rel.to_string());
+        }
+    })?;
+    Ok(found.len())
+}
+
+/// Every file a server's pack puts in a player's instance, by the path it
+/// lands at, whether the pack has it turned off, and the project it names: the
+/// index entries a client installs, the references, and what it carries as
+/// bytes. One file named in two of those is handed over twice.
+fn each_file_brought(
+    archive: &Path,
+    manifest: &Manifest,
+    mut found: impl FnMut(&str, bool, Option<(String, String)>),
+) -> Result<()> {
     for file in instance::modpack::read_index(archive)?
         .into_iter()
         .flat_map(|index| index.files)
@@ -1704,32 +1759,18 @@ pub(crate) fn arrivals(
             .iter()
             .find_map(|url| crate::install::content::ids_from_modrinth_url(url))
             .map(|(project, _)| ("modrinth".to_string(), project));
-        add(&file.path, false, project);
+        found(&file.path, false, project);
     }
     for note in &manifest.files {
         if let Some(source) = &note.source {
             let project = (source.provider.clone(), source.project_id.clone());
-            add(&note.path, note.disabled, Some(project));
+            found(&note.path, note.disabled, Some(project));
         }
     }
-    let zip = instance::modpack::open_pack(archive)?;
-    for name in zip.file_names() {
-        if let Some(rel) = ["overrides/", "client-overrides/"]
-            .iter()
-            .find_map(|root| name.strip_prefix(root))
-        {
-            add(rel, false, None);
-        }
+    for rel in instance::modpack::carried_files(archive)? {
+        found(&rel, false, None);
     }
-
-    for note in &manifest.files {
-        if let Some((kind, base, _)) = content_file(&note.path) {
-            if let Some(arrival) = found.get_mut(&(kind, base)) {
-                arrival.side = note.side;
-            }
-        }
-    }
-    Ok(found)
+    Ok(())
 }
 
 /// A pack path naming a content file directly inside its folder: the kind,
@@ -2730,8 +2771,7 @@ pub async fn server_pack_info(
         paths, server, &mods, include_config, &forbidden, &settings, &sent.files,
     )
     .await?;
-    // The same list the revision describes and the pack carries, so the number
-    // a player is shown is the number of files they get — see
+    // The same list the revision describes and the pack carries — see
     // [`settings_sent`].
     let carried: Vec<&Sent> = if include_config {
         sent.files.iter().filter(|row| row.sent).collect()
@@ -2756,7 +2796,10 @@ pub async fn server_pack_info(
             .filter(|side| **side == instance::jar::Side::Server)
             .count(),
         server_kind: server.kind.as_str().to_string(),
-        config_files: carried.len(),
+        // By where each one lands, so the number a player is shown is the
+        // number of files they get: `config/a.toml` and
+        // `client-files/config/a.toml` are two files here and one there.
+        config_files: Some(carried.iter().map(|row| &row.lands).collect::<HashSet<_>>().len()),
         // The only thing a player asks about those files, answered here
         // rather than by naming the behaviour: a bool cannot fail to read the
         // way a policy name a newer Geode invented would, and a description
@@ -2873,7 +2916,7 @@ fn shown(rel: &Path) -> String {
 /// under them between one session and the next — the worst thing this feature
 /// could do to somebody. A client file nobody chose for is sent to a player
 /// who has none and is theirs from then on.
-fn default_policy(rel: &Path) -> Policy {
+pub(super) fn default_policy(rel: &Path) -> Policy {
     if rel.starts_with(instance::modpack::CLIENT_FILES) {
         Policy::ShipOnce
     } else {
@@ -2881,8 +2924,8 @@ fn default_policy(rel: &Path) -> Policy {
     }
 }
 
-/// One path the admin picked that no pack of this server's will carry, and
-/// what to tell them about it.
+/// One path no pack of this server's will carry, and what to tell the admin
+/// about it: a pick, or a file sitting where no pick can reach.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Refused {
@@ -2890,7 +2933,7 @@ pub struct Refused {
     pub why: String,
 }
 
-/// Every settings file a server has, and every pick that will never be one.
+/// Every settings file a server has, and every path that will never be one.
 pub(crate) struct Sends {
     pub files: Vec<Sent>,
     /// Shown to the admin beside their picks, so only the app reads it.
@@ -2905,8 +2948,8 @@ pub(crate) struct Sends {
     pub whole_config: bool,
 }
 
-/// Which of a server's own settings files its pack carries, and which of the
-/// admin's picks it will not.
+/// Which of a server's own settings files its pack carries, and what it will
+/// not carry whoever picks it.
 ///
 /// One function because four things count on this set and must never disagree.
 /// [`server_revision`] describes these files, so they are what a player's
@@ -2933,7 +2976,18 @@ pub(crate) async fn settings_sent(paths: &Paths, id: &str) -> Result<Sends> {
     let run = paths.server_run(id);
 
     let mut files = Vec::new();
+    let mut refused: Vec<Refused> = Vec::new();
     for (rel, size) in settings_candidates(&run).await? {
+        // Not a row the admin could tick: it would tell them where a player
+        // gets the file, and ticking it would fail the whole save. The reason
+        // stands in its place, picked or not.
+        if let Some(why) = never_nameable(&rel) {
+            refused.push(Refused {
+                path: shown(&rel),
+                why,
+            });
+            continue;
+        }
         files.push(Sent {
             sent: picked_out(&picked, &rel),
             policy: settings
@@ -2945,8 +2999,10 @@ pub(crate) async fn settings_sent(paths: &Paths, id: &str) -> Result<Sends> {
         });
     }
 
-    let mut refused = Vec::new();
     for path in &picked {
+        if refused.iter().any(|row| row.path == *path) {
+            continue;
+        }
         if let Some(why) = refusal(&run, Path::new(path)).await {
             refused.push(Refused {
                 path: path.clone(),
@@ -2990,8 +3046,8 @@ fn in_settings_folder(rel: &Path) -> bool {
 /// Why a path can never be a settings file of this server's, however the disk
 /// looks — or `None` when it could be.
 ///
-/// The two rules that can never come true, kept apart from the rest because
-/// they are the two worth refusing at the moment the admin asks for them:
+/// The rules that can never come true, kept apart from the rest because they
+/// are the ones worth refusing at the moment the admin asks for them:
 /// [`crate::commands::set_server_settings_picks`] turns these into the error
 /// on their screen, so a path the pack could never name is never written down
 /// as a pick at all. The others are facts about the disk right now, and belong
@@ -3006,6 +3062,18 @@ pub(crate) fn never_nameable(rel: &Path) -> Option<String> {
              else — the rest of a server's folder holds its own password, the lists of who may \
              play, and its worlds.",
             SETTINGS_FOLDERS[0], SETTINGS_FOLDERS[1]
+        ));
+    }
+    // Where it lands, and not only where it sits. A pack's settings half may
+    // name nothing inside a mods folder, and one that does is refused whole on
+    // arrival — which costs every player the choices made for every other file
+    // in it. `client-files/` itself lands nowhere of its own, so it is still a
+    // folder the admin can name.
+    let lands = shown(&instance::modpack::pack_rel(rel));
+    if !lands.is_empty() && !super::manifest::nameable(&lands) {
+        return Some(format!(
+            "Players would get that as {lands}, and Geode sends no settings file into a mods \
+             folder. A mod only your players need goes in this server's client mods instead."
         ));
     }
     None
@@ -3120,7 +3188,7 @@ pub struct SettingsChoice {
 }
 
 /// What the admin picks from: every settings file this server has, and every
-/// pick it will not carry.
+/// path it will not carry.
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsPicker {
@@ -3677,6 +3745,79 @@ mod tests {
         assert_eq!(got.overrides.width, Some(1600));
         assert_eq!(got.overrides.height, Some(900));
         assert_eq!(got.overrides.fullscreen, Some(true));
+    }
+
+    /// The badge on an instance's page reads "Open … on Modrinth" and opens the
+    /// address the pack gave for it, and the icon is loaded again on every
+    /// launch — so an address is only kept when it is that provider's own.
+    /// Everything else the pack says about where it came from is text, and
+    /// stays.
+    #[test]
+    fn a_pack_keeps_only_the_links_its_named_provider_could_have_given() {
+        let came_from = |provider: Option<&str>, page: &str, icon: &str, banner: &str| {
+            let mut m = manifest();
+            m.source = Some(crate::instance::PackSource {
+                name: "Awesome SMP".into(),
+                version: "1.0".into(),
+                provider: provider.map(str::to_string),
+                project_id: Some("AANobbMI".into()),
+                slug: Some("awesome".into()),
+                icon_url: Some(icon.into()),
+                banner_url: Some(banner.into()),
+                summary: Some("a pack".into()),
+                page_url: Some(page.into()),
+                version_id: Some("v1".into()),
+            });
+            let mut got = instance();
+            apply(&m, &mut got);
+            let pack = got.pack.expect("where it came from is still recorded");
+            assert_eq!(pack.name, "Awesome SMP");
+            assert_eq!(pack.version_id.as_deref(), Some("v1"));
+            (pack.page_url, pack.icon_url, pack.banner_url)
+        };
+
+        // What each provider really hands out arrives as it was sent.
+        for (provider, page, picture) in [
+            (
+                "modrinth",
+                "https://modrinth.com/modpack/awesome",
+                "https://cdn.modrinth.com/data/AANobbMI/icon.png",
+            ),
+            (
+                "curseforge",
+                "https://www.curseforge.com/minecraft/modpacks/awesome",
+                "https://media.forgecdn.net/avatars/1/2/awesome.png",
+            ),
+        ] {
+            assert_eq!(
+                came_from(Some(provider), page, picture, picture),
+                (Some(page.into()), Some(picture.into()), Some(picture.into())),
+                "{provider}"
+            );
+        }
+
+        // And none of these is Modrinth's, whatever the pack calls itself.
+        for elsewhere in [
+            "https://evil.example/modpack/awesome",
+            "https://notmodrinth.com/modpack/awesome",
+            "https://modrinth.com.evil.example/modpack/awesome",
+            "https://modrinth.com@evil.example/modpack/awesome",
+            "http://modrinth.com/modpack/awesome",
+            "https://www.curseforge.com/minecraft/modpacks/awesome",
+            "not a link",
+        ] {
+            assert_eq!(
+                came_from(Some("modrinth"), elsewhere, elsewhere, elsewhere),
+                (None, None, None),
+                "{elsewhere}"
+            );
+        }
+        let page = "https://modrinth.com/modpack/awesome";
+        assert_eq!(
+            came_from(None, page, page, page),
+            (None, None, None),
+            "a pack naming no provider has no links to vouch for"
+        );
     }
 
     /// A Java path is the author's machine, not the pack's. It is never
@@ -5685,7 +5826,7 @@ mod tests {
             info.config_kept,
             "a player is still told the server will replace what it sent once"
         );
-        assert_eq!(info.config_files, 1, "{info:?}");
+        assert_eq!(info.config_files, Some(1), "{info:?}");
         let manifest = {
             export_server(&paths, &server, dest.clone(), &Progress::silent("t")).await.unwrap();
             read_manifest(&dest).unwrap().unwrap()
@@ -5717,7 +5858,7 @@ mod tests {
         share.include_config = false;
         crate::server::share::save(&paths, &server.id, &share).await.unwrap();
         let info = server_pack_info(&paths, &server).await.unwrap();
-        assert_eq!((info.config_files, info.config_kept), (0, false), "{info:?}");
+        assert_eq!((info.config_files, info.config_kept), (Some(0), false), "{info:?}");
     }
 
     /// Changing a config file the server replaces still reaches every player,
@@ -5970,7 +6111,7 @@ mod tests {
                 server_kind: "fabric".into(),
                 // This server does not send config, so no settings file is on
                 // its way even though `run/config` has one in it.
-                config_files: 0,
+                config_files: Some(0),
                 config_kept: false,
                 config_pushed: false,
                 revision: info.revision.clone(),
@@ -5988,6 +6129,121 @@ mod tests {
         let dest = paths.root.join("server.geodepack");
         export_server(&paths, &server, dest.clone(), &Progress::silent("t")).await.unwrap();
         assert_eq!(info.mods, mods_in(&dest));
+    }
+
+    /// The settings files a player is told about and the ones counted off the
+    /// pack that arrives are one number, whatever the server sends and wherever
+    /// each lands. A join is refused when the second is larger, so a pack that
+    /// counted higher than its own description would be a server nobody could
+    /// join.
+    #[tokio::test]
+    async fn a_pack_brings_the_settings_files_its_description_counted() {
+        let (scratch, mut server) = server_fixture("settings-agree", true).await;
+        let paths = scratch.paths.clone();
+        add_client_mods(&paths, &mut server).await;
+        let run = paths.server_run(&server.id);
+        for file in [
+            "config/nested/deep.toml",
+            "config/same.toml",
+            "client-files/options.txt",
+            "client-files/config/client.toml",
+            "client-files/config/same.toml",
+            "client-files/resourcepacks/faithful.zip",
+        ] {
+            let path = run.join(file);
+            tokio::fs::create_dir_all(path.parent().unwrap()).await.unwrap();
+            tokio::fs::write(path, b"x").await.unwrap();
+        }
+        let agree = |what: &'static str| {
+            let (paths, server) = (paths.clone(), server.clone());
+            async move {
+                let info = server_pack_info(&paths, &server).await.unwrap();
+                let dest = pack_now(&paths, &server, "settings-agree").await;
+                let manifest = read_manifest(&dest).unwrap().unwrap();
+                let brought = settings_brought(&dest, &manifest).unwrap();
+                assert_eq!(info.config_files, Some(brought), "{what}");
+                brought
+            }
+        };
+        assert_eq!(agree("the config folder whole").await, 3);
+        pick(
+            &paths,
+            &server.id,
+            &[
+                ("config/nested/deep.toml", Policy::Merge),
+                ("client-files/options.txt", Policy::ShipOnce),
+                ("client-files/config/client.toml", Policy::ShipOnce),
+                ("client-files/resourcepacks/faithful.zip", Policy::Enforce),
+            ],
+        )
+        .await;
+        assert_eq!(agree("a file picked from everywhere one can be").await, 4);
+        pick(
+            &paths,
+            &server.id,
+            &[
+                ("config/same.toml", Policy::Enforce),
+                ("client-files/config/same.toml", Policy::Enforce),
+            ],
+        )
+        .await;
+        assert_eq!(agree("two files a player gets as one").await, 1);
+        let mut share = crate::server::share::load(&paths, &server.id)
+            .await
+            .unwrap()
+            .unwrap();
+        share.include_config = false;
+        crate::server::share::save(&paths, &server.id, &share).await.unwrap();
+        assert_eq!(agree("no settings at all, and mods of every kind").await, 0);
+
+        // A pack Geode would not write cannot hide one: named by the index or
+        // by a reference rather than carried, zipped with backslashes, or in a
+        // mods folder under a name no loader reads. One path twice is one file,
+        // and what the index says no client installs is none.
+        let dest = pack_now(&paths, &server, "settings-hidden").await;
+        let mut manifest = read_manifest(&dest).unwrap().unwrap();
+        manifest.files.push(FileNote {
+            path: "config/referenced.toml".into(),
+            side: None,
+            source: Some(SourceRef {
+                provider: "modrinth".into(),
+                project_id: "P".into(),
+                version_id: "V".into(),
+            }),
+            disabled: false,
+        });
+        let entry = |path: &str, client: &str| {
+            serde_json::json!({
+                "path": path,
+                "hashes": { "sha1": "0" },
+                "env": { "client": client, "server": "required" },
+                "downloads": ["https://cdn.modrinth.com/data/P/versions/V/x.toml"],
+            })
+        };
+        let index = serde_json::json!({
+            "formatVersion": 1, "game": "minecraft", "versionId": "1", "name": "S",
+            "files": [
+                entry("config/indexed.toml", "required"),
+                entry("config/twice.toml", "required"),
+                entry("config/never.toml", "unsupported"),
+                entry("mods/a.jar", "required"),
+            ],
+            "dependencies": { "minecraft": "1.21.1" }
+        });
+        let hidden = paths.root.join("hidden.geodepack");
+        write_pack(
+            &hidden,
+            &index,
+            &manifest,
+            &[
+                ("overrides/config/twice.toml", b"x"),
+                ("client-overrides\\config\\windows.toml", b"x"),
+                ("overrides/mods/notes.txt", b"x"),
+                ("overrides/config/empty/", b""),
+            ],
+        );
+        // Indexed, referenced, twice, windows and notes.
+        assert_eq!(settings_brought(&hidden, &manifest).unwrap(), 5);
     }
 
     /// Config was the one thing a player received — and kept receiving on every
@@ -6012,7 +6268,7 @@ mod tests {
 
         // `config/secret.toml` and `config/nested/deep.toml`. Not the link.
         let info = server_pack_info(&paths, &server).await.unwrap();
-        assert_eq!(info.config_files, 2, "a link under config/ was counted");
+        assert_eq!(info.config_files, Some(2), "a link under config/ was counted");
 
         // What the link points at is not a file the pack sends, so changing it
         // tells no player to update either.
@@ -6020,7 +6276,7 @@ mod tests {
             .await
             .unwrap();
         let unmoved = server_pack_info(&paths, &server).await.unwrap();
-        assert_eq!(unmoved.config_files, 2);
+        assert_eq!(unmoved.config_files, Some(2));
         assert_eq!(
             unmoved.revision, info.revision,
             "a link's target moved the revision"
@@ -6031,7 +6287,7 @@ mod tests {
             .await
             .unwrap();
         let moved = server_pack_info(&paths, &server).await.unwrap();
-        assert_eq!(moved.config_files, 2);
+        assert_eq!(moved.config_files, Some(2));
         assert_ne!(
             moved.revision, info.revision,
             "a nested config file left the revision alone"
@@ -6041,7 +6297,7 @@ mod tests {
         // nothing to tell a player about.
         crate::server::share::stop(&paths, &server.id).await.unwrap();
         let stopped = server_pack_info(&paths, &server).await.unwrap();
-        assert_eq!(stopped.config_files, 0);
+        assert_eq!(stopped.config_files, Some(0));
     }
 
     /// Every mod a pack brings, however it brings it: indexed, referenced, or
@@ -6174,12 +6430,56 @@ mod tests {
         // is coming is what the pack holds — links and strays in neither.
         assert_eq!(
             info.config_files,
-            entries(&dest)
-                .iter()
-                .filter(|name| name.starts_with("overrides/config/"))
-                .count(),
+            Some(
+                entries(&dest)
+                    .iter()
+                    .filter(|name| name.starts_with("overrides/config/"))
+                    .count()
+            ),
         );
-        assert_eq!(info.config_files, 2);
+        assert_eq!(info.config_files, Some(2));
+    }
+
+    /// A picture is remembered by file name, and the record holding the name can
+    /// come off another machine: a server brought from a host arrives with that
+    /// host's `server.json` whole. Joined to the media folder as it stands, a
+    /// name with a way out in it put any file on this machine into a pack that
+    /// goes to strangers, under `geode/media/` and past every allowlist there
+    /// is — the RCON password, the share's own password, the sign-ins.
+    ///
+    /// Both halves are asked, because a manifest naming an entry the zip does
+    /// not hold is a pack that lies about itself.
+    #[tokio::test]
+    async fn a_stored_picture_name_is_never_a_way_out_of_the_media_folder() {
+        let (scratch, mut server) = server_fixture("artwork-out", false).await;
+        let paths = scratch.paths.clone();
+        tokio::fs::write(paths.root.join("accounts.json"), b"refresh token")
+            .await
+            .unwrap();
+        let absolute = paths.server_run(&server.id).join("server.properties");
+        for name in [
+            "../run/server.properties",
+            "../share.json",
+            "../../../accounts.json",
+            absolute.to_str().unwrap(),
+        ] {
+            assert!(
+                paths.server_media(&server.id).join(name).is_file(),
+                "{name} reaches nothing, so refusing it would prove nothing"
+            );
+            let named = Some(name.to_string());
+            for (icon, banner) in [(named.clone(), None), (None, named)] {
+                (server.icon, server.banner) = (icon, banner);
+                let dest = pack_now(&paths, &server, "artwork-out").await;
+                let carried: Vec<String> = entries(&dest)
+                    .into_iter()
+                    .filter(|entry| entry.starts_with("geode/media/"))
+                    .collect();
+                assert!(carried.is_empty(), "{name} travelled as {carried:?}");
+                let manifest = read_manifest(&dest).unwrap().unwrap();
+                assert_eq!((manifest.icon, manifest.banner), (None, None), "{name}");
+            }
+        }
     }
 
     /// Pick which of a server's settings files travel, the way the admin's
@@ -6291,8 +6591,8 @@ mod tests {
         // The count the join preview promises is the number of files in the
         // zip, because one function answered both.
         let info = server_pack_info(&paths, &server).await.unwrap();
-        assert_eq!(info.config_files, 1);
-        assert_eq!(info.config_files, settings_in(&picked).len());
+        assert_eq!(info.config_files, Some(1));
+        assert_eq!(info.config_files, Some(settings_in(&picked).len()));
         let before = info.revision;
 
         // And a picked file that is no longer there to send stops travelling,
@@ -6313,7 +6613,7 @@ mod tests {
             picker.refused[0].why
         );
         let info = server_pack_info(&paths, &server).await.unwrap();
-        assert_eq!(info.config_files, 0);
+        assert_eq!(info.config_files, Some(0));
         assert_ne!(info.revision, before);
     }
 
@@ -6380,7 +6680,7 @@ mod tests {
                 "overrides/mods/server-side.jar",
             ],
         );
-        assert_eq!(server_pack_info(&paths, &server).await.unwrap().config_files, 0);
+        assert_eq!(server_pack_info(&paths, &server).await.unwrap().config_files, Some(0));
 
         let picker = settings_picker(&paths, &server.id).await.unwrap();
         assert_eq!(
@@ -6417,6 +6717,194 @@ mod tests {
             &[format!("{}/options.txt", instance::modpack::CLIENT_FILES)],
             Path::new("client-files/options.txt")
         ));
+    }
+
+    /// A client file that would land inside a player's `mods/` is not a
+    /// settings file: the pack cannot say what happens to it there, and one
+    /// that tried was refused whole on arrival — so every file the server sends
+    /// was written over the player's own on every update, `options.txt` and
+    /// their keybinds among them, with the player told the pack was at fault
+    /// and the admin told nothing.
+    ///
+    /// Refused in front of the admin, who is shown why instead of a row to
+    /// tick, and again where the pack is built for a share that already holds
+    /// the pick.
+    #[tokio::test]
+    async fn a_client_file_that_lands_among_mods_never_costs_players_their_settings() {
+        let (scratch, server) = small_server(
+            "lands-in-mods",
+            &[
+                ("mods/a.jar", b"a".to_vec()),
+                ("client-files/options.txt", b"fov:70.0\n".to_vec()),
+                ("client-files/mods/foo.toml", b"a = 1\n".to_vec()),
+                ("client-files/client-mods/bar.toml", b"b = 1\n".to_vec()),
+            ],
+            true,
+        )
+        .await;
+        let paths = scratch.paths.clone();
+        let nowhere = [
+            "client-files/mods",
+            "client-files/mods/foo.toml",
+            "client-files/client-mods/bar.toml",
+        ];
+        let mut share = crate::server::share::load(&paths, &server.id)
+            .await
+            .unwrap()
+            .expect("a shared server");
+        for path in nowhere {
+            let err = share
+                .pick(&[Pick {
+                    path: path.to_string(),
+                    policy: Policy::ShipOnce,
+                }])
+                .expect_err(path)
+                .to_string();
+            assert!(
+                err.contains(path) && err.contains("mods folder"),
+                "{path}: {err}"
+            );
+        }
+        // The folder itself is still one the admin may name whole.
+        assert_eq!(never_nameable(Path::new("client-files")), None);
+
+        // Nor is one offered: a row to tick would say a player gets it, and
+        // ticking it would fail the whole save. The reason is there before
+        // anybody has picked anything.
+        let shown = |picker: SettingsPicker| {
+            (
+                picker.files.into_iter().map(|row| row.path).collect::<Vec<_>>(),
+                picker.refused.into_iter().map(|row| row.path).collect::<Vec<_>>(),
+            )
+        };
+        let offered = (
+            vec!["client-files/options.txt".to_string()],
+            vec![
+                "client-files/client-mods/bar.toml".to_string(),
+                "client-files/mods/foo.toml".to_string(),
+            ],
+        );
+        assert_eq!(
+            shown(settings_picker(&paths, &server.id).await.unwrap()),
+            offered
+        );
+
+        // What a Geode from before this wrote down.
+        share.picked = vec![
+            "client-files/options.txt".into(),
+            "client-files/mods/foo.toml".into(),
+        ];
+        crate::server::share::save(&paths, &server.id, &share)
+            .await
+            .unwrap();
+        let dest = pack_now(&paths, &server, "lands-in-mods").await;
+        let half = read_manifest(&dest)
+            .unwrap()
+            .unwrap()
+            .settings
+            .expect("a settings half");
+        half.checked()
+            .expect("Geode built a settings half every player's Geode refuses");
+        assert_eq!(settings_in(&dest), vec!["options.txt"]);
+        assert_eq!(
+            server_pack_info(&paths, &server).await.unwrap().config_files,
+            Some(1)
+        );
+        assert_eq!(
+            shown(settings_picker(&paths, &server.id).await.unwrap()),
+            offered,
+            "a pick already held is the same reason, said once"
+        );
+
+        // And what it cost: the player's own options, on the next update.
+        let mut player = join_now(&paths, &server, "lands-in-mods-player", &[]).await;
+        let mine = paths.game_dir(&player.id).join("options.txt");
+        tokio::fs::write(&mine, b"fov:90.0\n").await.unwrap();
+        let pack = pack_now(&paths, &server, "lands-in-mods-again").await;
+        let report = update_offline(&paths, &mut player, &pack).await.unwrap();
+        assert!(report.missing.is_empty(), "{:?}", report.missing);
+        assert_eq!(std::fs::read(&mine).unwrap(), b"fov:90.0\n");
+    }
+
+    /// A list too long for a player's Geode to accept is one the admin is told
+    /// about, counted as it will be sent: a pack always says what happens to
+    /// `config/` as well, so a list with no room left for that is one row too
+    /// many — and a half past the ceiling is refused whole on arrival.
+    #[tokio::test]
+    async fn a_pick_too_long_for_players_to_accept_is_refused_in_front_of_the_admin() {
+        let (scratch, server) =
+            small_server("too-many", &[("mods/a.jar", b"a".to_vec())], true).await;
+        let share = crate::server::share::load(&scratch.paths, &server.id)
+            .await
+            .unwrap()
+            .expect("a shared server");
+        let picks = |count: usize| -> Vec<Pick> {
+            (0..count)
+                .map(|n| Pick {
+                    path: format!("client-files/f{n}.txt"),
+                    policy: Policy::Enforce,
+                })
+                .collect()
+        };
+
+        let mut most = share.clone();
+        most.pick(&picks(511)).unwrap();
+        most.settings
+            .spelling_out("config")
+            .for_players()
+            .checked()
+            .expect("the longest list an admin can save is one players accept");
+        let err = share.clone().pick(&picks(512)).unwrap_err().to_string();
+        assert!(err.contains("513") && err.contains("512"), "{err}");
+    }
+
+    /// What the admin chooses for a client file is what the picker reads back
+    /// and what the pack says, "always replace" included. That one is what a
+    /// `config/` file does with nothing written down, so it used to be taken
+    /// as already in force and dropped — and a client file with nothing
+    /// written down is sent once, so the choice came back as the other one.
+    #[tokio::test]
+    async fn a_client_file_told_to_be_replaced_every_time_is() {
+        let (scratch, server) = small_server(
+            "client-enforce",
+            &[
+                ("mods/a.jar", b"a".to_vec()),
+                ("client-files/options.txt", b"fov:70.0\n".to_vec()),
+            ],
+            true,
+        )
+        .await;
+        let paths = scratch.paths.clone();
+        pick(
+            &paths,
+            &server.id,
+            &[("client-files/options.txt", Policy::Enforce)],
+        )
+        .await;
+
+        let picker = settings_picker(&paths, &server.id).await.unwrap();
+        assert_eq!(picker.files[0].policy, Policy::Enforce);
+        let half = read_manifest(&pack_now(&paths, &server, "client-enforce").await)
+            .unwrap()
+            .unwrap()
+            .settings
+            .expect("a settings half");
+        assert_eq!(half.policy_for(Path::new("options.txt")), Policy::Enforce);
+        assert!(!server_pack_info(&paths, &server).await.unwrap().config_kept);
+
+        // Saving the same choice again is still not a new one.
+        let at = half.at;
+        pick(
+            &paths,
+            &server.id,
+            &[("client-files/options.txt", Policy::Enforce)],
+        )
+        .await;
+        let share = crate::server::share::load(&paths, &server.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(share.settings.at, at);
     }
 
     /// A link anywhere along a picked path is refused, because an allowlist of
@@ -7208,6 +7696,75 @@ mod tests {
         assert_eq!(
             found[&(ContentKind::Mod, "installed.jar".to_string())].project,
             Some(("modrinth".into(), "Q".into()))
+        );
+    }
+
+    /// A zip lists its folders beside its files, and a folder can be called
+    /// `victim.jar/`. It carries no bytes, so it brings nothing — read as a
+    /// file it made the player's own `victim.jar` the server's, and the next
+    /// pack, which had no such entry, deleted it.
+    #[tokio::test]
+    async fn a_folder_entry_in_a_pack_claims_nothing_of_the_players() {
+        let (scratch, server) =
+            small_server("folder-entry", &[("mods/a.jar", b"a".to_vec())], false).await;
+        let paths = scratch.paths.clone();
+        let mut player = join_now(&paths, &server, "folder-entry-player", &[]).await;
+        let mine = paths.game_dir(&player.id).join("mods/victim.jar");
+        tokio::fs::write(&mine, b"the player's own").await.unwrap();
+        player
+            .content
+            .push(record("modrinth", "victim.jar", ContentKind::Mod));
+
+        let claiming = pack_now(&paths, &server, "claiming").await;
+        rewrite_pack(
+            &claiming,
+            |_| {},
+            &[
+                ("overrides/mods/victim.jar/", Vec::new()),
+                ("client-overrides/mods/victim.jar/", Vec::new()),
+            ],
+        );
+        update_offline(&paths, &mut player, &claiming).await.unwrap();
+        assert_eq!(
+            record_of(&player, "victim.jar").map(|r| r.origin),
+            Some(Origin::User),
+            "an entry with no bytes in it took the player's mod"
+        );
+
+        let next = pack_now(&paths, &server, "next").await;
+        update_offline(&paths, &mut player, &next).await.unwrap();
+        assert_eq!(
+            std::fs::read(&mine).expect("the update deleted the player's own mod"),
+            b"the player's own"
+        );
+    }
+
+    /// An archiver on Windows writes `overrides\mods\x.jar`, and the import
+    /// reads that as the path it plainly is. So does the list of what the pack
+    /// brought — otherwise the jar lands and is the player's to keep when the
+    /// server stops sending it.
+    #[tokio::test]
+    async fn a_jar_from_a_pack_zipped_with_backslashes_is_still_the_servers() {
+        let (scratch, server) =
+            small_server("backslash", &[("mods/a.jar", b"a".to_vec())], false).await;
+        let paths = scratch.paths.clone();
+        let pack = pack_now(&paths, &server, "backslash").await;
+        rewrite_pack(
+            &pack,
+            |_| {},
+            &[("overrides\\mods\\repacked.jar", b"repacked".to_vec())],
+        );
+        let mut player = fresh("backslash-player");
+        import_offline(&paths, &mut player, &pack).await.unwrap();
+
+        let game = paths.game_dir(&player.id);
+        assert_eq!(
+            std::fs::read(game.join("mods/repacked.jar")).unwrap(),
+            b"repacked"
+        );
+        assert_eq!(
+            record_of(&player, "repacked.jar").map(|r| r.origin),
+            Some(Origin::Server)
         );
     }
 
@@ -8250,8 +8807,14 @@ mod tests {
     /// does: the choice, and the snapshot of what is published that the choice
     /// takes with it.
     async fn keep_in_sync(paths: &Paths, id: &str) {
+        let before = crate::server::share::load(paths, id)
+            .await
+            .unwrap()
+            .expect("a shared server")
+            .settings
+            .at;
         choose_config(paths, id, Policy::Merge).await;
-        crate::settings::push::publish_all(paths, id).await.unwrap();
+        crate::settings::push::publish_all(paths, id, before).await.unwrap();
     }
 
     /// Press Review and send everything it found, which is what an admin who
@@ -8648,6 +9211,8 @@ mod tests {
         let paths = scratch.paths.clone();
         keep_in_sync(&paths, &server.id).await;
         let mut player = join_now(&paths, &server, "push-hostile-player", &[]).await;
+        let caught_up = player.settings_at;
+        assert!(caught_up.is_some(), "a joined instance records where it is");
         let mine = paths.game_dir(&player.id).join("config/a.properties");
         tokio::fs::write(&mine, b"a=99\n").await.unwrap();
 
@@ -8683,6 +9248,16 @@ mod tests {
             "a pack with no usable settings half should write each file whole"
         );
         assert_eq!(std::fs::read(paths.game_dir(&player.id).join("mods/a.jar")).unwrap(), b"a");
+        assert_eq!(
+            player.settings_at, caught_up,
+            "how far the server's pushes had got was taken from a half that was refused"
+        );
+
+        // Nor on the way in, where there is nothing yet to leave alone.
+        let mut newcomer = fresh("push-hostile-newcomer");
+        let missing = import_offline(&paths, &mut newcomer, &pack).await.unwrap();
+        assert!(missing.iter().any(|line| line.contains("mods/a.jar")), "{missing:?}");
+        assert_eq!(newcomer.settings_at, None);
     }
 
     /// A push is what players are told about: the revision moves for a setting

@@ -408,8 +408,7 @@ pub struct InstanceView {
 
 /// An uploaded image's full path, if it is still there.
 fn media_path(dir: &std::path::Path, name: &Option<String>) -> Option<String> {
-    let name = name.as_ref()?;
-    let path = dir.join(name);
+    let path = crate::paths::media_file(dir, name.as_ref()?)?;
     path.is_file().then(|| path.to_string_lossy().to_string())
 }
 
@@ -467,6 +466,19 @@ async fn store_image(dir: &std::path::Path, slot: &str, source: &str) -> Result<
     let name = format!("{slot}-{}.{ext}", chrono::Utc::now().timestamp_millis());
     tokio::fs::copy(&source, dir.join(&name)).await?;
     Ok(name)
+}
+
+/// Remove the picture another one, or none, has taken the place of.
+///
+/// Only out of the media folder: the old name is whatever the record held, and
+/// a record can have come from another machine.
+async fn drop_image(dir: &std::path::Path, old: Option<String>, next: Option<&String>) {
+    let Some(old) = old.filter(|old| Some(old) != next) else {
+        return;
+    };
+    if let Some(path) = crate::paths::media_file(dir, &old) {
+        let _ = tokio::fs::remove_file(path).await;
+    }
 }
 
 #[tauri::command]
@@ -585,11 +597,7 @@ pub async fn set_instance_image(
         Some(path) => Some(store_image(&dir, slot, &path).await?),
         None => None,
     };
-    if let Some(old) = previous {
-        if Some(&old) != next.as_ref() {
-            let _ = tokio::fs::remove_file(dir.join(old)).await;
-        }
-    }
+    drop_image(&dir, previous, next.as_ref()).await;
 
     if slot == "icon" {
         inst.icon = next;
@@ -621,11 +629,7 @@ pub async fn set_server_image(
         Some(path) => Some(store_image(&dir, slot, &path).await?),
         None => None,
     };
-    if let Some(old) = previous {
-        if Some(&old) != next.as_ref() {
-            let _ = tokio::fs::remove_file(dir.join(old)).await;
-        }
-    }
+    drop_image(&dir, previous, next.as_ref()).await;
 
     if slot == "icon" {
         server.icon = next;
@@ -1942,7 +1946,10 @@ pub struct ServerView {
 /// of servers, not a feed, so that stays in the noise; a separate command
 /// would have cost the same reads and left the list able to disagree with
 /// itself between refreshes.
-async fn server_view(server: crate::server::Server, state: &AppState) -> ServerView {
+async fn server_view(mut server: crate::server::Server, state: &AppState) -> ServerView {
+    // The record can have come from another machine whole, links and all — see
+    // [`instance::PackSource::with_its_providers_links`].
+    server.pack = server.pack.map(instance::PackSource::with_its_providers_links);
     let media = state.paths.server_media(&server.id);
     ServerView {
         icon_path: media_path(&media, &server.icon),
@@ -5157,7 +5164,7 @@ pub async fn set_server_share_config(
     // what is already in force would make their unpushed edits the baseline
     // and lose them without a word.
     if share.settings.at != before && policy == Some(share::manifest::Policy::Merge) {
-        crate::settings::push::publish_all(&state.paths, &id).await?;
+        crate::settings::push::publish_all(&state.paths, &id, before).await?;
     }
     // A pack already being built or sent was built as the share was, and one
     // with `config/` in it must not keep streaming once config is not sent.
@@ -5166,7 +5173,7 @@ pub async fn set_server_share_config(
 }
 
 /// Every settings file this server has, what each one would do, and every
-/// pick that will never travel — the listing the admin picks from.
+/// path that will never travel — the listing the admin picks from.
 ///
 /// Reads each file, because a format is what a file holds and never what it is
 /// called, so saying whether a row can be kept in sync means looking inside
@@ -5202,7 +5209,7 @@ pub async fn set_server_settings_picks(
     share.pick(&picks)?;
     crate::server::share::save(&state.paths, &id, &share).await?;
     if share.settings.at != before {
-        crate::settings::push::publish_all(&state.paths, &id).await?;
+        crate::settings::push::publish_all(&state.paths, &id, before).await?;
     }
     // A pack already being built or sent was built from the picks as they
     // were, and one carrying a file this server no longer sends must not keep
@@ -5513,20 +5520,24 @@ async fn install_joined(
     progress: &Progress,
 ) -> Result<(Instance, Vec<String>)> {
     let described = instance::modpack::preview(archive.to_path_buf()).await?;
-    // What gets installed must be what the player said yes to.
-    share::join::check_matches(approved, &described)?;
 
     // A joined pack must be a server's. A personal pack's manifest may set the
     // player's memory and Java arguments; a server has no business doing that,
     // and only a server manifest is refused those settings on import.
     let probe = archive.to_path_buf();
-    let manifest = tokio::task::spawn_blocking(move || share::pack::read_manifest(&probe))
-        .await
-        .map_err(|e| Error::msg(format!("reading the pack's manifest panicked: {e}")))??
-        .filter(|m| m.kind == share::manifest::Kind::Server)
-        .ok_or_else(|| {
-            Error::msg("that address did not send a server's pack, so nothing was installed")
-        })?;
+    let (manifest, settings) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let manifest = share::pack::read_manifest(&probe)?
+            .filter(|m| m.kind == share::manifest::Kind::Server)
+            .ok_or_else(|| {
+                Error::msg("that address did not send a server's pack, so nothing was installed")
+            })?;
+        let settings = share::pack::settings_brought(&probe, &manifest)?;
+        Ok((manifest, settings))
+    })
+    .await
+    .map_err(|e| Error::msg(format!("reading the pack's manifest panicked: {e}")))??;
+    // What gets installed must be what the player said yes to.
+    share::join::check_matches(approved, &described, settings)?;
     // The import checks this too; checked here as well so a refusal leaves no
     // empty instance behind.
     share::pack::check_server_downloads(archive).await?;
@@ -6113,6 +6124,114 @@ mod tests {
         .expect_err("a personal pack is not a server's");
         assert!(err.to_string().contains("server's pack"), "{err}");
         assert_eq!(instance_count(&player.paths).await, before);
+    }
+
+    /// A server brought here from another machine brings the picture name it
+    /// had there. Taking its picture away must not take a file of this
+    /// machine's instead, and showing it must not hand the webview one.
+    #[tokio::test]
+    async fn a_stored_picture_name_reaches_nothing_outside_the_media_folder() {
+        let scratch = Scratch::new("cmd-picture-out");
+        let media = scratch.paths.server_media("survival");
+        tokio::fs::create_dir_all(&media).await.unwrap();
+        let accounts = scratch.paths.root.join("accounts.json");
+        tokio::fs::write(&accounts, b"sign-ins").await.unwrap();
+        let out = "../../../accounts.json".to_string();
+        assert!(media.join(&out).is_file(), "the name reaches nothing, so this proves nothing");
+
+        assert_eq!(media_path(&media, &Some(out.clone())), None);
+        drop_image(&media, Some(out), None).await;
+        assert!(accounts.is_file(), "taking a picture away deleted the sign-ins");
+
+        // One file in the folder itself, which is all Geode ever writes there:
+        // anything deeper is not a picture of this server's either.
+        tokio::fs::create_dir_all(media.join("sub")).await.unwrap();
+        tokio::fs::write(media.join("sub/icon.png"), b"png").await.unwrap();
+        assert_eq!(media_path(&media, &Some("sub/icon.png".into())), None);
+
+        // Its own picture is still shown, kept when it is the one chosen
+        // again, and removed when it is not.
+        let name = "icon-1.png".to_string();
+        tokio::fs::write(media.join(&name), b"png").await.unwrap();
+        assert!(media_path(&media, &Some(name.clone())).is_some());
+        drop_image(&media, Some(name.clone()), Some(&name)).await;
+        assert!(media.join(&name).is_file());
+        drop_image(&media, Some(name.clone()), None).await;
+        assert!(!media.join(&name).exists());
+    }
+
+    /// The description a player says yes to and the pack that arrives are two
+    /// requests, and the admin can turn settings files on, or add to them, in
+    /// between. More of them than the player was told about is refused, in
+    /// words, with nothing made — so they look again and decide on what is
+    /// really coming.
+    ///
+    /// Only more. The ordinary join, where nothing moved, is never held up,
+    /// and neither is a pack that turned out to hold fewer.
+    #[tokio::test]
+    async fn a_joined_pack_with_settings_files_nobody_mentioned_is_refused() {
+        let admin = Scratch::new("cmd-consent-admin");
+        let (server, mut share) = shared_server(&admin.paths).await;
+        let config = admin.paths.server_run(&server.id).join("config");
+        tokio::fs::create_dir_all(&config).await.unwrap();
+        tokio::fs::write(config.join("a.toml"), b"a = 1\n").await.unwrap();
+        let link = Link {
+            address: Address::Direct { host: "127.0.0.1".into(), port: 25590 },
+            code: share.code.clone(),
+            pin: Some(Pin([1; 32])),
+        };
+        let player = Scratch::new("cmd-consent-player");
+        let state = AppState::new(player.paths.clone(), crate::config::Config::default());
+        let quiet = Progress::silent("t");
+        let archive = admin.paths.root.join("pack.geodepack");
+
+        let promised_none = share::pack::server_pack_info(&admin.paths, &server).await.unwrap();
+        share.include_config = true;
+        crate::server::share::save(&admin.paths, &server.id, &share).await.unwrap();
+        share::pack::export_server(&admin.paths, &server, archive.clone(), &quiet).await.unwrap();
+        let said = install_joined(&state, &link, &promised_none, true, None, &archive, &quiet)
+            .await
+            .expect_err("a player told there were no settings files was sent one")
+            .to_string();
+        assert!(
+            said.contains("no settings files") && said.contains("1 settings file"),
+            "{said}"
+        );
+        assert!(said.contains("look it up again"), "{said}");
+        assert_eq!(instance_count(&player.paths).await, 0, "a refused join left an instance behind");
+
+        // Looked up again, it is what they were told, and it goes in.
+        let promised_one = share::pack::server_pack_info(&admin.paths, &server).await.unwrap();
+        let (inst, problems) =
+            install_joined(&state, &link, &promised_one, true, None, &archive, &quiet)
+                .await
+                .expect("the pack is what the second look described");
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(player.paths.game_dir(&inst.id).join("config/a.toml").is_file());
+
+        // One more than was said is the same surprise in a smaller size.
+        tokio::fs::write(config.join("b.toml"), b"b = 1\n").await.unwrap();
+        let promised_two = share::pack::server_pack_info(&admin.paths, &server).await.unwrap();
+        share::pack::export_server(&admin.paths, &server, archive.clone(), &quiet).await.unwrap();
+        let said = install_joined(&state, &link, &promised_one, true, None, &archive, &quiet)
+            .await
+            .expect_err("a settings file nobody mentioned")
+            .to_string();
+        assert!(said.contains("1 settings file") && said.contains("2 settings files"), "{said}");
+
+        // And one fewer is nobody's surprise.
+        tokio::fs::remove_file(config.join("a.toml")).await.unwrap();
+        share::pack::export_server(&admin.paths, &server, archive.clone(), &quiet).await.unwrap();
+        install_joined(&state, &link, &promised_two, true, None, &archive, &quiet)
+            .await
+            .expect("a pack holding less than it said was refused");
+
+        // A server whose Geode is too old to say how many it sends was never
+        // held to an answer, and can still be joined.
+        let unsaid = share::host::PackInfo { config_files: None, ..promised_none };
+        install_joined(&state, &link, &unsaid, true, None, &archive, &quiet)
+            .await
+            .expect("a server on an older Geode could not be joined");
     }
 
     /// A joined instance remembers which server it came from, and which of
@@ -7127,6 +7246,31 @@ mod tests {
         );
     }
 
+    /// A server's record can arrive whole from another machine, and its page
+    /// is opened from a badge while its picture is loaded with the server's
+    /// own. Neither is an address that machine gets to choose.
+    #[tokio::test]
+    async fn a_server_is_shown_only_the_links_its_packs_provider_could_have_given() {
+        let scratch = Scratch::new("server-pack-links");
+        let paths = scratch.paths.clone();
+        let (mut server, _) = shared_server(&paths).await;
+        let state = AppState::new(paths.clone(), crate::config::Config::default());
+        let page = "https://modrinth.com/modpack/awesome";
+        let mut pack =
+            instance::PackSource::local("Awesome".into(), "1.0".into(), Some("modrinth".into()));
+        pack.page_url = Some(page.into());
+        pack.icon_url = Some("https://elsewhere.example/icon.png".into());
+        pack.banner_url = Some("https://elsewhere.example/banner.png".into());
+        server.pack = Some(pack);
+
+        let shown = server_view(server, &state).await.server.pack.unwrap();
+
+        assert_eq!(shown.name, "Awesome");
+        assert_eq!(shown.page_url.as_deref(), Some(page));
+        assert_eq!(shown.icon_url, None);
+        assert_eq!(shown.banner_url, None);
+    }
+
     /// An instance joined from a server, with a multiplayer list of the
     /// player's own already in it.
     async fn joined_instance(paths: &Paths, id: &str) -> Instance {
@@ -7158,7 +7302,7 @@ mod tests {
             mods: 1,
             server_mods: 0,
             server_kind: "fabric".into(),
-            config_files: 0,
+            config_files: Some(0),
             config_kept: false,
             config_pushed: false,
             revision: "r1".into(),

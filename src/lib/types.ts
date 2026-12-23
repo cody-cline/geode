@@ -1167,7 +1167,10 @@ export interface SettingsChoice {
   canSync: boolean;
 }
 
-/** A path the admin picked that no pack of this server's will carry. */
+/**
+ * A path no pack of this server's will carry: one the admin picked, or a file
+ * sitting where no pick can reach.
+ */
 export interface RefusedSetting {
   path: string;
   /** What to tell the admin about it, in a sentence. */
@@ -1277,9 +1280,10 @@ export interface PackInfo {
   /**
    * Settings files the server sends from its own config folder, which land in
    * the instance on import and replace whatever is there again on every
-   * update. 0 from a server that sends none, and from an older Geode.
+   * update. 0 from a server that sends none, and `null` from a Geode too old
+   * to say — which is not the same answer, and must not read as it.
    */
-  configFiles: number;
+  configFiles: number | null;
   /**
    * Whether those files are the player's to keep once they have them. False
    * from a server that replaces them on every update, and from an older Geode.

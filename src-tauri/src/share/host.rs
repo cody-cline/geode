@@ -295,11 +295,14 @@ pub struct PackInfo {
     ///
     /// Said before a player imports because nothing else in the preview says
     /// it. Mods and the server list are both named, and config was the one
-    /// thing that arrived — and kept arriving — with nobody ever told. Zero
-    /// from a server that does not send config, and from a Geode older than
-    /// this.
+    /// thing that arrived — and kept arriving — with nobody ever told.
+    ///
+    /// Zero from a server that sends none, and `None` from a Geode too old to
+    /// say. Those are different answers: the pack that follows is held to the
+    /// first — see [`super::join::check_matches`] — and there is nothing to
+    /// hold the second to.
     #[serde(default)]
-    pub config_files: usize,
+    pub config_files: Option<usize>,
     /// Whether those files are the player's to keep once they have them.
     ///
     /// The one thing a player asks about them, and the server answers it
@@ -2457,7 +2460,7 @@ pub(super) mod tests {
             mods: 300,
             server_mods: 0,
             server_kind: "fabric".into(),
-            config_files: 0,
+            config_files: Some(0),
             config_kept: false,
             config_pushed: false,
             revision: "r".into(),

@@ -671,7 +671,7 @@ async fn the_right_code_downloads_the_pack() {
         preview.info.server_mods, 1,
         "the one that declared itself server-only is counted as one"
     );
-    assert_eq!(preview.info.config_files, 0, "this share sends no config");
+    assert_eq!(preview.info.config_files, Some(0), "this share sends no config");
     assert!(
         !preview.info.revision.is_empty(),
         "a pack a player can check for changes carries a revision"
