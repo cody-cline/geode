@@ -761,8 +761,10 @@ impl Held {
     ///
     /// The words are the other end's, and what is there is whatever answered a
     /// search of the network first. A reason it gave is passed on as a line of
-    /// copy; a reply that was no answer at all is not, because igd-next puts
-    /// the whole body in that error.
+    /// copy; a reply igd-next could make nothing of is not, because it puts the
+    /// whole body in that error. Mostly that is no answer at all, but it is
+    /// also a proper one with its address or its reason left empty, whose error
+    /// code is lost here with the rest.
     fn request_failed(&mut self, e: RequestError) -> Failure {
         if matches!(
             e,
@@ -777,6 +779,12 @@ impl Held {
                 // Shown after "It said:".
                 RequestError::InvalidResponse(_) => {
                     "something Geode could not make sense of".into()
+                }
+                // Trimmed before it is cut to its first line, or a reason the
+                // router put on a line of its own is cut off instead.
+                RequestError::ErrorCode(code, said) => {
+                    one_line_of(&format!("Gateway response error {code}: {}", said.trim()))
+                        .unwrap_or_default()
                 }
                 e => one_line_of(&e.to_string()).unwrap_or_default(),
             },
@@ -1823,10 +1831,13 @@ pub(super) mod tests {
         });
         let rambling = Responder::error(402, format!("Invalid Args\n{}", "PADDING ".repeat(1000)));
         let endless = Responder::error(402, "PADDING ".repeat(1000));
+        // Laid out for a person to read, with the reason on a line of its own.
+        let indented = Responder::error(402, "\n      Invalid Args\n    ");
 
         for (responder, said) in [
             (rambling, Some("Invalid Args")),
             (endless, Some("PADDING")),
+            (indented, Some("Invalid Args")),
             (nonsense, None),
         ] {
             let router = router().await;
