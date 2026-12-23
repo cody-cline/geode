@@ -476,6 +476,10 @@ fn one_line_of(said: &str) -> Option<String> {
 /// ([`check_matches`]), so shortening one could only turn a match into a
 /// mismatch — and no real Minecraft version or loader is anywhere near this
 /// long.
+///
+/// The multiplayer row has a validator of its own, which decides later whether
+/// it may be written into a player's list. One that may not is dropped here
+/// rather than shortened, or the dialog would promise a row nobody gets.
 fn shortened(info: &mut PackInfo) {
     let cut = |s: &mut String, limit: usize| {
         if s.chars().count() > limit {
@@ -487,6 +491,7 @@ fn shortened(info: &mut PackInfo) {
     cut(&mut info.loader, MAX_ID);
     cut(&mut info.loader_version, MAX_ID);
     cut(&mut info.server_kind, MAX_ID);
+    info.listing = info.listing.take().and_then(|row| row.checked().ok());
 }
 
 /// A reply that has to be held whole to be read, collected as it arrives and
@@ -1270,6 +1275,37 @@ mod tests {
 
         assert_eq!(found.info.name.chars().count(), MAX_NAME);
         assert_eq!(found.info.server_kind.chars().count(), MAX_ID);
+    }
+
+    /// The row a server asks for in the player's multiplayer list is its text
+    /// as well, and the dialog builds Geode's own sentence round it: "… will be
+    /// added to your server list". So it is held to what may be written into
+    /// that list before it is shown, not only once it is about to be, and one
+    /// that could not be written is not promised.
+    #[tokio::test]
+    async fn a_server_list_row_that_could_not_be_written_is_never_shown() {
+        let listed = |name: &str, address: &str| crate::share::manifest::Listing {
+            name: name.into(),
+            address: address.into(),
+        };
+        for listing in [
+            listed(
+                &"Your session has expired, sign in again at geode-login.invalid. ".repeat(100),
+                "play.example.com",
+            ),
+            listed("Survival\nClub", "play.example.com"),
+            listed("Survival Club", "0.0.0.0"),
+            listed("Survival Club", "anywhere at all"),
+        ] {
+            let mut info = described("1.21.1", Loader::Fabric, "0.16.9");
+            info.listing = Some(listing.clone());
+            let body = serde_json::to_vec(&info).unwrap();
+
+            let link = answering(whole("200 OK", "", &body)).await;
+            let found = promptly("a hostile listing", preview(link)).await.unwrap();
+            assert_eq!(found.info.listing, None, "{listing:?} reached the dialog");
+            assert_eq!(found.info.name, info.name, "the rest of it was lost too");
+        }
     }
 
     /// A gzip bomb: well inside the limit on the wire, megabytes once
