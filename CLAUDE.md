@@ -124,7 +124,7 @@ is the one thing between a mod description — markup from anyone who can publis
 on a provider — and three `dangerouslySetInnerHTML` sites in a webview that has
 `invoke` behind it, and it cannot be called under `npm test` at all, because
 there is no DOM and no HTML parser in `node_modules`. So the policy it applies
-lives in three exported pieces that the test *runs* against the real payloads,
+lives in four exported pieces that the test *runs* against the real payloads,
 under all three base URLs this app really has, while the loop that applies them
 is *read* the way `boundary.test.mjs` reads `App.tsx` — and that half is the
 load-bearing one, because inlining the policy back into the loop leaves every
@@ -167,8 +167,9 @@ behaviours changes a test that already records what it saw.
 ```bash
 cargo test --test live_metadata -- --ignored --nocapture
 # live_curseforge needs the key the build reads. Source it in a way the shell
-# cannot eat: the key is bcrypt, so `$` inside it must not be expanded.
-export GEODE_CURSEFORGE_KEY="$(sed -n 's/^GEODE_CURSEFORGE_KEY=//p' .env)"
+# cannot eat: the key is bcrypt, so `$` inside it must not be expanded. The
+# quotes `.env` keeps it in are not part of it.
+export GEODE_CURSEFORGE_KEY="$(sed -n 's/^GEODE_CURSEFORGE_KEY=//p' .env | tr -d "\"'")"
 cargo test --test live_curseforge -- --ignored
 GEODE_HOME=/tmp/geode-e2e GEODE_TEST_VERSION=1.21.1 GEODE_TEST_LOADER=fabric \
   cargo test --test live_launch -- --ignored --nocapture   # downloads a lot; wraps itself in xvfb-run
@@ -209,6 +210,11 @@ Microsoft's documented `error_description` through, first line only and capped,
 because "AADSTS700082: the refresh token has expired" is the whole answer, and
 it says nothing of a body that is not that shape, after 300 characters of a
 503's HTML used to become the toast.
+
+**Nothing in the library prints to stderr directly.** `ownlog::say` puts a line
+on stderr and in Geode's own log with the secrets taken out of it, and clippy's
+`print_stderr` is on to hold that. A command does not log its own failure
+either: an error is written down where it is handed to a person, once.
 
 **Secrets never cross the IPC boundary.** `Config::redacted()` replaces the
 CurseForge key with booleans before the frontend sees it (there is a test named
@@ -409,11 +415,14 @@ libraries/  assets/  natives/<id>/  java/  cache/icons/  logs/
 tools/                  geode-probe.jar, and a portable git for BuildTools
 ```
 
+`logs/` holds Geode's own log, `geode.log` and the one before it,
+`geode.old.log`; Minecraft's logs live with each instance and server.
+
 `hosts.json` holds the `geoded` hosts this copy can reach and the token for
 each, written owner-only like `accounts.json` — 0600 on Unix, which a test
 watches for; on Windows an access list naming this account, Local System and
-Administrators with inheritance off, which compiles and has never run
-(`auth/store/winacl.rs`); `remote.rs` is the only thing that reads it, and no
+Administrators with inheritance off, which CI's Windows runner tests and nobody
+has checked by hand on an installed copy (`auth/store/winacl.rs`); `remote.rs` is the only thing that reads it, and no
 token ever crosses the IPC boundary.
 `transfers/<id>/` is deliberately *not* under `servers/`: `server::list` reads
 every directory there, so a half-arrived server in it would show in the app as

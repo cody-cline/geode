@@ -160,7 +160,8 @@ specific things most likely to be wrong first:
   `%APPDATA%` have never been written to.
 - **The pack host.** `share/host.rs` clears `IPV6_V6ONLY` by hand because
   Windows, unlike Linux, turns it on, and a listener left v6-only refuses
-  every IPv4 player. That line has never run on Windows.
+  every IPv4 player. CI's Windows runner opens that listener
+  in its tests; no player has reached one on Windows from another machine.
 
 ## Secrets the owner has to create
 
@@ -379,7 +380,8 @@ minisign's own signature covers, and the plugin compares the two and refuses a
 mismatch. It needs a signer that records one — **CLI 2.12.0 or newer**, which
 is why `package-lock.json` pins it there and
 `the_signed_version_check_is_on_and_the_pinned_signer_records_one` fails if
-either half moves without the other. Turning the flag on against an older
+either half moves without the other, or if `Cargo.lock` holds an updater plugin
+older than 2.12.0, which ignores the flag. Turning the flag on against an older
 signer makes every update fail with `MissingSignedVersion` instead, so re-sign
 and re-publish anything people can still update from before changing it.
 

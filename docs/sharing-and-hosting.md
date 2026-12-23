@@ -299,11 +299,13 @@ connects straight to the admin's machine. Nothing sits in the middle.
   are read. The remedy is a new code: that, a change to whether config is
   sent, or unsharing cuts every connection that came in before it at once, and
   stopping sharing cuts them all. A pack bigger than 8 GiB by itself is not
-  sent, and the reason is logged on the admin's machine.
+  sent, and the reason is logged on the admin's machine. It takes a whole
+  build to find that out, so the answer is kept for a minute, or until what is
+  shared is changed, before the pack is built again to see.
 - A pack that will not build for any other reason is the same to the player —
   a 500 that says only to ask the admin, naming nothing about that machine —
   and the admin is told which server and why, on their own screen as well as
-  the terminal. At most one notice a minute per server: every joined player's
+  in Geode's own log and the terminal. At most one notice a minute per server: every joined player's
   Geode asks again each time they press Play, so a server that cannot build
   its pack fails all of them, and one notice says as much as fifty would — but
   a notice is a toast that leaves the screen in seconds, so one a listener run
@@ -368,8 +370,9 @@ connects straight to the admin's machine. Nothing sits in the middle.
   second walk cannot tell a player a number the pack does not carry. The two
   folders are enforced there and not only where the picking is done, because a
   bug in a picker must not be able to ship `ops.json`: a path outside them, one
-  reaching out of the server's folder, one that has gone, and one with a
-  symbolic link anywhere along it are each a refusal with a reason on the
+  reaching out of the server's folder, one that would land in a player's mods
+  folder, one that has gone, and one with a symbolic link anywhere along it are
+  each a refusal with a reason on the
   admin's row rather than a row that silently does nothing.
 - **Minecraft's own settings travel out of `run/client-files/`.** `options.txt`
   and the keybinds in it are the player's files and are on no server's disk, so
@@ -410,8 +413,8 @@ connects straight to the admin's machine. Nothing sits in the middle.
 - The player's side imports through the same sequence as any `.geodepack`, and
   everything it brings is the server's (item 6). It installs only a server's
   pack, and only the one the player approved: a pack describing a different
-  Minecraft version or loader from the preview is refused before an instance
-  exists, and a server pack cannot set a **launcher setting** — not the
+  Minecraft version or loader from the preview, or bringing more settings files
+  than the preview said, is refused before an instance exists, and a server pack cannot set a **launcher setting** — not the
   player's memory, Java arguments, window size or fullscreen. Geode writes
   none of the five into a server's pack, so one that carries them was written
   by something else; a hand-written pack could set the last three until this
@@ -422,18 +425,20 @@ connects straight to the admin's machine. Nothing sits in the middle.
   anywhere would let a pack make the player's Geode request any address, their
   own router included.
 - The description also says **how many settings files** are coming — the
-  regular files under `config/`, zero when the admin is not sending the folder
-  — and whether they are the player's to keep once they have them. The join
+  files picked out of `config/` and `client-files/`, zero when the admin is
+  sending none — and whether they are the player's to keep once they have them. The join
   dialog shows the count beside the mod count, with a note saying both that
   they are the player's to change afterwards and what the server does with
   them on the next update. Config was the one thing in the whole flow that
   arrived, and kept arriving, with nobody ever told: the preview named the
   mods and the server list and said nothing about the folder that decides what
-  every one of those mods does. The count comes off the same walk the revision
-  hashes (`pack::config_files`), because two walks would be two answers and
-  the one a player is shown has to be the one the pack carries. A server on a
-  Geode older than this sends no count, which reads as zero, so the note stays
-  quiet rather than promising a number nobody sent.
+  every one of those mods does. The count comes off the same list the revision
+  hashes (`share::pack::settings_sent`), one for each place a file lands in a
+  player's game, and the pack that arrives is counted again by
+  `share::pack::settings_brought`: the number a player is shown has to be the
+  one the pack carries. A server on a Geode older than this sends no count,
+  which is kept apart from zero: the dialog says "Not said" and that settings
+  files may still come, and the pack is not held to a number nobody gave.
   `configKept` and `configPushed` are bools rather than the behaviour's name on
   purpose: they are the only things a player asks about those files, and a name
   invented by a newer Geode would make the whole description fail to parse —

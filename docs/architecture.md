@@ -57,8 +57,9 @@ Everything else is built on these, so read them before anything else.
 | `tray.rs` | Geode in the system tray: the icon and its menu, what closing the window means, the two dialogs that stand between a close and a dead server, and `teardown` — the single place games, servers and the pack host are stopped, reached only from `RunEvent::Exit`. App shell, like `deeplink.rs`, and allowed to know a window exists for the same reason. |
 | `state.rs` | `AppState`: `Paths`, the HTTP client, the running-game and running-server registries, and the caches (version manifests, Connector support, jar metadata, plan support tables, plan twins). |
 | `config.rs` | `config.json` — global defaults, API keys, settings. |
-| `remote.rs` | The `geoded` hosts this copy can reach: the list and token in `hosts.json` (owner-only — 0600 on Unix, which a test watches for; on Windows an access list naming this account, Local System and Administrators with inheritance off, which compiles and has never run, see `auth/store/winacl.rs` — and `HostView` has no token field, so nothing crosses the IPC boundary), the address normaliser, and the thin client for the routes a transfer uses. Not to be confused with `share/host.rs`, which is the listener *players* reach. |
+| `remote.rs` | The `geoded` hosts this copy can reach: the list and token in `hosts.json` (owner-only — 0600 on Unix, which a test watches for; on Windows an access list naming this account, Local System and Administrators with inheritance off, which CI's Windows runner tests and nobody has checked by hand on an installed copy, see `auth/store/winacl.rs` — and `HostView` has no token field, so nothing crosses the IPC boundary), the address normaliser, and the thin client for the routes a transfer uses. Not to be confused with `share/host.rs`, which is the listener *players* reach. |
 | `logs.rs` | Minecraft's own log files (`logs/latest.log`, gzipped archives) listed, read back and pruned. Deliberately ignorant of whether it is looking at a server or an instance: the caller supplies the directory. |
+| `ownlog.rs` | Geode's own log, `logs/geode.log`, in both builds: failed jobs, errors handed to a person, panics, refused links, and the few background failures nobody is waiting for. Written where an error is handed over rather than by each command, and every line has secrets taken out of it. Not `logs.rs`, which shows Minecraft's. |
 | `diagnostics.rs` | Bundling "here is what went wrong" — context first, log second, because a crash in `rendering` means nothing until you know the pack is Fabric 1.21 with Sodium and Iris in it. |
 
 ## How work reports itself
@@ -492,9 +493,9 @@ design and so has a sharper edge than the rest:
 ## Tauri specifics worth knowing
 
 - `tauri.conf.json` sets a CSP and an asset-protocol scope so the webview can
-  load images from Geode's data directory. The scope there is a guess at that
-  path; `lib.rs` widens it to the real `paths.root` at startup, since the config
-  cannot know about `GEODE_HOME`.
+  load images from Geode's data directory. The scope is set in `lib.rs` at
+  startup, since the config cannot know about `GEODE_HOME`, and it is only the
+  pictures: `instances/*/media/*` and `servers/*/media/*`.
 - `capabilities/default.json` grants the window its plugin permissions (dialog,
   opener, a little window control). Tauri v2 denies plugin commands unless
   granted; the app's own `#[tauri::command]` handlers need no entry.
