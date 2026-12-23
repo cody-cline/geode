@@ -2339,6 +2339,41 @@ mod tests {
         }
     }
 
+    /// Being refused is not the same as the work it was refused for failing.
+    ///
+    /// Both presses of Back up are one job by name, so the second one's
+    /// refusal, sent out as that job's, was read as the first having failed:
+    /// the dock said so and Play came back on with the zip still being
+    /// written.
+    #[tokio::test]
+    async fn a_refusal_says_nothing_about_the_job_it_was_refused_for() {
+        let scratch = Scratch::new("worlds-refused-quietly");
+        let paths = scratch.paths.clone();
+        world(&paths, "survival", "world", "Home", 1_700_000_000_000).await;
+        let games = GameRegistry::default();
+        let seen = std::sync::Arc::new(crate::events::Recorder::default());
+        let job = || Progress::new(seen.clone(), "world-backup:survival:world");
+
+        let first = games.hold("survival", Some("world")).unwrap();
+        let progress = job();
+        let second = back_up(&paths, &games, "survival", "world", &progress).await;
+        progress.settle(&second).await;
+        second.expect_err("the first is still going");
+        assert!(seen.events().is_empty(), "{:?}", seen.events());
+        drop(first);
+
+        // One that got going and then failed is another matter: its bar is on
+        // screen, and nothing else would ever take it down.
+        let archive = paths.instance_world_backups("survival").join("world").join(UNFINISHED);
+        std::fs::create_dir_all(archive).unwrap();
+        let progress = job();
+        let failed = back_up(&paths, &games, "survival", "world", &progress).await;
+        progress.settle(&failed).await;
+        let why = failed.expect_err("a folder where the archive goes").to_string();
+        let (_, last) = seen.events().pop().expect("it reported");
+        assert_eq!((&last["done"], &last["error"]), (&true.into(), &why.into()));
+    }
+
     /// One world is worked on once at a time. Deleting it while it is still
     /// being copied takes files out from under the copy, which skips what it
     /// can no longer read and calls itself done.

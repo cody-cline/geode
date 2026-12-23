@@ -2294,16 +2294,8 @@ pub async fn delete_world(
 
 /// Close out a job in the dock, whichever way it went.
 async fn finish<T>(progress: &Progress, result: Result<T>) -> Result<T> {
-    match result {
-        Ok(value) => {
-            progress.finish().await;
-            Ok(value)
-        }
-        Err(e) => {
-            progress.fail(&e.to_string()).await;
-            Err(e)
-        }
-    }
+    progress.settle(&result).await;
+    result
 }
 
 // ---------------------------------------------------------------------------
