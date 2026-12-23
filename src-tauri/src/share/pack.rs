@@ -2938,7 +2938,7 @@ pub(crate) async fn settings_sent(paths: &Paths, id: &str) -> Result<Sends> {
     let mut files = Vec::new();
     for (rel, size) in settings_candidates(&run).await? {
         files.push(Sent {
-            sent: picked_out(&picked, &rel),
+            sent: picked_out(&picked, &rel) && never_nameable(&rel).is_none(),
             policy: settings
                 .covering(&rel)
                 .map_or_else(|| default_policy(&rel), |named| named.policy),
@@ -2993,8 +2993,8 @@ fn in_settings_folder(rel: &Path) -> bool {
 /// Why a path can never be a settings file of this server's, however the disk
 /// looks — or `None` when it could be.
 ///
-/// The two rules that can never come true, kept apart from the rest because
-/// they are the two worth refusing at the moment the admin asks for them:
+/// The rules that can never come true, kept apart from the rest because they
+/// are the ones worth refusing at the moment the admin asks for them:
 /// [`crate::commands::set_server_settings_picks`] turns these into the error
 /// on their screen, so a path the pack could never name is never written down
 /// as a pick at all. The others are facts about the disk right now, and belong
@@ -3009,6 +3009,18 @@ pub(crate) fn never_nameable(rel: &Path) -> Option<String> {
              else — the rest of a server's folder holds its own password, the lists of who may \
              play, and its worlds.",
             SETTINGS_FOLDERS[0], SETTINGS_FOLDERS[1]
+        ));
+    }
+    // Where it lands, and not only where it sits. A pack's settings half may
+    // name nothing inside a mods folder, and one that does is refused whole on
+    // arrival — which costs every player the choices made for every other file
+    // in it. `client-files/` itself lands nowhere of its own, so it is still a
+    // folder the admin can name.
+    let lands = shown(&instance::modpack::pack_rel(rel));
+    if !lands.is_empty() && !super::manifest::nameable(&lands) {
+        return Some(format!(
+            "Players would get that as {lands}, and Geode sends no settings file into a mods \
+             folder. A mod only your players need goes in this server's client mods instead."
         ));
     }
     None
@@ -6535,6 +6547,95 @@ mod tests {
             &[format!("{}/options.txt", instance::modpack::CLIENT_FILES)],
             Path::new("client-files/options.txt")
         ));
+    }
+
+    /// A client file that would land inside a player's `mods/` is not a
+    /// settings file: the pack cannot say what happens to it there, and one
+    /// that tried was refused whole on arrival — so every file the server sends
+    /// was written over the player's own on every update, `options.txt` and
+    /// their keybinds among them, with the player told the pack was at fault
+    /// and the admin told nothing.
+    ///
+    /// Refused in front of the admin, and again where the pack is built for a
+    /// share that already holds the pick.
+    #[tokio::test]
+    async fn a_client_file_that_lands_among_mods_never_costs_players_their_settings() {
+        let (scratch, server) = small_server(
+            "lands-in-mods",
+            &[
+                ("mods/a.jar", b"a".to_vec()),
+                ("client-files/options.txt", b"fov:70.0\n".to_vec()),
+                ("client-files/mods/foo.toml", b"a = 1\n".to_vec()),
+                ("client-files/client-mods/bar.toml", b"b = 1\n".to_vec()),
+            ],
+            true,
+        )
+        .await;
+        let paths = scratch.paths.clone();
+        let nowhere = [
+            "client-files/mods",
+            "client-files/mods/foo.toml",
+            "client-files/client-mods/bar.toml",
+        ];
+        let mut share = crate::server::share::load(&paths, &server.id)
+            .await
+            .unwrap()
+            .expect("a shared server");
+        for path in nowhere {
+            let err = share
+                .pick(&[Pick {
+                    path: path.to_string(),
+                    policy: Policy::ShipOnce,
+                }])
+                .expect_err(path)
+                .to_string();
+            assert!(
+                err.contains(path) && err.contains("mods folder"),
+                "{path}: {err}"
+            );
+        }
+        // The folder itself is still one the admin may name whole.
+        assert_eq!(never_nameable(Path::new("client-files")), None);
+
+        // What a Geode from before this wrote down.
+        share.picked = vec![
+            "client-files/options.txt".into(),
+            "client-files/mods/foo.toml".into(),
+        ];
+        crate::server::share::save(&paths, &server.id, &share)
+            .await
+            .unwrap();
+        let dest = pack_now(&paths, &server, "lands-in-mods").await;
+        let half = read_manifest(&dest)
+            .unwrap()
+            .unwrap()
+            .settings
+            .expect("a settings half");
+        half.checked()
+            .expect("Geode built a settings half every player's Geode refuses");
+        assert_eq!(settings_in(&dest), vec!["options.txt"]);
+        assert_eq!(
+            server_pack_info(&paths, &server).await.unwrap().config_files,
+            1
+        );
+        let picker = settings_picker(&paths, &server.id).await.unwrap();
+        assert_eq!(
+            picker
+                .refused
+                .iter()
+                .map(|row| row.path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["client-files/mods/foo.toml"],
+        );
+
+        // And what it cost: the player's own options, on the next update.
+        let mut player = join_now(&paths, &server, "lands-in-mods-player", &[]).await;
+        let mine = paths.game_dir(&player.id).join("options.txt");
+        tokio::fs::write(&mine, b"fov:90.0\n").await.unwrap();
+        let pack = pack_now(&paths, &server, "lands-in-mods-again").await;
+        let report = update_offline(&paths, &mut player, &pack).await.unwrap();
+        assert!(report.missing.is_empty(), "{:?}", report.missing);
+        assert_eq!(std::fs::read(&mine).unwrap(), b"fov:90.0\n");
     }
 
     /// A link anywhere along a picked path is refused, because an allowlist of

@@ -435,7 +435,7 @@ impl Override {
 /// import, and — for an override — which bytes inside it are replaced. None of
 /// those is a decision a stranger's pack gets to make about a jar. Geode names
 /// neither folder; a pack that does was written by something else.
-fn nameable(path: &str) -> bool {
+pub(super) fn nameable(path: &str) -> bool {
     let rel = std::path::Path::new(path);
     if path.trim().is_empty() || !crate::paths::is_safe_relative(rel) {
         return false;

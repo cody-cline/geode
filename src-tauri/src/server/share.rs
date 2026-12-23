@@ -143,7 +143,7 @@ impl ServerShare {
     /// a push, so the players already joined are sent it rather than reading
     /// as caught up with a file they have never seen.
     ///
-    /// Held to the two rules a pick can never satisfy — see
+    /// Held to the rules a pick can never satisfy — see
     /// [`crate::share::pack::never_nameable`] — so an admin is told in front
     /// of the control rather than by a row that quietly does nothing. The
     /// rules about the disk as it is right now are not checked here: a file
