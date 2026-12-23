@@ -1421,6 +1421,9 @@ pub async fn apply_pack_update(
     id: String,
     version_id: String,
 ) -> Result<PackImport> {
+    // It replaces the mods the game has open, and deletes the ones the new
+    // version dropped.
+    let _held = hold_instance(&state, &id, "Stop the game before updating this pack")?;
     let mut inst = instance::load(&state.paths, &id).await?;
     let cf_key = state.cf_key().await;
     let progress = Progress::new(crate::desktop::sink(app), format!("packupdate:{id}"));
@@ -5615,6 +5618,29 @@ mod tests {
 
         // And none of those refusals left the instance held behind it.
         assert!(!state.games.is_held("survival"));
+    }
+
+    /// And each of those commands is held to it, which nothing above can see:
+    /// read here, the way the launch is below, because they take a `State` a
+    /// unit test has no app to get one from.
+    #[test]
+    fn every_command_that_rewrites_an_instance_holds_it_first() {
+        for command in [
+            "delete_instance",
+            "duplicate_instance",
+            "retarget_instance",
+            "set_server_side_mods",
+            "change_setting_back",
+            "apply_pack_update",
+        ] {
+            let body = body_of(&format!("pub async fn {command}("));
+            // Bound to a name, because `let _ =` lets go on the same line.
+            let held = body
+                .find("let _held = hold_instance(")
+                .unwrap_or_else(|| panic!("{command} does not hold the instance"));
+            let works = body.find(".await").expect("it does something");
+            assert!(held < works, "{command} starts work before it holds the instance");
+        }
     }
 
     /// "Stop skipping this one" has to arrive as `Some(None)`, which a plain

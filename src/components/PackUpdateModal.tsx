@@ -109,7 +109,8 @@ export default function PackUpdateModal({
             <button
               className="btn btn-primary"
               onClick={apply}
-              disabled={updating || !plan}
+              disabled={updating || !plan || instance.running}
+              title={instance.running ? "Stop the game first" : undefined}
             >
               {updating && <Loader2 size={14} className="spin" />}
               Update

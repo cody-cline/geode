@@ -24,12 +24,21 @@ function jobs(...ids) {
   );
 }
 
+/** The conditions any one of which turns off the button `press` is in. */
+function whatTurnsOff(text, press) {
+  assert.ok(text.includes(press), `no button does ${press}`);
+  const from = text.lastIndexOf("<button", text.indexOf(press));
+  const button = text.slice(from, text.indexOf("</button>", from));
+  return (button.match(/disabled=\{([^}]*)\}/)?.[1] ?? "").split("||").map((part) => part.trim());
+}
+
 test("a job on this instance's worlds holds it, and nobody else's does", () => {
   assert.equal(instanceHeld(jobs("world-backup:survival:New World"), "survival"), true);
   // A folder name is the player's, so it may hold the separator.
   assert.equal(instanceHeld(jobs("world-copy:survival:a:b"), "survival"), true);
   assert.equal(instanceHeld(jobs("world-import:survival"), "survival"), true);
   assert.equal(instanceHeld(jobs("retarget:survival"), "survival"), true);
+  assert.equal(instanceHeld(jobs("packupdate:survival"), "survival"), true);
 
   assert.equal(instanceHeld({}, "survival"), false);
   assert.equal(instanceHeld(jobs("world-backup:survival-2:home"), "survival"), false);
@@ -51,14 +60,14 @@ test("a job that is over holds nothing, though the store still shows it", () => 
   assert.equal(instanceHeld(map, "survival"), true);
 });
 
-test("every world job the core starts is one this recognises", async () => {
+test("every job the core holds an instance for is one this recognises", async () => {
   const commands = await source("../../src-tauri/src/commands.rs");
-  const ids = [...commands.matchAll(/format!\("(world-[a-z]+:[^"]*|retarget:[^"]*)"\)/g)].map(
-    (m) => m[1].replace("{id}", "survival").replace("{folder}", "home"),
-  );
-  // Copy, back up, restore, import, delete, and a re-target. Renaming is one
-  // small write and reports nothing.
-  assert.equal(ids.length, 6, `the core's own job ids: ${ids.join(", ")}`);
+  const ids = [
+    ...commands.matchAll(/format!\("(world-[a-z]+:[^"]*|retarget:[^"]*|packupdate:[^"]*)"\)/g),
+  ].map((m) => m[1].replace("{id}", "survival").replace("{folder}", "home"));
+  // Copy, back up, restore, import, delete, a re-target and a pack's update.
+  // Renaming is one small write and reports nothing.
+  assert.equal(ids.length, 7, `the core's own job ids: ${ids.join(", ")}`);
   for (const id of ids) {
     assert.equal(instanceHeld(jobs(id), "survival"), true, `${id} does not hold its instance`);
   }
@@ -105,13 +114,31 @@ test("a server is not offered a start while a backup is going back over it", asy
   ]) {
     const text = await source(`../views/${view}`);
     assert.match(text, /const restoring = useStore\(\(s\) => serverRestoring\(/, view);
-    // The button the press is in, from its tag to the end of its `title`.
-    const from = text.lastIndexOf("<button", text.indexOf(press));
-    const button = text.slice(from, text.indexOf("</button>", from));
-    const disabled = button.match(/disabled=\{([^}]*)\}/)?.[1] ?? "";
-    assert.ok(
-      disabled.split("||").some((part) => part.trim() === "restoring"),
-      `${view} leaves Start on through a restore: disabled={${disabled}}`,
-    );
+    const offWhile = whatTurnsOff(text, press);
+    assert.ok(offWhile.includes("restoring"), `${view} leaves Start on through a restore`);
   }
+});
+
+test("a button for what the core would refuse is off while it would", async () => {
+  const server = await source("../views/ServerView.tsx");
+  const settings = await source("../views/instance/SettingsTab.tsx");
+  const pack = await source("../components/PackUpdateModal.tsx");
+  // What `ServerRegistry` refuses a restore for, as far as this screen knows:
+  // a start pressed anywhere else has no job of its own to go by.
+  const restore = whatTurnsOff(server, 'setConfirming({ kind: "restore", info })');
+  for (const because of ["restoring", "starting", "server.running"]) {
+    assert.ok(restore.includes(because), `Restore stays on while ${because}`);
+  }
+  assert.match(server, /<BackupsPane server=\{server\} starting=\{busy\} \/>/);
+  assert.ok(whatTurnsOff(server, "onClick={take}").includes("restoring"), "Back up now stays on");
+  // A duplicate copies the worlds the game has open, and a pack's update
+  // replaces its mods.
+  assert.ok(
+    whatTurnsOff(settings, "onClick={duplicate}").includes("instance.running"),
+    "Duplicate stays on while the game runs",
+  );
+  assert.ok(
+    whatTurnsOff(pack, "onClick={apply}").includes("instance.running"),
+    "Update stays on while the game runs",
+  );
 });

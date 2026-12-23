@@ -9,9 +9,9 @@ import type { ProgressEvent } from "./types";
  * press that can only fail. This is the screen's half: the same answer, read
  * off the jobs already in the store, before anybody presses anything.
  *
- * `retarget` and every `world-…` job hold their instance. A finished one does
- * not, though the store keeps it a moment longer so its bar can be seen to
- * fill.
+ * `retarget`, `packupdate` and every `world-…` job hold their instance. A
+ * finished one does not, though the store keeps it a moment longer so its bar
+ * can be seen to fill.
  *
  * In a `.ts` with no JSX for the reason `mcversion.ts` is: `npm test` can run
  * it.
@@ -27,7 +27,7 @@ export function instanceHeld(
     return (
       !job.done &&
       instance === instanceId &&
-      (kind === "retarget" || kind.startsWith("world-"))
+      (kind === "retarget" || kind === "packupdate" || kind.startsWith("world-"))
     );
   });
 }
