@@ -570,9 +570,12 @@ fn landings(
 /// pack instead would cost the recipient every mod in it over a list they
 /// cannot see, and trimming it would apply half of what a stranger sent.
 ///
-/// Geode cannot build a half this refuses — `settings::push::push` checks the
-/// same ceilings before writing one — so a refusal here means the pack came
-/// from something else.
+/// Nothing an admin can save makes a half this refuses —
+/// `settings::push::push` and the picker's
+/// [`ServerShare::pick`](crate::server::share::ServerShare::pick) check the
+/// same ceilings before either writes, and [`never_nameable`] keeps out a path
+/// it would not accept — so a refusal here means the pack came from something
+/// else.
 fn settings_half(manifest: Option<&Manifest>) -> (Option<&Settings>, Vec<String>) {
     let Some(half) = manifest.and_then(|m| m.settings.as_ref()) else {
         return (None, Vec::new());
@@ -2876,7 +2879,7 @@ fn shown(rel: &Path) -> String {
 /// under them between one session and the next — the worst thing this feature
 /// could do to somebody. A client file nobody chose for is sent to a player
 /// who has none and is theirs from then on.
-fn default_policy(rel: &Path) -> Policy {
+pub(super) fn default_policy(rel: &Path) -> Policy {
     if rel.starts_with(instance::modpack::CLIENT_FILES) {
         Policy::ShipOnce
     } else {
@@ -6636,6 +6639,87 @@ mod tests {
         let report = update_offline(&paths, &mut player, &pack).await.unwrap();
         assert!(report.missing.is_empty(), "{:?}", report.missing);
         assert_eq!(std::fs::read(&mine).unwrap(), b"fov:90.0\n");
+    }
+
+    /// A list too long for a player's Geode to accept is one the admin is told
+    /// about, counted as it will be sent: a pack always says what happens to
+    /// `config/` as well, so a list with no room left for that is one row too
+    /// many — and a half past the ceiling is refused whole on arrival.
+    #[tokio::test]
+    async fn a_pick_too_long_for_players_to_accept_is_refused_in_front_of_the_admin() {
+        let (scratch, server) =
+            small_server("too-many", &[("mods/a.jar", b"a".to_vec())], true).await;
+        let share = crate::server::share::load(&scratch.paths, &server.id)
+            .await
+            .unwrap()
+            .expect("a shared server");
+        let picks = |count: usize| -> Vec<Pick> {
+            (0..count)
+                .map(|n| Pick {
+                    path: format!("client-files/f{n}.txt"),
+                    policy: Policy::Enforce,
+                })
+                .collect()
+        };
+
+        let mut most = share.clone();
+        most.pick(&picks(511)).unwrap();
+        most.settings
+            .spelling_out("config")
+            .for_players()
+            .checked()
+            .expect("the longest list an admin can save is one players accept");
+        let err = share.clone().pick(&picks(512)).unwrap_err().to_string();
+        assert!(err.contains("513") && err.contains("512"), "{err}");
+    }
+
+    /// What the admin chooses for a client file is what the picker reads back
+    /// and what the pack says, "always replace" included. That one is what a
+    /// `config/` file does with nothing written down, so it used to be taken
+    /// as already in force and dropped — and a client file with nothing
+    /// written down is sent once, so the choice came back as the other one.
+    #[tokio::test]
+    async fn a_client_file_told_to_be_replaced_every_time_is() {
+        let (scratch, server) = small_server(
+            "client-enforce",
+            &[
+                ("mods/a.jar", b"a".to_vec()),
+                ("client-files/options.txt", b"fov:70.0\n".to_vec()),
+            ],
+            true,
+        )
+        .await;
+        let paths = scratch.paths.clone();
+        pick(
+            &paths,
+            &server.id,
+            &[("client-files/options.txt", Policy::Enforce)],
+        )
+        .await;
+
+        let picker = settings_picker(&paths, &server.id).await.unwrap();
+        assert_eq!(picker.files[0].policy, Policy::Enforce);
+        let half = read_manifest(&pack_now(&paths, &server, "client-enforce").await)
+            .unwrap()
+            .unwrap()
+            .settings
+            .expect("a settings half");
+        assert_eq!(half.policy_for(Path::new("options.txt")), Policy::Enforce);
+        assert!(!server_pack_info(&paths, &server).await.unwrap().config_kept);
+
+        // Saving the same choice again is still not a new one.
+        let at = half.at;
+        pick(
+            &paths,
+            &server.id,
+            &[("client-files/options.txt", Policy::Enforce)],
+        )
+        .await;
+        let share = crate::server::share::load(&paths, &server.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(share.settings.at, at);
     }
 
     /// A link anywhere along a picked path is refused, because an allowlist of

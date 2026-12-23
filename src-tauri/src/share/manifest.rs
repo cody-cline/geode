@@ -387,7 +387,18 @@ impl Settings {
     /// in force writes nothing, so turning a folder off and on again does not
     /// send every player a pack over a choice that never moved.
     pub fn choose(&mut self, path: &str, policy: Policy) {
-        if self.policy_for(std::path::Path::new(path)) == policy {
+        let rel = std::path::Path::new(path);
+        let in_force = match self.covering(rel) {
+            Some(named) => named.policy == policy,
+            // Nobody chose. That is a file replaced every time under
+            // `config/`, and a client file sent once — so for a client file
+            // either answer is a choice to write down, or "replaced every
+            // time" comes back to the admin as the one they did not pick.
+            None => {
+                policy == Policy::Enforce && super::pack::default_policy(rel) == Policy::Enforce
+            }
+        };
+        if in_force {
             return;
         }
         self.at = self.at.saturating_add(1);

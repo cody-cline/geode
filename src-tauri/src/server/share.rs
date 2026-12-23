@@ -161,8 +161,9 @@ impl ServerShare {
             self.settings.choose(&pick.path, pick.policy);
         }
         // The same ceilings a pack off the network is held to, so a list Geode
-        // would refuse to apply is one it refuses to make.
-        self.settings.checked()
+        // would refuse to apply is one it refuses to make. With `config`
+        // spelled out, because that is how a pack carries it.
+        self.settings.spelling_out("config").checked()
     }
 }
 
