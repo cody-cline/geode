@@ -47,6 +47,23 @@ use crate::server::transfer::{self, Arrived, Measure, Mode};
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
+/// The most of one answer Geode will hold in memory.
+///
+/// A listing carries every server's whole record, so each mod on each of them
+/// is a few hundred bytes of it: this is room for a hundred servers of five
+/// hundred mods. It is here because nothing else bounds an answer. There is no
+/// deadline on one, for the reason above, and what arrives may be compressed,
+/// so a few megabytes from a host — or from anything on the way to one over
+/// plain HTTP — could be gigabytes by the time they were read.
+///
+/// A server on its way here is not held to this, because it is not held at
+/// all: it goes to the disk as it lands, against
+/// [`transfer::MAX_BUNDLE_BYTES`].
+const MAX_ANSWER: usize = 32 * 1024 * 1024;
+
+/// The most of a host's own words that reaches the screen.
+const MAX_SAID: usize = 500;
+
 /// A host, as `hosts.json` holds it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -268,9 +285,7 @@ struct Listed {
 /// missing from the picker would be a server the admin could not reach and
 /// could not be told why.
 pub async fn servers(host: &Host) -> Result<Vec<RemoteServer>> {
-    let listed: Vec<Listed> = asked(host, client().get(route(host, "")))
-        .await?
-        .json()
+    let listed: Vec<Listed> = answered(asked(host, client().get(route(host, ""))).await?)
         .await
         .map_err(|e| Error::msg(format!("{} did not answer with a list of servers: {e}", host.name)))?;
     rows(&host.name, listed)
@@ -286,7 +301,8 @@ fn rows(host: &str, listed: Vec<Listed>) -> Result<Vec<RemoteServer>> {
             if crate::daemon::api::server_id(&server.id).is_none() {
                 return Err(Error::msg(format!(
                     "{host} listed a server called '{}' under a name Geode cannot use ('{}')",
-                    server.name, server.id
+                    a_line_of(&server.name),
+                    a_line_of(&server.id)
                 )));
             }
             Ok(RemoteServer {
@@ -304,9 +320,7 @@ fn rows(host: &str, listed: Vec<Listed>) -> Result<Vec<RemoteServer>> {
 /// How big bringing one of a host's servers here would be.
 pub async fn measure(host: &Host, id: &str, mode: Mode) -> Result<Measure> {
     let path = format!("{id}/transfer/size{}", query(mode));
-    asked(host, client().get(route(host, &path)))
-        .await?
-        .json()
+    answered(asked(host, client().get(route(host, &path))).await?)
         .await
         .map_err(|e| Error::msg(format!("{} did not say how big {id} is: {e}", host.name)))
 }
@@ -372,8 +386,7 @@ pub async fn push(
             return Err(refused.map_or(e, Error::msg));
         }
     };
-    answer
-        .json()
+    answered(answer)
         .await
         .map_err(|e| Error::msg(format!("{} did not say what arrived: {e}", host.name)))
 }
@@ -435,6 +448,38 @@ async fn asked(host: &Host, request: reqwest::RequestBuilder) -> Result<reqwest:
     refusal_or(host, sent).await
 }
 
+/// Read a host's answer whole, up to [`MAX_ANSWER`], and make sense of it.
+///
+/// Returns why not as words rather than an [`Error`], because every caller has
+/// its own sentence to put them in. Those words can quote what arrived, so
+/// they are cut to a line like anything else a host says.
+async fn answered<T: serde::de::DeserializeOwned>(
+    mut answer: reqwest::Response,
+) -> std::result::Result<T, String> {
+    let mut held = Vec::new();
+    // Counted as it is read, which is after it was decompressed. A length the
+    // host declared would say nothing about either.
+    while let Some(chunk) = answer.chunk().await.map_err(|e| e.to_string())? {
+        if held.len() + chunk.len() > MAX_ANSWER {
+            return Err(format!(
+                "what it sent is longer than {} MB",
+                MAX_ANSWER / (1024 * 1024)
+            ));
+        }
+        held.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&held).map_err(|e| a_line_of(&e.to_string()))
+}
+
+/// What a host said, as much of it as is one sentence: the first line, bounded.
+///
+/// Every sentence a real host answers with fits, so this only ever cuts
+/// something that was not written to be read.
+fn a_line_of(said: &str) -> String {
+    let line = said.trim().lines().next().unwrap_or_default();
+    line.chars().take(MAX_SAID).collect()
+}
+
 /// One place where a host's answer becomes this app's error.
 ///
 /// A host's own refusals are written for the person holding its token, so they
@@ -463,11 +508,12 @@ async fn refusal_or(
     struct Refusal {
         error: String,
     }
-    let said = answer
-        .json::<Refusal>()
+    let said = answered::<Refusal>(answer)
         .await
-        .map(|refusal| refusal.error)
-        .unwrap_or_else(|_| format!("it answered {status}"));
+        .map(|refusal| a_line_of(&refusal.error))
+        .ok()
+        .filter(|said| !said.is_empty())
+        .unwrap_or_else(|| format!("it answered {status}"));
     Err(Error::msg(format!("{}: {said}", host.name)))
 }
 
@@ -598,6 +644,120 @@ mod tests {
         assert_eq!(views[0].name, "The cupboard");
         let hosts = Hosts::load(paths).await.unwrap();
         assert_eq!(hosts.hosts[0].token, "0000f3a9c1d7e5b20486");
+    }
+
+    /// A host that gives `answer` for whatever path it is asked, and a record
+    /// of every path it was asked for.
+    async fn answering(
+        answer: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static,
+    ) -> (Host, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    match socket.read_u8().await {
+                        Ok(byte) => head.push(byte),
+                        Err(_) => break,
+                    }
+                }
+                let head = String::from_utf8_lossy(&head).to_string();
+                let path = head.split(' ').nth(1).unwrap_or_default().to_string();
+                let reply = answer(&path);
+                seen.lock().unwrap().push(path);
+                let _ = socket.write_all(&reply).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+        let host = Host {
+            id: "cupboard".into(),
+            name: "the cupboard".into(),
+            address: format!("http://{addr}"),
+            token: "f3a9c1d7e5b204860000".into(),
+        };
+        (host, asked)
+    }
+
+    /// One whole HTTP answer, with `headers` beside the ones every answer has.
+    fn reply(status: &str, headers: &str, body: &[u8]) -> Vec<u8> {
+        let mut out = format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n",
+            body.len()
+        )
+        .into_bytes();
+        out.extend_from_slice(body);
+        out
+    }
+
+    /// What a host sends is held to a size before it is held in memory.
+    ///
+    /// Compressed, because that is the cheap way to do it: this is forty
+    /// kilobytes on the wire. It parses, too — so without a ceiling this is an
+    /// empty list and forty megabytes nobody meant to allocate, and with a
+    /// longer one it is the launcher killed for its memory.
+    #[tokio::test]
+    async fn an_answer_that_inflates_without_end_is_not_held() {
+        use std::io::Write;
+
+        let mut packed =
+            flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        let blank = vec![b' '; 1024 * 1024];
+        for _ in 0..40 {
+            packed.write_all(&blank).unwrap();
+        }
+        packed.write_all(b"[]").unwrap();
+        let packed = packed.finish().unwrap();
+        assert!(packed.len() < 1024 * 1024, "{} bytes sent", packed.len());
+        let (host, _) =
+            answering(move |_| reply("200 OK", "Content-Encoding: gzip\r\n", &packed)).await;
+
+        let refused = servers(&host).await.expect_err("far past any real listing");
+        assert!(refused.to_string().contains("longer than"), "{refused}");
+    }
+
+    /// A host's own words are shown, and only as much of them as is a
+    /// sentence. A proxy's error page is not one, and neither is a megabyte.
+    #[tokio::test]
+    async fn a_hosts_refusal_is_a_sentence_however_much_of_it_there_is() {
+        let said = |error: String| async move {
+            let body = serde_json::to_vec(&serde_json::json!({ "error": error })).unwrap();
+            let (host, _) = answering(move |_| reply("400 Bad Request", "", &body)).await;
+            servers(&host).await.expect_err("a 400").to_string()
+        };
+
+        // The ordinary case, untouched.
+        assert_eq!(
+            said("stop the server before transferring it".into()).await,
+            "the cupboard: stop the server before transferring it"
+        );
+        let long = said("no ".repeat(100_000)).await;
+        assert!(long.len() < 1_000, "{} characters reached the screen", long.len());
+        let lines = said("stop the server first\nand then\neverything else".into()).await;
+        assert_eq!(lines, "the cupboard: stop the server first");
+        // Nothing said is not a sentence either.
+        assert!(said("  ".into()).await.contains("400"));
+    }
+
+    /// The same for the name on a row Geode will not take, which is the host's
+    /// to choose and goes into the sentence refusing it.
+    #[tokio::test]
+    async fn a_listing_cannot_put_a_page_of_text_into_its_own_refusal() {
+        let body = serde_json::to_vec(&serde_json::json!([{
+            "id": "../x".repeat(50_000),
+            "name": "Survival ".repeat(50_000),
+            "kind": "paper",
+            "mcVersion": "1.21.1",
+        }]))
+        .unwrap();
+        let (host, _) = answering(move |_| reply("200 OK", "", &body)).await;
+        let refused = servers(&host).await.expect_err("that is not an id").to_string();
+        assert!(refused.contains("Geode cannot use"), "{refused}");
+        assert!(refused.len() < 2_000, "{} characters reached the screen", refused.len());
     }
 
     /// A push can fail from the inside: the bundle is the request body, and
