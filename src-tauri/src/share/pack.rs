@@ -2771,8 +2771,7 @@ pub async fn server_pack_info(
         paths, server, &mods, include_config, &forbidden, &settings, &sent.files,
     )
     .await?;
-    // The same list the revision describes and the pack carries, so the number
-    // a player is shown is the number of files they get — see
+    // The same list the revision describes and the pack carries — see
     // [`settings_sent`].
     let carried: Vec<&Sent> = if include_config {
         sent.files.iter().filter(|row| row.sent).collect()
@@ -2797,7 +2796,10 @@ pub async fn server_pack_info(
             .filter(|side| **side == instance::jar::Side::Server)
             .count(),
         server_kind: server.kind.as_str().to_string(),
-        config_files: Some(carried.len()),
+        // By where each one lands, so the number a player is shown is the
+        // number of files they get: `config/a.toml` and
+        // `client-files/config/a.toml` are two files here and one there.
+        config_files: Some(carried.iter().map(|row| &row.lands).collect::<HashSet<_>>().len()),
         // The only thing a player asks about those files, answered here
         // rather than by naming the behaviour: a bool cannot fail to read the
         // way a policy name a newer Geode invented would, and a description
@@ -6142,8 +6144,10 @@ mod tests {
         let run = paths.server_run(&server.id);
         for file in [
             "config/nested/deep.toml",
+            "config/same.toml",
             "client-files/options.txt",
             "client-files/config/client.toml",
+            "client-files/config/same.toml",
             "client-files/resourcepacks/faithful.zip",
         ] {
             let path = run.join(file);
@@ -6161,7 +6165,7 @@ mod tests {
                 brought
             }
         };
-        assert_eq!(agree("the config folder whole").await, 2);
+        assert_eq!(agree("the config folder whole").await, 3);
         pick(
             &paths,
             &server.id,
@@ -6174,6 +6178,16 @@ mod tests {
         )
         .await;
         assert_eq!(agree("a file picked from everywhere one can be").await, 4);
+        pick(
+            &paths,
+            &server.id,
+            &[
+                ("config/same.toml", Policy::Enforce),
+                ("client-files/config/same.toml", Policy::Enforce),
+            ],
+        )
+        .await;
+        assert_eq!(agree("two files a player gets as one").await, 1);
         let mut share = crate::server::share::load(&paths, &server.id)
             .await
             .unwrap()
@@ -6182,12 +6196,22 @@ mod tests {
         crate::server::share::save(&paths, &server.id, &share).await.unwrap();
         assert_eq!(agree("no settings at all, and mods of every kind").await, 0);
 
-        // A pack Geode would not write cannot hide one: named by the index
-        // rather than carried, zipped with backslashes, or in a mods folder
-        // under a name no loader reads. One path twice is one file, and what
-        // the index says no client installs is none.
+        // A pack Geode would not write cannot hide one: named by the index or
+        // by a reference rather than carried, zipped with backslashes, or in a
+        // mods folder under a name no loader reads. One path twice is one file,
+        // and what the index says no client installs is none.
         let dest = pack_now(&paths, &server, "settings-hidden").await;
-        let manifest = read_manifest(&dest).unwrap().unwrap();
+        let mut manifest = read_manifest(&dest).unwrap().unwrap();
+        manifest.files.push(FileNote {
+            path: "config/referenced.toml".into(),
+            side: None,
+            source: Some(SourceRef {
+                provider: "modrinth".into(),
+                project_id: "P".into(),
+                version_id: "V".into(),
+            }),
+            disabled: false,
+        });
         let entry = |path: &str, client: &str| {
             serde_json::json!({
                 "path": path,
@@ -6200,6 +6224,7 @@ mod tests {
             "formatVersion": 1, "game": "minecraft", "versionId": "1", "name": "S",
             "files": [
                 entry("config/indexed.toml", "required"),
+                entry("config/twice.toml", "required"),
                 entry("config/never.toml", "unsupported"),
                 entry("mods/a.jar", "required"),
             ],
@@ -6211,13 +6236,14 @@ mod tests {
             &index,
             &manifest,
             &[
-                ("overrides/config/indexed.toml", b"x"),
+                ("overrides/config/twice.toml", b"x"),
                 ("client-overrides\\config\\windows.toml", b"x"),
                 ("overrides/mods/notes.txt", b"x"),
                 ("overrides/config/empty/", b""),
             ],
         );
-        assert_eq!(settings_brought(&hidden, &manifest).unwrap(), 3);
+        // Indexed, referenced, twice, windows and notes.
+        assert_eq!(settings_brought(&hidden, &manifest).unwrap(), 5);
     }
 
     /// Config was the one thing a player received — and kept receiving on every
