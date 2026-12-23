@@ -524,13 +524,22 @@ pub fn rank(
             .then_with(|| loader_rank(&a.loader).cmp(&loader_rank(&b.loader)))
             .then_with(|| version_key(&b.game_version).cmp(&version_key(&a.game_version)))
     });
-    targets.truncate(limit);
+    // Past the limit, each loader's best is still kept. Every version of one
+    // loader can sort above the first of another, so a bare cut hands back one
+    // loader and hides that the rest were ever possible.
+    let mut loaders = HashSet::new();
+    let mut place = 0;
+    targets.retain(|target| {
+        place += 1;
+        loaders.insert(target.loader.clone()) || place <= limit
+    });
     targets
 }
 
-/// How many candidate targets to hand back. Generous, because one loader's
-/// patch versions sort together: at six, the seven of Forge 1.20 filled the
-/// list and hid NeoForge 1.21.1, which had a build for nearly every mod.
+/// How many candidate targets to hand back, not counting the best of a loader
+/// that would otherwise be left out. Generous, because one loader's patch
+/// versions sort together: at six, the seven of Forge 1.20 filled the list and
+/// hid NeoForge 1.21.1, which had a build for nearly every mod.
 const TARGET_LIMIT: usize = 30;
 
 /// Read every mod's file list, then rank the targets they allow.
@@ -612,7 +621,7 @@ pub async fn resolve(
             .any(|m| m.provider.eq_ignore_ascii_case("curseforge"))
     {
         warnings.push(
-            "CurseForge mods cannot be checked without your own API key — add one in Settings."
+            "CurseForge is off in this build, so mods from there cannot be checked."
                 .into(),
         );
     }
@@ -1054,6 +1063,31 @@ mod tests {
         )];
         let best = &rank(&mods, &none(), &empty_matrix(), 6)[0];
         assert_eq!(best.game_version, "1.21.1");
+    }
+
+    /// Two plans whose list was all one loader. The first is the complaint
+    /// that raised the limit from six: seven patches of Forge 1.20 fitted
+    /// everything, and NeoForge 1.21.1 was one mod short. The second is what
+    /// thirty still did: AppleSkin has 39 Fabric releases behind it, which is
+    /// enough to fill the list without a single NeoForge build being offered.
+    #[test]
+    fn one_loader_cannot_fill_the_list_and_hide_the_others() {
+        let forge: Vec<_> = (0..7).map(|n| ("forge", format!("1.20.{n}"))).collect();
+        let fabric: Vec<_> = (0..39).map(|n| ("fabric", format!("1.{n}"))).collect();
+
+        for (crowd, limit) in [(forge, 6), (fabric, TARGET_LIMIT)] {
+            let crowd: Vec<_> = crowd.iter().map(|(l, g)| (*l, g.as_str())).collect();
+            let both: Vec<_> = crowd.iter().copied().chain([("neoforge", "1.21.1")]).collect();
+            let mods = vec![entry("a", &both), entry("b", &crowd)];
+
+            let targets = rank(&mods, &none(), &empty_matrix(), limit);
+            let neoforge = targets
+                .iter()
+                .position(|t| t.loader == "neoforge" && t.game_version == "1.21.1");
+            // Kept, and kept where it ranked: after everything that beat it.
+            assert_eq!(neoforge, Some(limit), "among {} {}", crowd.len(), crowd[0].0);
+            assert_eq!(targets.len(), limit + 1);
+        }
     }
 
     #[test]

@@ -4,8 +4,8 @@
 //! whatever route it arrived by. Mods copied out of a CurseForge pack are the
 //! case that makes this matter: the manifest identifies them by numeric id, so
 //! without this they stay CurseForge entries, and everything downstream —
-//! resolving which versions exist, and installing them — would need the user's
-//! API key for mods that are sitting on Modrinth needing no key at all.
+//! resolving which versions exist, and installing them — would need a
+//! CurseForge API key for mods that are sitting on Modrinth needing no key.
 //!
 //! Matching reuses [`crate::providers::identity_key`], the same normalised
 //! slug-then-name rule search already uses to fold the two platforms' listings

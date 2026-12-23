@@ -6,9 +6,9 @@
 //!
 //! Both formats can be read without installing anything: a `.mrpack` index
 //! encodes Modrinth project ids in its download URLs, and a CurseForge manifest
-//! lists project ids outright. The CurseForge side needs the user's API key to
-//! turn those ids into names, which is the one thing that can make this fail
-//! where the Modrinth side succeeds.
+//! lists project ids outright. The CurseForge side needs an API key to turn
+//! those ids into names, and a build can come without one, which is the one
+//! thing that can make this fail where the Modrinth side succeeds.
 
 use crate::error::{Error, Result};
 use crate::instance::modpack::{self, PackMods};
@@ -117,8 +117,7 @@ pub async fn detailed(
                 .filter(|k| !k.trim().is_empty())
                 .ok_or_else(|| {
                     Error::msg(
-                        "reading a CurseForge pack needs your CurseForge API key — \
-                         add one in Settings",
+                        "CurseForge is off in this build, so a CurseForge pack cannot be read",
                     )
                 })?;
             let projects = providers::curseforge::projects_by_ids(client, &ids, key).await?;
