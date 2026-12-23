@@ -1,6 +1,7 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use futures::stream::{FuturesUnordered, StreamExt};
@@ -8,7 +9,7 @@ use serde::Serialize;
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
 use tokio::io::AsyncWriteExt;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::error::{Error, Result};
 
@@ -490,10 +491,52 @@ async fn already_valid(d: &Download) -> bool {
     meta.len() > 0
 }
 
+/// Wait for `path` to be nobody else's, and hold it until the guard is dropped.
+///
+/// The library store, the assets, the caches and the managed Java runtimes are
+/// shared by every instance, and nothing stops two instances being launched
+/// together. Whoever writes to one of those places takes its turn here, and
+/// looks at what is there *after* taking it: the one ahead was usually doing
+/// the same job.
+pub(crate) async fn turn(path: &Path) -> OwnedMutexGuard<()> {
+    type Turns = std::sync::Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>;
+    static TURNS: OnceLock<Turns> = OnceLock::new();
+    let lock = {
+        let mut turns = TURNS
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        turns.retain(|_, held| held.strong_count() > 0);
+        let waiting = turns.get(path).and_then(Weak::upgrade);
+        waiting.unwrap_or_else(|| {
+            let lock = Arc::new(Mutex::new(()));
+            turns.insert(path.to_path_buf(), Arc::downgrade(&lock));
+            lock
+        })
+    };
+    lock.lock_owned().await
+}
+
+/// A download that has not been proved yet, gone again unless it is renamed
+/// into place. On drop, so a failed stream, a full disk and a cancelled batch
+/// all leave the same thing behind: nothing.
+struct Part(PathBuf);
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// Download one file, verifying its hash. Writes to a `.part` sibling and
 /// renames on success so an interrupted run never leaves a truncated jar that
 /// looks complete on the next launch.
+///
+/// One at a time per destination. The `.part` name comes from the destination,
+/// so two of these at once would write one file through two handles, each
+/// hashing the bytes it received rather than the ones that landed.
 pub async fn fetch_one(client: &reqwest::Client, d: &Download) -> Result<()> {
+    let _turn = turn(&d.dest).await;
     if already_valid(d).await {
         return Ok(());
     }
@@ -529,18 +572,28 @@ async fn try_fetch(client: &reqwest::Client, d: &Download, url: &str) -> Result<
         )));
     }
 
-    let tmp = d.dest.with_extension(format!(
+    let part = Part(d.dest.with_extension(format!(
         "{}.part",
         d.dest.extension().and_then(|e| e.to_str()).unwrap_or("tmp")
-    ));
-    let mut file = tokio::fs::File::create(&tmp).await?;
+    )));
+    let mut file = tokio::fs::File::create(&part.0).await?;
     // Only hash what we were given something to compare against.
     let mut sha1 = d.sha1.as_ref().map(|_| Sha1::new());
     let mut sha256 = d.sha256.as_ref().map(|_| Sha256::new());
+    // The size stands in for a hash where there is none, exactly as it does in
+    // [`already_valid`], and does not second-guess one where there is: a pack
+    // index states a size for a progress bar to use, and bytes that match
+    // their hash are the right bytes whatever it says.
+    let promised = d.size.filter(|_| sha1.is_none() && sha256.is_none());
+    let mut received = 0u64;
     let mut stream = resp.bytes_stream();
 
     while let Some(chunk) = stream.next().await {
         let chunk = chunk?;
+        received += chunk.len() as u64;
+        if promised.is_some_and(|size| received > size) {
+            break;
+        }
         if let Some(h) = &mut sha1 {
             h.update(&chunk);
         }
@@ -552,6 +605,13 @@ async fn try_fetch(client: &reqwest::Client, d: &Download, url: &str) -> Result<
     file.flush().await?;
     drop(file);
 
+    if let Some(size) = promised.filter(|size| *size != received) {
+        return Err(Error::msg(format!(
+            "{} should be {size} bytes, and {received} arrived",
+            d.label
+        )));
+    }
+
     let checked = [
         (d.sha256.as_ref(), sha256.map(|h| hex::encode(h.finalize()))),
         (d.sha1.as_ref(), sha1.map(|h| hex::encode(h.finalize()))),
@@ -561,7 +621,6 @@ async fn try_fetch(client: &reqwest::Client, d: &Download, url: &str) -> Result<
             continue;
         };
         if !actual.eq_ignore_ascii_case(expect) {
-            let _ = tokio::fs::remove_file(&tmp).await;
             return Err(Error::Checksum {
                 file: d.label.clone(),
                 expected: expect.clone(),
@@ -570,7 +629,7 @@ async fn try_fetch(client: &reqwest::Client, d: &Download, url: &str) -> Result<
         }
     }
 
-    tokio::fs::rename(&tmp, &d.dest).await?;
+    tokio::fs::rename(&part.0, &d.dest).await?;
     Ok(())
 }
 
@@ -631,6 +690,201 @@ pub async fn get_json<T: serde::de::DeserializeOwned>(
 mod tests {
     use super::*;
     use crate::paths::Scratch;
+
+    /// One host answering every request with `body` and no
+    /// `Content-Length`: the connection closing is the only end there is,
+    /// which is how a proxy cuts a download short without anybody noticing.
+    ///
+    /// `together` requests are each held half-answered until that many have
+    /// arrived, or until a second says they never will.
+    struct Host {
+        url: String,
+        requests: Arc<AtomicU64>,
+    }
+
+    impl Host {
+        fn serving(body: Vec<u8>, together: u64) -> Self {
+            use std::io::{Read, Write};
+
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let this = Self {
+                url: format!("http://{}", listener.local_addr().unwrap()),
+                requests: Default::default(),
+            };
+            let requests = this.requests.clone();
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let mut stream = stream.unwrap();
+                    let (requests, body) = (requests.clone(), body.clone());
+                    requests.fetch_add(1, Ordering::SeqCst);
+                    std::thread::spawn(move || {
+                        let _ = stream.read(&mut [0u8; 4096]);
+                        let (first, rest) = body.split_at(body.len() / 2);
+                        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
+                        let _ = stream.write_all(first);
+                        let from = Instant::now();
+                        while requests.load(Ordering::SeqCst) < together
+                            && from.elapsed() < Duration::from_secs(1)
+                        {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        let _ = stream.write_all(rest);
+                    });
+                }
+            });
+            this
+        }
+    }
+
+    fn files_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// A download with a size and no hash is held to the size, on the way in as
+    /// well as on the next launch.
+    ///
+    /// It was only checked when judging a file already on disk, so a body cut
+    /// short became the file, was reported as a success, and was found wanting
+    /// the next time anybody looked. Longer than promised is the same mistake
+    /// the other way, and is given up on at the first byte over.
+    #[tokio::test]
+    async fn a_download_of_the_wrong_size_is_not_kept() {
+        let scratch = Scratch::new("net-size");
+        std::fs::create_dir_all(&scratch.paths.root).unwrap();
+        let dest = scratch.paths.root.join("installer.jar");
+        for (arrives, promised) in [(900, 1000), (300_000, 1000)] {
+            let host = Host::serving(vec![7; arrives], 1);
+            // One attempt rather than `fetch_one`, which would wait out three.
+            let refused = try_fetch(
+                &client(),
+                &Download::new("", dest.clone()).size(Some(promised)),
+                &host.url,
+            )
+            .await
+            .expect_err(&format!("{arrives} bytes were accepted as {promised}"));
+            assert!(refused.to_string().contains("should be 1000 bytes"), "{refused}");
+            assert!(files_in(&scratch.paths.root).is_empty(), "something was left behind");
+        }
+    }
+
+    /// Bytes that match their hash are kept whatever the size beside it says.
+    ///
+    /// The Modrinth pack format states a size so that a launcher can draw a
+    /// progress bar, and other launchers never compare it. Refusing on it would
+    /// turn a pack that installs everywhere else into one that does not here.
+    #[tokio::test]
+    async fn a_matching_hash_outranks_a_wrong_size() {
+        let scratch = Scratch::new("net-size-hashed");
+        let dest = scratch.paths.root.join("mod.jar");
+        let body = pseudo_random(5000);
+        let host = Host::serving(body.clone(), 1);
+        fetch_one(
+            &client(),
+            &Download::new(host.url, dest.clone())
+                .sha1(Some(hex::encode(Sha1::digest(&body))))
+                .size(Some(1)),
+        )
+        .await
+        .expect("the hash matches, so these are the right bytes");
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+    }
+
+    /// A file that is not what its hash says is fetched again, whoever wrote it.
+    ///
+    /// The other half of the rule `meta::forge` keeps about pinned libraries:
+    /// a loader's installer may be the first to put something at a path that a
+    /// Minecraft version installed later pins.
+    #[tokio::test]
+    async fn a_file_that_does_not_match_its_hash_is_replaced() {
+        let scratch = Scratch::new("net-replaced");
+        std::fs::create_dir_all(&scratch.paths.root).unwrap();
+        let dest = scratch.paths.root.join("guava.jar");
+        std::fs::write(&dest, b"an installer was here first").unwrap();
+        let host = Host::serving(b"what Mojang pins".to_vec(), 1);
+        fetch_one(
+            &client(),
+            &Download::new(host.url, dest.clone())
+                .sha1(Some(hex::encode(Sha1::digest(b"what Mojang pins")))),
+        )
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"what Mojang pins");
+    }
+
+    /// Two jobs that want one file fetch it once, and what lands is whole.
+    ///
+    /// They shared a `.part` and each hashed its own stream, so either could be
+    /// told its download was verified while the file on disk held the other's
+    /// first half and a gap. The second request is what the host waits for, and
+    /// it never comes: by the time the second job has its turn, the file is
+    /// there. A third job is dropped while it waits, which must not leave the
+    /// destination held.
+    #[tokio::test]
+    async fn two_downloads_to_one_place_are_one_download() {
+        let scratch = Scratch::new("net-together");
+        let dest = scratch.paths.root.join("shared.jar");
+        let body = pseudo_random(200_000);
+        let host = Host::serving(body.clone(), 2);
+        let download = Download::new(host.url, dest.clone())
+            .sha1(Some(hex::encode(Sha1::digest(&body))));
+        let client = client();
+
+        let (one, two, gave_up) = tokio::join!(
+            fetch_one(&client, &download),
+            fetch_one(&client, &download),
+            tokio::time::timeout(Duration::from_millis(50), fetch_one(&client, &download)),
+        );
+        one.expect("the first job gets its file");
+        two.expect("the second job gets the same one");
+        assert!(gave_up.is_err(), "the third job did not wait, so it proves nothing");
+        fetch_one(&client, &download)
+            .await
+            .expect("the place is free again");
+
+        assert_eq!(host.requests.load(Ordering::SeqCst), 1, "it was fetched twice");
+        assert!(std::fs::read(&dest).unwrap() == body, "what landed is not what was sent");
+        assert_eq!(files_in(&scratch.paths.root), ["shared.jar"]);
+    }
+
+    /// A download given up on part way leaves nothing behind.
+    ///
+    /// Cancelling a batch drops the downloads still running, so there is no
+    /// error path to tidy up on — and the tidying that existed was only for a
+    /// hash that did not match.
+    #[tokio::test]
+    async fn a_download_dropped_half_way_leaves_nothing() {
+        let scratch = Scratch::new("net-dropped");
+        std::fs::create_dir_all(&scratch.paths.root).unwrap();
+        let host = Host::serving(vec![7; 200_000], 2);
+        let download = Download::new(host.url, scratch.paths.root.join("half.jar"));
+
+        let half_way = async {
+            while files_in(&scratch.paths.root).is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            files_in(&scratch.paths.root)
+        };
+        let client = client();
+        let seen = tokio::select! {
+            done = fetch_one(&client, &download) => panic!("it finished: {done:?}"),
+            seen = half_way => seen,
+        };
+        assert_eq!(seen, ["half.jar.part"], "the download never got as far as a file");
+        // Windows takes the name away when the last handle closes, and a write
+        // already handed to another thread holds one for a moment longer.
+        for _ in 0..100 {
+            if files_in(&scratch.paths.root).is_empty() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the half was left behind");
+    }
 
     /// Bytes a test can ask for again and expect to the last one, so the
     /// murmur2 values below can come from an implementation outside Rust.

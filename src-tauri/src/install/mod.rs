@@ -215,6 +215,8 @@ fn library_download(lib: &piston::Library, paths: &Paths) -> Result<Download> {
         rel.to_string_lossy().replace('\\', "/")
     );
     Ok(Download::new(url, paths.libraries().join(rel))
+        .sha1(lib.sha1.clone())
+        .size(lib.size)
         .label(lib.name.clone()))
 }
 
@@ -702,6 +704,27 @@ mod tests {
             );
         }
         assert!(!paths.asset_objects().exists(), "a refused hash still made directories");
+    }
+
+    /// Fabric's own hash reaches the download, which is the only thing that
+    /// can tell a library that arrived damaged from one that arrived.
+    #[test]
+    fn a_library_with_no_downloads_block_is_still_checked_against_its_hash() {
+        let lib: piston::Library = serde_json::from_value(serde_json::json!({
+            "name": "org.ow2.asm:asm:9.7.1",
+            "url": "https://maven.fabricmc.net/",
+            "sha1": "f0ed132a49244b042cd0e15702ab9f2ce3cc8436",
+            "size": 126093
+        }))
+        .unwrap();
+        let scratch = Scratch::new("install-fabric-hash");
+        let download = library_download(&lib, &scratch.paths).unwrap();
+        assert_eq!(download.sha1, lib.sha1);
+        assert_eq!(download.size, lib.size);
+        assert_eq!(
+            download.url,
+            "https://maven.fabricmc.net/org/ow2/asm/asm/9.7.1/asm-9.7.1.jar"
+        );
     }
 
     /// A native payload is read against a ceiling, not into whatever the jar

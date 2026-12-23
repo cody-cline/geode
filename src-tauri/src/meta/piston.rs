@@ -150,6 +150,13 @@ pub struct Library {
     /// `downloads` and expect the launcher to construct the URL itself.
     #[serde(default)]
     pub url: Option<String>,
+    /// The hash and size of the jar at `url`, which Fabric publishes beside
+    /// most of its libraries. Its own loader and intermediary jars carry
+    /// neither, and nothing of Quilt's does.
+    #[serde(default)]
+    pub sha1: Option<String>,
+    #[serde(default)]
+    pub size: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -504,6 +511,22 @@ mod tests {
         );
     }
 
+    /// Fabric publishes a hash beside a library that has no `downloads` block,
+    /// and a field left off this struct is one serde drops without a word.
+    #[test]
+    fn a_library_keeps_the_hash_fabric_publishes_for_it() {
+        let lib: Library = serde_json::from_str(
+            r#"{"name": "org.ow2.asm:asm:9.7.1", "url": "https://maven.fabricmc.net/",
+                "sha1": "f0ed132a49244b042cd0e15702ab9f2ce3cc8436", "size": 126093}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            lib.sha1.as_deref(),
+            Some("f0ed132a49244b042cd0e15702ab9f2ce3cc8436")
+        );
+        assert_eq!(lib.size, Some(126093));
+    }
+
     #[test]
     fn feature_gated_argument() {
         let mut features = HashMap::new();
@@ -527,6 +550,8 @@ mod tests {
                 natives: None,
                 extract: None,
                 url: None,
+                sha1: None,
+                size: None,
             },
             Library {
                 name: "org.ow2.asm:asm:9.3".into(),
@@ -535,6 +560,8 @@ mod tests {
                 natives: None,
                 extract: None,
                 url: None,
+                sha1: None,
+                size: None,
             },
         ];
         let out = dedupe_libraries(libs);
