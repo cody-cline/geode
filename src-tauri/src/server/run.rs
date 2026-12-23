@@ -1133,7 +1133,13 @@ async fn start_again(
     let java = match server.settings.java_path.clone() {
         Some(path) => PathBuf::from(path),
         None => match server.java_major {
-            Some(major) => crate::java::ensure(http, paths, major, None, &progress).await?,
+            Some(major) => {
+                let found = crate::java::ensure(http, paths, major, None, &progress).await;
+                // Closed here and not at the end of the start: what comes after
+                // is quick, and is told by the console and the answer.
+                progress.settle(&found).await;
+                found?
+            }
             // Nothing told us which Java this wants — a proxy, or a jar
             // installed before we started asking. The newest one is the best
             // guess available.
@@ -2457,6 +2463,48 @@ mod tests {
         // One that is exactly as long as is kept has lost nothing.
         let whole = "y".repeat(LINE_LIMIT);
         assert_eq!(shown(whole.as_bytes()).await, [whole]);
+    }
+
+    /// A server whose Java is not here has it fetched as it starts, which is a
+    /// job of its own on screen. Nothing ever said that one was over, so the
+    /// bar stayed, and the server's card said it was still installing something
+    /// once it had been stopped.
+    #[tokio::test]
+    async fn a_start_that_has_to_fetch_java_says_when_that_is_over() {
+        let scratch = crate::paths::Scratch::new("run-java");
+        let mut server = super::super::create(
+            &scratch.paths,
+            "Survival".into(),
+            ServerKind::Paper,
+            "1.21.1".into(),
+        )
+        .await
+        .unwrap();
+        server.jar = "server.jar".into();
+        server.java_major = Some(9999);
+        server.save(&scratch.paths).await.unwrap();
+        let run = scratch.paths.server_run(&server.id);
+        tokio::fs::write(run.join("server.jar"), b"").await.unwrap();
+        tokio::fs::write(run.join("server.properties"), "server-port=0\n").await.unwrap();
+
+        // Nothing listens there, so there is no Java to be had and no waiting
+        // to find that out.
+        let http = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all("http://127.0.0.1:1").unwrap())
+            .build()
+            .unwrap();
+        let recorder = std::sync::Arc::new(crate::events::Recorder::default());
+        let sink: EventSink = recorder.clone();
+        let registry = ServerRegistry::default();
+        let why = start(&sink, &scratch.paths, &http, &registry, &server.id, None)
+            .await
+            .expect_err("there is no Java 9999")
+            .to_string();
+
+        let said = recorder.events();
+        let (topic, last) = said.last().expect("the fetching was announced");
+        assert_eq!((topic.as_str(), &last["id"]), ("geode://progress", &"server:survival".into()));
+        assert_eq!((&last["done"], &last["error"]), (&true.into(), &why.into()), "{said:?}");
     }
 
     /// Off means off: the commands Geode learned while the probe was on are a

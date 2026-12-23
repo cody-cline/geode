@@ -675,18 +675,16 @@ async fn eula(host: &Arc<Host>, id: &str) -> Response<Body> {
 }
 
 /// The same function the app's Start button calls, with this host's heap
-/// ceiling applied to it.
+/// ceiling applied to it. Waited for, so that why it could not start is the
+/// answer, though it may have a Java runtime to fetch first.
 async fn start(host: &Arc<Host>, id: &str) -> Response<Body> {
-    match server::run::start(
-        &host.sink,
-        &host.state.paths,
-        &host.state.http,
-        &host.state.servers,
-        id,
-        host.max_heap_mb,
-    )
-    .await
-    {
+    let (host, id) = (host.clone(), id.to_string());
+    let start = async move {
+        let state = &host.state;
+        let (paths, servers) = (&state.paths, &state.servers);
+        server::run::start(&host.sink, paths, &state.http, servers, &id, host.max_heap_mb).await
+    };
+    match to_the_end(start).await {
         Ok(started) => json(StatusCode::OK, &started),
         Err(e) => refused(e),
     }
@@ -1682,6 +1680,14 @@ mod tests {
         listening.stop().await;
     }
 
+    /// What the console is told next.
+    async fn next(
+        console: &mut tokio::sync::broadcast::Receiver<Arc<console::Event>>,
+    ) -> serde_json::Value {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(10), console.recv());
+        event.await.expect("the console heard nothing more").unwrap().payload.clone()
+    }
+
     /// A client that hangs up on a restore has not stopped it, so the server
     /// stays held until the last file is back, and the console is told when.
     ///
@@ -1706,12 +1712,6 @@ mod tests {
         std::fs::remove_file(&level).unwrap();
         crate::paths::pipe(&level);
         let mut console = host.console.subscribe();
-        async fn next(
-            console: &mut tokio::sync::broadcast::Receiver<Arc<console::Event>>,
-        ) -> serde_json::Value {
-            let event = tokio::time::timeout(Duration::from_secs(10), console.recv());
-            event.await.expect("the console heard nothing more").unwrap().payload.clone()
-        }
         let listening = started(host).await;
 
         let mut client = std::net::TcpStream::connect(listening.local_addr).unwrap();
@@ -1779,6 +1779,51 @@ mod tests {
 
         let answer = signed(listening.local_addr, "DELETE", &format!("/v1/servers/{id}"), None);
         assert!(answer.starts_with("HTTP/1.1 200 "), "nothing is using it now: {answer}");
+        listening.stop().await;
+    }
+
+    /// A start can be a Java runtime to fetch first, which is longer than most
+    /// clients wait. One that hung up took the start with it, half-way through
+    /// whatever it was doing, and the console was never told it was over.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_client_that_hangs_up_does_not_stop_a_start() {
+        use std::io::Write;
+        use std::time::Duration;
+
+        let scratch = Scratch::new("daemon-start-hangup");
+        let mut server = with_a_server(&scratch).await;
+        server.jar = "server.jar".into();
+        // One this machine does not have, so it has to be asked for.
+        server.java_major = Some(9999);
+        server.save(&scratch.paths).await.unwrap();
+        let run = scratch.paths.server_run(&server.id);
+        std::fs::write(run.join("server.jar"), b"").unwrap();
+        std::fs::write(run.join("server.properties"), "server-port=0\n").unwrap();
+        let (host, upstream) = host_asking_nobody(&scratch);
+        let servers = host.state.servers.clone();
+        let mut console = host.console.subscribe();
+        let listening = started(host).await;
+
+        let mut client = std::net::TcpStream::connect(listening.local_addr).unwrap();
+        write!(
+            client,
+            "POST /v1/servers/{}/start HTTP/1.1\r\nHost: localhost\r\n\
+             Authorization: Bearer {TOKEN}\r\nContent-Length: 0\r\n\r\n",
+            server.id
+        )
+        .unwrap();
+        assert_eq!(next(&mut console).await["stage"], "Finding Java 9999");
+        drop(client);
+        // Long enough for the listener to have noticed, as with a restore.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(servers.starting_count(), 1, "the start went with the client");
+
+        drop(upstream);
+        let mut last = next(&mut console).await;
+        while last["done"] != true {
+            last = next(&mut console).await;
+        }
+        assert_ne!(last["error"], serde_json::Value::Null, "there was no Java to be had");
         listening.stop().await;
     }
 
@@ -2165,6 +2210,25 @@ mod tests {
         listening.stop().await;
     }
 
+    /// A host whose every question for the internet goes to the listener beside
+    /// it, which takes the connection and never answers: a download that is
+    /// under way for as long as the test wants it to be, off the network, and
+    /// that fails once the listener is dropped.
+    fn host_asking_nobody(scratch: &Scratch) -> (Arc<Host>, std::net::TcpListener) {
+        let upstream = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let silence = format!("http://{}", upstream.local_addr().unwrap());
+        let mut state = crate::state::AppState::new(
+            scratch.paths.clone(),
+            crate::config::Config::default(),
+        );
+        state.http = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all(&silence).unwrap())
+            .build()
+            .unwrap();
+        let token = super::super::token::Token::new(TOKEN);
+        (Arc::new(Host::new(Arc::new(state), token, None)), upstream)
+    }
+
     /// Ask for a job until this host will take it, which is until the one
     /// before it is over.
     fn until_accepted(addr: std::net::SocketAddr, path: &str) {
@@ -2233,25 +2297,8 @@ mod tests {
     /// folder — or compiles Spigot — for every request that starts one.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_servers_software_is_fetched_once_at_a_time() {
-        // Everything the install asks the internet for goes to this instead,
-        // which takes the connection and never answers: an install that is
-        // under way for as long as the test wants it to be, off the network.
-        let upstream = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let silence = format!("http://{}", upstream.local_addr().unwrap());
         let scratch = Scratch::new("daemon-install-one");
-        let mut state = crate::state::AppState::new(
-            scratch.paths.clone(),
-            crate::config::Config::default(),
-        );
-        state.http = reqwest::Client::builder()
-            .proxy(reqwest::Proxy::all(&silence).unwrap())
-            .build()
-            .unwrap();
-        let host = Arc::new(Host::new(
-            Arc::new(state),
-            super::super::token::Token::new(TOKEN),
-            None,
-        ));
+        let (host, upstream) = host_asking_nobody(&scratch);
         with_a_server(&scratch).await;
         let listening = started(host).await;
         let addr = listening.local_addr;
