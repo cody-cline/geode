@@ -179,16 +179,34 @@ pub fn parse_major(version: &str) -> Option<u32> {
     }
 }
 
+/// Where a path leads once every link in it is followed, or the path as it
+/// stands when that cannot be asked.
+///
+/// Windows answers with `\\?\` in front, which is taken off again: nobody
+/// writes a path that way, [`Paths`] included. `\\?\UNC\`, a network share,
+/// is another shape and is left as it came.
+fn resolved(path: &Path) -> PathBuf {
+    let Ok(real) = std::fs::canonicalize(path) else {
+        return path.to_path_buf();
+    };
+    match real.to_str().and_then(|p| p.strip_prefix(r"\\?\")) {
+        Some(plain) if !plain.starts_with("UNC") => PathBuf::from(plain),
+        _ => real,
+    }
+}
+
 /// Every distinct JVM we can find, sorted newest-major first.
 pub async fn detect(paths: &Paths) -> Vec<JavaInstall> {
-    let managed_root = paths.java();
+    // Resolved because what it is compared with is: a data folder reached
+    // through a link would otherwise hold no runtime of Geode's own.
+    let managed_root = resolved(&paths.java());
     let mut seen = HashSet::new();
     let mut found = Vec::new();
 
     for binary in candidate_binaries(paths) {
         // Resolve symlinks so `/usr/bin/java` and the JVM it points at do not
         // both show up in the picker.
-        let canonical = std::fs::canonicalize(&binary).unwrap_or_else(|_| binary.clone());
+        let canonical = resolved(&binary);
         if !seen.insert(canonical.clone()) {
             continue;
         }
@@ -997,12 +1015,16 @@ mod tests {
     ///
     /// Neither used to be found. The archive's own top directory put `java` a
     /// level deeper than anything looked, so on a machine with no Java of its
-    /// own every launch deleted the runtime and downloaded it again.
+    /// own every launch deleted the runtime and downloaded it again. Reached
+    /// through a link, as the data folder is here, it was then found and taken
+    /// for somebody else's.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_runtime_geode_installed_is_found_and_half_of_one_is_not() {
         let scratch = crate::paths::Scratch::new("java-again");
-        let paths = &scratch.paths;
+        std::fs::create_dir_all(scratch.paths.root.join("data")).unwrap();
+        std::os::unix::fs::symlink("data", scratch.paths.root.join("link")).unwrap();
+        let paths = &Paths { root: scratch.paths.root.join("link") };
         let adoptium = Adoptium::start(true, 1);
         let (client, progress) = (crate::net::client(), Progress::silent("java"));
 
@@ -1011,7 +1033,8 @@ mod tests {
             .expect("the first launch installs it");
         let found = detect(paths).await.into_iter().find(|j| j.major == 97);
         let found = found.expect("the runtime Geode just installed is not detected");
-        assert_eq!(found.path, std::fs::canonicalize(&installed).unwrap());
+        assert_eq!(found.path, resolved(&installed));
+        assert!(found.managed, "it is listed as somebody else's");
 
         std::fs::remove_file(managed_dir(paths, 97, "jre").join(WHOLE)).unwrap();
         assert!(
@@ -1051,6 +1074,16 @@ mod tests {
                 "asked for Java {major} and got {path:?}, which says {said}"
             );
         }
+    }
+
+    /// A path Windows has resolved starts `\\?\`, which Settings would show
+    /// and every launch would hand to Java.
+    #[cfg(windows)]
+    #[test]
+    fn a_resolved_path_is_still_one_a_person_would_write() {
+        let real = resolved(&std::env::temp_dir());
+        assert!(real.is_dir() && real.is_absolute(), "{real:?}");
+        assert!(!real.to_string_lossy().starts_with(r"\\?\"), "{real:?}");
     }
 
     #[test]
