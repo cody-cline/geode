@@ -292,6 +292,8 @@ async fn extract_natives(
 ) -> Result<PathBuf> {
     let dir = paths.natives(&version.id)?;
     tokio::fs::create_dir_all(&dir).await?;
+    // Every instance of this version unpacks here, and under the same names.
+    let _turn = crate::net::turn(&dir).await;
 
     let mut jobs: Vec<(PathBuf, Vec<String>)> = Vec::new();
     for lib in &version.libraries {
@@ -378,14 +380,32 @@ fn extract_native_jar(jar: &Path, dest: &Path, exclude: &[String]) -> Result<()>
                 MAX_NATIVE_BYTES / (1024 * 1024)
             )));
         }
-        std::fs::write(&out_path, buf)?;
+        // Left alone when it is already right, and otherwise put in place by
+        // name rather than written over. Every launch comes through here, and
+        // a game that is running has this file mapped: written over, the code
+        // it is executing changes under it and it dies on the spot.
+        if std::fs::read(&out_path).is_ok_and(|there| there == buf) {
+            continue;
+        }
+        let part = out_path.with_extension("part");
+        std::fs::write(&part, buf)?;
 
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mut perms = std::fs::metadata(&out_path)?.permissions();
+            let mut perms = std::fs::metadata(&part)?.permissions();
             perms.set_mode(0o755);
-            let _ = std::fs::set_permissions(&out_path, perms);
+            let _ = std::fs::set_permissions(&part, perms);
+        }
+        if let Err(e) = std::fs::rename(&part, &out_path) {
+            let _ = std::fs::remove_file(&part);
+            // Windows will not have a library replaced while a game has it
+            // loaded, and one that loads is one that suits this machine, so it
+            // can stay. Not a rare case: from 1.19 on, Mojang lists a jar for
+            // each kind of processor and here they all come down to one name.
+            if !(cfg!(windows) && out_path.exists()) {
+                return Err(e.into());
+            }
         }
     }
     Ok(())
@@ -782,5 +802,92 @@ mod tests {
             std::fs::read(dest.join("libhonest.so")).unwrap(),
             b"ELF, more or less"
         );
+    }
+
+    /// The same second launch on Windows, which refuses the write rather than
+    /// letting it through: what is in use stays, and the launch goes on.
+    #[cfg(windows)]
+    #[test]
+    fn a_native_that_is_in_use_is_left_and_does_not_stop_the_launch() {
+        use std::io::Write;
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let scratch = Scratch::new("natives-in-use");
+        std::fs::create_dir_all(&scratch.paths.root).unwrap();
+        let jar = scratch.paths.root.join("lwjgl-natives-windows-arm64.jar");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&jar).unwrap());
+        let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+        zip.start_file("windows/arm64/org/lwjgl/lwjgl.dll", options).unwrap();
+        zip.write_all(b"for another processor").unwrap();
+        zip.finish().unwrap();
+
+        let native = scratch.paths.root.join("lwjgl.dll");
+        std::fs::write(&native, b"for this one").unwrap();
+        // Shared for reading and nothing else, as a loaded library is.
+        let loaded = std::fs::OpenOptions::new().read(true).share_mode(1).open(&native).unwrap();
+        extract_native_jar(&jar, &scratch.paths.root, &[]).expect("the launch was refused");
+        drop(loaded);
+        assert_eq!(std::fs::read(&native).unwrap(), b"for this one");
+        assert!(!native.with_extension("part").exists(), "a half was left behind");
+    }
+
+    /// Launching a second instance leaves alone the natives the first is
+    /// running from.
+    ///
+    /// They were written over where they lay, on every launch, and a game has
+    /// them mapped: the bytes were the same, and the running game died with a
+    /// segmentation fault all the same. An open handle stands in for the
+    /// mapping, and sees the file it opened for as long as that is not written
+    /// to.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_native_a_running_game_has_open_is_not_written_over() {
+        use std::io::{Seek, Write};
+        use std::os::unix::fs::MetadataExt;
+
+        let scratch = Scratch::new("natives-loaded");
+        std::fs::create_dir_all(&scratch.paths.root).unwrap();
+        let unpack = |body: &[u8]| {
+            let jar = scratch.paths.root.join("lwjgl-natives-linux.jar");
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&jar).unwrap());
+            let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+            zip.start_file("linux/x64/org/lwjgl/liblwjgl.so", options).unwrap();
+            zip.write_all(body).unwrap();
+            zip.finish().unwrap();
+            extract_native_jar(&jar, &scratch.paths.root, &[]).unwrap();
+        };
+        let native = scratch.paths.root.join("liblwjgl.so");
+        let as_it_is = || {
+            let meta = std::fs::metadata(&native).unwrap();
+            (meta.ino(), meta.mtime(), meta.mtime_nsec(), meta.mode() & 0o777)
+        };
+
+        unpack(b"LWJGL");
+        let mut loaded = std::fs::File::open(&native).unwrap();
+        let first = as_it_is();
+        assert_eq!(first.3, 0o755);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        unpack(b"LWJGL");
+        assert_eq!(as_it_is(), first, "the same native was written again");
+
+        unpack(b"another LWJGL");
+        assert_eq!(std::fs::read(&native).unwrap(), b"another LWJGL");
+        let mut still = Vec::new();
+        loaded.rewind().unwrap();
+        loaded.read_to_end(&mut still).unwrap();
+        assert_eq!(still, b"LWJGL", "the running game's own copy changed under it");
+        assert!(!native.with_extension("part").exists(), "a half was left behind");
+
+        // The name it is written under first is one name, so two launches at
+        // once take turns.
+        let theirs = crate::net::turn(&scratch.paths.natives("1.21.1").unwrap()).await;
+        let version = version(serde_json::json!({"id": "1.21.1", "libraries": []}));
+        let (features, progress) = (launch_features(), Progress::silent("install"));
+        let ours = extract_natives(&scratch.paths, &version, &features, &progress);
+        tokio::pin!(ours);
+        let wait = std::time::Duration::from_millis(100);
+        assert!(tokio::time::timeout(wait, &mut ours).await.is_err(), "it did not wait");
+        drop(theirs);
+        ours.await.unwrap();
     }
 }
