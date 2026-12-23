@@ -182,11 +182,18 @@ fn resolve(paths: &Paths, id: &str, folder: &str) -> Result<PathBuf> {
 
 /// `folder` as a single safe path component, or a readable refusal.
 fn one_component(folder: &str) -> Result<&Path> {
+    use std::path::Component;
+
     let rel = Path::new(folder);
-    if folder.trim().is_empty()
-        || !crate::paths::is_safe_relative(rel)
-        || rel.components().count() != 1
-    {
+    let mut parts = rel.components();
+    // `Normal`, and the whole of what was asked for. A `.` is one component
+    // and safe to join, and what it joins to is `saves/` itself — so counting
+    // components let a delete of "." take every world the instance had.
+    let named = matches!(
+        (parts.next(), parts.next()),
+        (Some(Component::Normal(name)), None) if name == folder
+    );
+    if folder.trim().is_empty() || !named {
         return Err(Error::msg(format!("'{folder}' is not a world folder name")));
     }
     Ok(rel)
@@ -1701,6 +1708,26 @@ mod tests {
         );
     }
 
+    /// A folder of "." is `saves/` itself, so deleting it was deleting every
+    /// world there was — and the copy taken first landed where the list does
+    /// not look, with an error on screen saying nothing had been deleted.
+    #[tokio::test]
+    async fn deleting_a_dot_deletes_nothing() {
+        let scratch = Scratch::new("worlds-dot");
+        let paths = scratch.paths.clone();
+        world(&paths, "survival", "world", "Home", 1_700_000_000_000).await;
+
+        let refused = delete(&paths, &stopped(), "survival", ".", &quiet())
+            .await
+            .expect_err("a dot is not a world");
+        assert!(refused.to_string().contains("is not a world folder name"), "{refused}");
+        assert_eq!(list(&paths, "survival").await.unwrap().len(), 1, "a world went with it");
+        assert!(
+            !paths.instance_world_backups("survival").exists(),
+            "a copy was left where nothing lists it"
+        );
+    }
+
     /// Importing a zip: the world lands under its own folder, and `LevelName`
     /// is left exactly as its owner wrote it.
     #[tokio::test]
@@ -1950,8 +1977,13 @@ mod tests {
         let paths = Paths {
             root: PathBuf::from("/tmp/geode-test"),
         };
-        for bad in ["../../etc", "nested/name", "/etc/passwd", "", "   "] {
-            assert!(resolve(&paths, "survival", bad).is_err(), "{bad} was accepted");
+        // The dots are the ones that read as harmless: each is a single safe
+        // component, and joined it names `saves/` itself.
+        for bad in [
+            "../../etc", "nested/name", "/etc/passwd", "", "   ", "..", ".", "./", "./.",
+            "world/.",
+        ] {
+            assert!(resolve(&paths, "survival", bad).is_err(), "'{bad}' was accepted");
         }
         assert!(resolve(&paths, "survival", "New World (1)").is_ok());
         // And the same for a backup's name.
