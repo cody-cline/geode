@@ -387,9 +387,6 @@ fn digests_blocking(path: &Path, want_murmur2: bool) -> Result<Digests> {
 /// the number of bytes that survive that filter. Transcribed from Prism's
 /// `libraries/murmur2/src/MurmurHash2.cpp` and the filter in its
 /// `launcher/modplatform/helpers/HashUtils.cpp`.
-///
-/// Nothing in here is called `fingerprint`: in `providers::curseforge` that
-/// word already means an API key rendered safe to display.
 pub mod murmur2 {
     const M: u32 = 0x5bd1_e995;
     const R: u32 = 24;
