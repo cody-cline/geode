@@ -305,6 +305,11 @@ mod tests {
             all.contains("could not start Survival"),
             "a failure must be said, not swallowed: {all}"
         );
+        let logged = crate::ownlog::heard();
+        assert!(
+            logged.iter().any(|line| line.starts_with("could not start Survival")),
+            "and be there to read later: {logged:?}"
+        );
     }
 
     /// Both listeners this codebase binds clear `IPV6_V6ONLY`.

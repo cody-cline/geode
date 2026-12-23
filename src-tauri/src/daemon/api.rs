@@ -984,6 +984,14 @@ pub fn message(status: StatusCode, text: &str) -> Response<Body> {
 mod tests {
     use super::*;
 
+    /// A command that fails in the app is written down as it reaches the
+    /// window. This is the only place a host's callers pass through.
+    #[test]
+    fn what_a_caller_is_refused_with_is_in_the_hosts_log() {
+        refused(crate::error::Error::msg("no room on disk"));
+        assert_eq!(crate::ownlog::heard(), ["failed: no room on disk"]);
+    }
+
     /// What a real id looks like, and the shapes that would reach outside one
     /// server's folder if `server::load` were handed them.
     #[test]

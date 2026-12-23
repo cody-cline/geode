@@ -597,7 +597,16 @@ impl ShareService {
                             watcher: None,
                         });
                     }
-                    Err(e) => inner.listen_error = Some(e.to_string()),
+                    Err(e) => {
+                        let why = e.to_string();
+                        // Written here because nobody is handed it, and once an
+                        // outage: a port that stays taken is tried once a
+                        // minute, which is as long as the log knows a repeat.
+                        if inner.listen_error.as_ref() != Some(&why) {
+                            crate::ownlog::failed(Some("sharing"), &why);
+                        }
+                        inner.listen_error = Some(why);
+                    }
                 }
             }
             _ => {}
@@ -2140,6 +2149,14 @@ mod tests {
         );
         // Reported, and not left at that: the port is being tried again.
         assert!(status.retry.is_some(), "{status:?}");
+
+        // In Geode's own log too, where it is still to be found once the
+        // status has moved on — and once, though it has been tried twice.
+        let logged = crate::ownlog::heard();
+        let named = logged.iter().filter(|line| {
+            line.starts_with("sharing failed: ") && line.contains(&taken.to_string())
+        });
+        assert_eq!(named.count(), 1, "{logged:?}");
 
         service.shutdown().await;
         drop(squatter);
