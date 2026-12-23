@@ -48,7 +48,7 @@ test("with nothing picked, or the pick no longer offered, it is the best one", (
 // slower, and then it wrote last: the second mod was back in the plan, on disk
 // and on screen.
 test("a slow save does not land after the one made after it", async () => {
-  const save = inTurn();
+  const save = (job) => inTurn("a-plan", job);
   const disk = [];
   const write = (list, ms) => async () => {
     await new Promise((done) => setTimeout(done, ms));
@@ -71,6 +71,16 @@ test("a slow save does not land after the one made after it", async () => {
   const after = save(write("renamed", 0));
   await assert.rejects(failed, /disk full/);
   assert.equal(await after, "renamed");
+
+  // Another plan's file is another matter, and does not wait for this one's.
+  let landed = false;
+  const slow = save(async () => {
+    await new Promise((done) => setTimeout(done, 30));
+    landed = true;
+  });
+  await inTurn("another-plan", async () => {});
+  assert.equal(landed, false);
+  await slow;
 });
 
 // The functions above are only worth testing if the screen is what calls them.
@@ -78,11 +88,27 @@ test("the plan screen holds the pick by name, and saves in turn", async () => {
   const view = await readFile(new URL("../views/PlanView.tsx", import.meta.url), "utf8");
   assert.match(view, /const chosen = chosenTarget\(resolution\?\.targets, picked\);/);
   assert.match(view, /useState<string \| null>\(\(\) => lastPicked\.get\(id\) \?\? null\)/);
-  assert.match(view, /lastPicked\.set\(id, /);
-  assert.match(view, /await saveInTurn\(\(\) => api\.savePlan\(next\)\);/);
+  // Nothing forgets a pick but another one. The complaint was a line that put
+  // the choice back to the first target as each new ranking arrived.
+  assert.deepEqual(view.match(/setPicked\(.*|lastPicked\.(?!get).*/g), [
+    "setPicked(targetKey(option));",
+    "lastPicked.set(id, targetKey(option));",
+  ]);
+
+  // Every reach for the plan's file waits its turn. The read too: a save can
+  // outlive the visit that asked for it, and a plan opened again before it
+  // landed had the removed mods back. And a build, which reads the file itself.
+  assert.match(view, /inTurn\(id, async \(\) => \{\s*const loaded = await api\.getPlan\(id\);/);
+  assert.match(view, /await inTurn\(id, \(\) => api\.savePlan\(next\)\);/);
+  assert.match(view, /const allSaved = \(\) => inTurn\(id, async \(\) => \{\}\);/);
+  assert.match(view, /await allSaved\(\);\s*const report = await api\.buildPlan\(/);
+  assert.match(view, /await allSaved\(\);\s*const report = await api\.createServerFromPlan\(/);
+  // An older save's answer still holds the mod taken off after it was sent.
+  assert.match(view, /if \(seq === saveSeq\.current\) setPlan\(saved\);/);
 
   // A new plan can be given a deleted one's id, so a pick that outlived its
-  // plan would open somebody else's list on a target nobody chose for it.
+  // plan would open somebody else's list on a target nobody chose for it. And
+  // a save that landed after the delete would write the plan back.
   const list = await readFile(new URL("../views/Plans.tsx", import.meta.url), "utf8");
-  assert.match(list, /await api\.deletePlan\(plan\.id\);\s*lastPicked\.delete\(plan\.id\);/);
+  assert.match(list, /await inTurn\(plan\.id, \(\) => api\.deletePlan\(plan\.id\)\);\s*lastPicked\.delete\(plan\.id\);/);
 });

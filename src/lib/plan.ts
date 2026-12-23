@@ -28,21 +28,28 @@ export function chosenTarget(
  */
 export const lastPicked = new Map<string, string>();
 
+/** The last thing asked for of each plan's file, settled either way. */
+const lastTurn = new Map<string, Promise<unknown>>();
+
 /**
- * Runs what it is given one at a time, in the order it was given.
+ * Runs what it is given for one plan one at a time, in the order it was given.
  *
- * For saving a plan. A save looks CurseForge entries up on Modrinth before it
- * writes, so one can take far longer than the next, and two sent at once could
- * land the wrong way round with the older list the one left on disk. One that
- * fails does not stop those behind it.
+ * For anything that reads or writes a plan's file. A save looks CurseForge
+ * entries up on Modrinth before it writes, so one can take far longer than the
+ * next, and two sent at once could land the wrong way round with the older
+ * list the one left on disk. One that fails does not stop those behind it.
+ *
+ * Kept here rather than by the screen, because a save outlives the screen that
+ * asked for it: reading the plan again before it lands brings back what was
+ * just taken off.
  */
-export function inTurn(): <T>(job: () => Promise<T>) => Promise<T> {
-  let last: Promise<unknown> = Promise.resolve();
-  return (job) => {
-    const turn = last.then(job);
-    last = turn.catch(() => {});
-    return turn;
-  };
+export function inTurn<T>(id: string, job: () => Promise<T>): Promise<T> {
+  const turn = (lastTurn.get(id) ?? Promise.resolve()).then(job);
+  lastTurn.set(
+    id,
+    turn.catch(() => {}),
+  );
+  return turn;
 }
 
 /**

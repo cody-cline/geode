@@ -157,22 +157,21 @@ export default function PlanView({ id }: { id: string }) {
     // while this one is in flight rather than the retry button sitting there
     // looking unpressed.
     setOpenFailed(null);
-    api
-      .getPlan(id)
-      .then(async (loaded) => {
-        if (cancelled) return;
-        // A plan saved before mods were matched to Modrinth can still hold
-        // CurseForge entries for mods that live on both — including two rows
-        // for the same mod. Saving is what re-checks that, and merges the
-        // duplicates it resolves; a failure here just leaves the plan as it is.
-        let plan = loaded;
-        if (loaded.mods.some((mod) => mod.provider === "curseforge")) {
-          try {
-            plan = await api.savePlan(loaded);
-          } catch {
-            plan = loaded;
-          }
-        }
+    // In turn, because the last visit to this plan can have left a save behind
+    // that has not landed yet, and what is on disk before it does still holds
+    // the mod that visit took off.
+    inTurn(id, async () => {
+      const loaded = await api.getPlan(id);
+      // A plan saved before mods were matched to Modrinth can still hold
+      // CurseForge entries for mods that live on both — including two rows
+      // for the same mod. Saving is what re-checks that, and merges the
+      // duplicates it resolves; a failure here just leaves the plan as it is.
+      if (!cancelled && loaded.mods.some((mod) => mod.provider === "curseforge")) {
+        return api.savePlan(loaded).catch(() => loaded);
+      }
+      return loaded;
+    })
+      .then((plan) => {
         if (cancelled) return;
         setPlan(plan);
         setName(plan.name);
@@ -209,7 +208,6 @@ export default function PlanView({ id }: { id: string }) {
   // Two mods taken off in quick succession are two saves in flight at once.
   // They are sent in turn, and only the newest answer is put on screen: an
   // older one still holds the mod that was removed after it was asked for.
-  const [saveInTurn] = useState(inTurn);
   const saveSeq = useRef(0);
 
   const commit = useCallback(
@@ -217,7 +215,7 @@ export default function PlanView({ id }: { id: string }) {
       const seq = ++saveSeq.current;
       setPlan(next);
       try {
-        const saved = await saveInTurn(() => api.savePlan(next));
+        const saved = await inTurn(id, () => api.savePlan(next));
         if (seq === saveSeq.current) setPlan(saved);
         if (reResolve) {
           if (next.mods.length > 0) await resolve();
@@ -227,7 +225,7 @@ export default function PlanView({ id }: { id: string }) {
         reportError("Could not save the plan", e);
       }
     },
-    [resolve, reportError, saveInTurn],
+    [id, resolve, reportError],
   );
 
   const addMods = (incoming: PlanMod[]) => {
@@ -310,10 +308,14 @@ export default function PlanView({ id }: { id: string }) {
     return map;
   }, [target]);
 
+  /** A build reads the plan off disk, so a mod just taken off has to be gone. */
+  const allSaved = () => inTurn(id, async () => {});
+
   async function build() {
     if (!plan || !target) return;
     setBuilding(true);
     try {
+      await allSaved();
       const report = await api.buildPlan(
         plan.id,
         target.loader,
@@ -346,6 +348,7 @@ export default function PlanView({ id }: { id: string }) {
     if (!plan || !target) return;
     setBuildingServer(true);
     try {
+      await allSaved();
       const report = await api.createServerFromPlan(
         plan.id,
         target.loader,

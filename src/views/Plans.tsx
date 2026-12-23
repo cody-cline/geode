@@ -12,7 +12,7 @@ import {
 import Modal from "../components/Modal";
 import { api, errorMessage } from "../lib/api";
 import { relativeTime } from "../lib/format";
-import { lastPicked } from "../lib/plan";
+import { inTurn, lastPicked } from "../lib/plan";
 import { actionHint } from "../lib/shortcuts";
 import { useActionShortcut } from "../lib/useActionShortcut";
 import { useStore } from "../lib/store";
@@ -84,7 +84,8 @@ export default function Plans() {
     // starts — that also means the button cannot be pressed twice.
     setAsking(null);
     try {
-      await api.deletePlan(plan.id);
+      // After any save still on its way, which would write the plan back.
+      await inTurn(plan.id, () => api.deletePlan(plan.id));
       lastPicked.delete(plan.id);
       await load();
       toast({ kind: "success", title: `Deleted ${plan.name}` });
