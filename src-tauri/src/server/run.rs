@@ -323,6 +323,9 @@ pub struct ServerRegistry {
     /// big. See [`Self::claim_restore`] and [`Self::claim_backup`].
     restoring: Claims,
     archiving: Claims,
+    /// Servers being deleted, sent to another machine, or having a mod moved
+    /// between their folders. See [`Self::hold`].
+    held: Claims,
     /// Set once Geode is going away, and never cleared.
     ///
     /// A server Geode stopped on its way out asked for nothing and must stay
@@ -377,7 +380,53 @@ impl ServerRegistry {
                  It would hold half of what is there now and half of what was put back.",
             ));
         }
+        if self.is_held(id) {
+            return Err(still_held("restoring a backup"));
+        }
         Ok(claim)
+    }
+
+    /// Take a stopped server to delete it, send it to another machine or move
+    /// one of its mods, or say what is in the way. `running` is what somebody
+    /// is told to do about one that is running.
+    ///
+    /// Everything that uses a server's files is asked about and not only a
+    /// process, for the reasons [`Self::claim_restore`] gives and in the same
+    /// order. And it is held rather than asked, because each of these goes on
+    /// after the asking: a delete or a transfer for as long as the world is
+    /// big, and a server started part-way through is running on what is left.
+    pub fn hold(&self, id: &str, running: &str) -> Result<Claim> {
+        let claim = self
+            .held
+            .take_alone(id)
+            .ok_or_else(|| still_held("doing anything else to it"))?;
+        if self.starting.holds(id) {
+            return Err(Error::msg(
+                "Wait for the server to finish starting, then stop it. A start reads and rewrites \
+                 the same files.",
+            ));
+        }
+        if self.is_running(id) {
+            return Err(Error::msg(running));
+        }
+        if self.is_restoring(id) {
+            return Err(Error::msg(
+                "Wait for the backup to finish being restored. Half of this server's files are \
+                 still the ones being replaced.",
+            ));
+        }
+        if self.archiving.holds(id) {
+            return Err(Error::msg(
+                "Wait for the backup being taken of this server to finish. It is still reading \
+                 the same files.",
+            ));
+        }
+        Ok(claim)
+    }
+
+    /// Whether something has a [`Self::hold`] of this server.
+    pub fn is_held(&self, id: &str) -> bool {
+        self.held.holds(id)
     }
 
     /// Whether a backup is being unpacked over this server right now.
@@ -398,6 +447,9 @@ impl ServerRegistry {
                 "Wait for the backup being restored to finish before taking another. It would \
                  hold half of what was there before and half of what is being put back.",
             ));
+        }
+        if self.is_held(id) {
+            return Err(still_held("backing it up"));
         }
         Ok(claim)
     }
@@ -672,6 +724,15 @@ impl ServerRegistry {
     }
 }
 
+/// The refusal of whatever would use the files of a server that something has a
+/// [`ServerRegistry::hold`] of.
+fn still_held(before: &str) -> Error {
+    Error::msg(format!(
+        "Wait for Geode to finish with this server before {before}. It is being deleted, sent to \
+         another machine or having a mod moved."
+    ))
+}
+
 /// The servers one kind of work is being done to, an entry for each doing.
 #[derive(Clone, Default)]
 struct Claims(Arc<Mutex<Vec<String>>>);
@@ -709,8 +770,8 @@ impl Claims {
     }
 }
 
-/// One server's start, restore or backup, held from the [`ServerRegistry`]
-/// call that handed it out until dropped.
+/// One server's start, restore or backup, or a [`ServerRegistry::hold`] of it,
+/// kept from the call that handed it out until dropped.
 ///
 /// A guard rather than a pair of calls, so a start that returns early — no
 /// jar, no Java, an EULA nobody accepted — still frees the server.
@@ -1012,6 +1073,9 @@ async fn start_again(
             "Wait for the backup to finish being restored before starting this server. Half of \
              its world is still the one being replaced.",
         ));
+    }
+    if registry.is_held(id) {
+        return Err(still_held("starting it"));
     }
     let mut server = super::load(paths, id).await?;
 
@@ -1802,6 +1866,30 @@ mod tests {
         // And a start that gave up frees the server rather than wedging it.
         drop(first);
         assert!(registry.claim_start("survival").is_some());
+    }
+
+    /// A server being deleted or sent away is left alone by everything that
+    /// would write to it or read it, and not only by a start. A backup let in
+    /// beside a delete puts the folder back with nothing else in it, and the
+    /// name is then taken by a server that is not listed.
+    #[test]
+    fn nothing_else_begins_on_a_server_that_is_held() {
+        let registry = ServerRegistry::default();
+        let hold = registry.hold("survival", "stop it first").unwrap();
+        for refused in [
+            registry.hold("survival", "stop it first").err(),
+            registry.claim_restore("survival").err(),
+            registry.claim_backup("survival").err(),
+        ] {
+            let said = refused.expect("let in beside it").to_string();
+            assert!(said.starts_with("Wait for Geode to finish with this server"), "{said}");
+        }
+        let _other = registry.hold("creative", "stop it first").expect("a different server");
+
+        // And none of what was refused is still in the way.
+        drop(hold);
+        drop(registry.hold("survival", "stop it first").unwrap());
+        let _restoring = registry.claim_restore("survival").unwrap();
     }
 
     /// The same guard from where it matters: [`start`] refuses while a start
