@@ -165,3 +165,17 @@ test("one world's backup says nothing about another's", async () => {
   assert.match(run, /setAsking\(\(now\) => \(now === asked \? null : now\)\);/);
   assert.doesNotMatch(run, /close\(\)/);
 });
+
+// And in Browse, where the next mod is one row down and pressing Install on
+// both is what somebody filling an instance does.
+test("installing one mod says nothing about another", async () => {
+  const browse = await source("../views/Browse.tsx");
+  assert.deepEqual(browse.match(/setInstalling\(.*/g), [
+    "setInstalling((now) => [...now, id]);",
+    "setInstalling((now) => now.filter((other) => other !== id));",
+  ]);
+  assert.match(browse, /<ProjectCard[\s\S]{0,600}?busy=\{installing\.includes\(project\.id\)\}/);
+  const begun = browse.match(/\bbegan\(project\.id\);/g).length;
+  assert.ok(begun >= 5, `only ${begun} installs say they began`);
+  assert.equal(browse.match(/\bended\(project\.id\)/g).length, begun, "one never says it ended");
+});

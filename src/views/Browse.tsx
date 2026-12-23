@@ -304,7 +304,11 @@ export default function Browse({
     project: Project;
     versionId?: string;
   } | null>(null);
-  const [installing, setInstalling] = useState<string | null>(null);
+  /** What is being installed. Several at once, when several rows are pressed. */
+  const [installing, setInstalling] = useState<string[]>([]);
+  const began = (id: string) => setInstalling((now) => [...now, id]);
+  const ended = (id: string) =>
+    setInstalling((now) => now.filter((other) => other !== id));
 
   const progressMap = useStore((s) => s.progress);
 
@@ -569,7 +573,7 @@ export default function Browse({
   }
 
   async function installPack(project: Project, versionId?: string) {
-    setInstalling(project.id);
+    began(project.id);
     try {
       const instance = await api.installModpack(
         project.provider,
@@ -596,12 +600,12 @@ export default function Browse({
       await refreshInstances();
       reportError(`Could not install ${project.name}`, e);
     } finally {
-      setInstalling(null);
+      ended(project.id);
     }
   }
 
   async function hostPack(project: Project, kind: string, versionId?: string) {
-    setInstalling(project.id);
+    began(project.id);
     try {
       const report = await api.createServerFromModpack(
         project.provider,
@@ -633,7 +637,7 @@ export default function Browse({
       await refreshServers();
       reportError(`Could not host ${project.name}`, e);
     } finally {
-      setInstalling(null);
+      ended(project.id);
     }
   }
 
@@ -642,7 +646,7 @@ export default function Browse({
     project: Project,
     versionId?: string,
   ) {
-    setInstalling(project.id);
+    began(project.id);
     try {
       const report = await api.installContent(
         instance.id,
@@ -691,7 +695,7 @@ export default function Browse({
     } catch (e) {
       reportError(`Could not install ${project.name}`, e);
     } finally {
-      setInstalling(null);
+      ended(project.id);
     }
   }
 
@@ -717,7 +721,7 @@ export default function Browse({
   ) {
     if (!askTarget) return;
     const { project, versionId } = askTarget;
-    setInstalling(project.id);
+    began(project.id);
 
     try {
       let loaderVersion = "";
@@ -743,7 +747,7 @@ export default function Browse({
     } catch (e) {
       reportError(`Could not create an instance for ${project.name}`, e);
     } finally {
-      setInstalling(null);
+      ended(project.id);
     }
   }
 
@@ -1796,7 +1800,7 @@ export default function Browse({
                     installed={isInstalled(project)}
                     inInstances={heldInstances(project).map((i) => i.name)}
                     installedInstance={packInstance(project)}
-                    busy={installing === project.id}
+                    busy={installing.includes(project.id)}
                     progress={progressFor(project)}
                     directInstall={Boolean(lockedInstance) || Boolean(server)}
                     actionLabel={plan ? "Add" : undefined}
@@ -1872,12 +1876,12 @@ export default function Browse({
       {askServer && (
         <ServerTargetModal
           project={askServer}
-          busy={installing !== null}
+          busy={installing.length > 0}
           onClose={() => setAskServer(null)}
           onPick={(target) => {
             const project = askServer;
             setAskServer(null);
-            setInstalling(project.id);
+            began(project.id);
             void api
               .installServerContent(
                 target.id,
@@ -1896,7 +1900,7 @@ export default function Browse({
                 });
               })
               .catch((e) => reportError(`Could not install ${project.name}`, e))
-              .finally(() => setInstalling(null));
+              .finally(() => ended(project.id));
           }}
         />
       )}
@@ -1911,7 +1915,7 @@ export default function Browse({
           versionId={askTarget.versionId}
           preselect={lastTargetId}
           installedIn={installedIn}
-          busy={installing !== null}
+          busy={installing.length > 0}
           onPick={installInto}
           onCreateAndInstall={createAndInstall}
           onClose={() => setAskTarget(null)}
