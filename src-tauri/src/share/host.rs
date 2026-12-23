@@ -186,7 +186,7 @@ const MAX_PREVIEWS: usize = 16;
 /// bigger than the limit by itself is not sent at all.
 ///
 /// Not quite the most there can be on disk. A pack still being written counts
-/// as what the last one sent for its server took, and as nothing before there
+/// as what the last one built for its server took, and as nothing before there
 /// is one, so up to [`MAX_BUILDS`] can come out bigger than what is held for
 /// them before anybody knows.
 const OUTGOING_LIMIT: u64 = 8 << 30;
@@ -1390,6 +1390,7 @@ pub(super) mod tests {
     //! all, a crowd of pack requests, a code taken back while it is still in
     //! use — and a player who can only reach it over IPv6.
 
+    use std::pin::pin;
     use std::time::Instant;
 
     use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -1436,6 +1437,17 @@ pub(super) mod tests {
         .await
         .unwrap();
         (server, code)
+    }
+
+    /// A gate that keeps no more than `outgoing` bytes of built packs on disk.
+    fn keeping(outgoing: u64) -> Arc<Gate> {
+        Arc::new(Gate {
+            limits: Limits {
+                outgoing,
+                ..Limits::default()
+            },
+            ..Gate::default()
+        })
     }
 
     async fn pin_of(paths: &Paths) -> Pin {
@@ -3151,44 +3163,74 @@ pub(super) mod tests {
     /// a thread of its own — so the build keeps its turn until the writer is
     /// done, or hanging up over and over would start builds without limit, and
     /// its file goes once it is.
+    ///
+    /// Both ways a build nobody is waiting for can end, since each removes the
+    /// file from a place of its own: with a pack that could have been sent, and
+    /// with one too big to be.
     #[tokio::test]
     async fn a_build_whose_player_hung_up_keeps_its_turn_until_it_is_done() {
-        let scratch = Scratch::new("host-hangup");
-        // Enough that the writer is still compressing when the player leaves.
-        let (server, _) = share_a_server(&scratch.paths, 4 * 1024 * 1024).await;
+        for (outgoing, too_big) in [(OUTGOING_LIMIT, false), (1 << 20, true)] {
+            let scratch = Scratch::new("host-hangup");
+            // Enough that the writer is still compressing when the player leaves.
+            let (server, _) = share_a_server(&scratch.paths, 4 * 1024 * 1024).await;
+            let builds = Arc::new(Semaphore::new(1));
+            let gate = keeping(outgoing);
+
+            let request = tokio::spawn({
+                let (paths, builds, gate) = (scratch.paths.clone(), builds.clone(), gate.clone());
+                async move { pack(&paths, &server, &builds, &gate).await }
+            });
+            let writing = Instant::now();
+            while outgoing_files(&scratch.paths) == 0 {
+                assert!(writing.elapsed() < Duration::from_secs(30), "the writer never started");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            request.abort();
+            assert!(request.await.unwrap_err().is_cancelled());
+            assert_eq!(builds.available_permits(), 0, "the turn was given back while the writer still ran");
+
+            let finishing = Instant::now();
+            while builds.available_permits() == 0 {
+                assert!(finishing.elapsed() < Duration::from_secs(30), "the build never finished");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert_eq!(
+                outgoing_files(&scratch.paths),
+                0,
+                "the abandoned build left its file behind, with {outgoing} bytes kept for downloads"
+            );
+            // And whoever has the turn next is not to find out all over again.
+            assert_eq!(
+                gate.too_big("survival").is_some(),
+                too_big,
+                "what a build nobody waited for found, with {outgoing} bytes kept for downloads"
+            );
+        }
+    }
+
+    /// Everybody who pressed Play while the pack was being built is waiting for
+    /// a turn by the time it turns out too big, so that is asked about once
+    /// they have one: before it, all of them would build it again.
+    ///
+    /// What is shared is made to fit in between, so a build is told from an
+    /// answer by which of the two comes back.
+    #[tokio::test]
+    async fn a_request_queued_behind_a_build_too_big_to_send_is_answered_without_another() {
+        let scratch = Scratch::new("host-too-large-queue");
+        let (server, _) = share_a_server(&scratch.paths, 2 * 1024 * 1024).await;
         let builds = Arc::new(Semaphore::new(1));
-        let gate = Arc::new(Gate {
-            limits: Limits {
-                outgoing: 1 << 20,
-                ..Limits::default()
-            },
-            ..Gate::default()
-        });
+        let gate = keeping(1 << 20);
 
-        let request = tokio::spawn({
-            let (paths, builds, gate) = (scratch.paths.clone(), builds.clone(), gate.clone());
-            async move { pack(&paths, &server, &builds, &gate).await }
-        });
-        let writing = Instant::now();
-        while outgoing_files(&scratch.paths) == 0 {
-            assert!(writing.elapsed() < Duration::from_secs(30), "the writer never started");
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        request.abort();
-        assert!(request.await.unwrap_err().is_cancelled());
-        assert_eq!(builds.available_permits(), 0, "the turn was given back while the writer still ran");
+        let mut first = pin!(pack(&scratch.paths, &server, &builds, &gate));
+        assert!(futures::poll!(first.as_mut()).is_pending());
+        assert_eq!(builds.available_permits(), 0, "the first request has the only turn");
+        let mut queued = pin!(pack(&scratch.paths, &server, &builds, &gate));
+        assert!(futures::poll!(queued.as_mut()).is_pending());
 
-        let finishing = Instant::now();
-        while builds.available_permits() == 0 {
-            assert!(finishing.elapsed() < Duration::from_secs(30), "the build never finished");
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        assert_eq!(outgoing_files(&scratch.paths), 0, "the abandoned build left its file behind");
-        // And whoever has the turn next is not to find out all over again.
-        assert!(
-            gate.too_big("survival").is_some(),
-            "a build nobody waited for kept what it found to itself"
-        );
+        assert!(first.await.is_err(), "a pack past the limit was sent");
+        let mods = scratch.paths.server_run(&server.id).join("mods");
+        tokio::fs::remove_file(mods.join("filler.jar")).await.unwrap();
+        assert!(queued.await.is_err(), "the pack was built again for a request in the queue");
     }
 
 }
