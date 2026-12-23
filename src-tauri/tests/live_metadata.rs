@@ -419,6 +419,17 @@ async fn adoptium_publishes_a_checksum_and_the_runtime_verifies_against_it() {
         installed.path.display()
     );
 
+    // And it is there to be found, which is what stops the next launch from
+    // deleting it and downloading it again. Temurin's own top directory is
+    // what used to hide it.
+    assert!(
+        geode_lib::java::detect(&paths)
+            .await
+            .iter()
+            .any(|j| j.path.starts_with(paths.java()) && j.major == 21),
+        "the runtime Geode just installed is not one it can find"
+    );
+
     println!("{} {}", installed.vendor, installed.version);
     let _ = tokio::fs::remove_dir_all(&paths.root).await;
 }

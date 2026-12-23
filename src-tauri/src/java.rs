@@ -72,6 +72,12 @@ fn search_roots() -> Vec<PathBuf> {
     roots
 }
 
+/// Written into a runtime Geode downloaded once all of it is there.
+///
+/// A `java` that answers `-version` is not proof of that: an unpack cut short
+/// can leave one that starts and is missing what a game will ask it for.
+const WHOLE: &str = ".geode-unpacked";
+
 /// Candidate `java` executables: the search roots (one level deep, plus the
 /// macOS `Contents/Home` layout), `JAVA_HOME`, and whatever is on `PATH`.
 fn candidate_binaries(paths: &Paths) -> Vec<PathBuf> {
@@ -80,6 +86,17 @@ fn candidate_binaries(paths: &Paths) -> Vec<PathBuf> {
 
     let mut roots = search_roots();
     roots.push(paths.java());
+    // Temurin's archives hold everything under one directory named for the
+    // exact build, so a runtime Geode unpacked is one level further down than
+    // the others: `java/temurin-21/jdk-21.0.5+11-jre/bin/java`.
+    if let Ok(managed) = std::fs::read_dir(paths.java()) {
+        roots.extend(
+            managed
+                .flatten()
+                .map(|dir| dir.path())
+                .filter(|dir| dir.join(WHOLE).is_file()),
+        );
+    }
 
     for root in roots {
         let Ok(entries) = std::fs::read_dir(&root) else {
@@ -236,9 +253,7 @@ struct AdoptiumPackage {
 /// `Download::sha256` compares against.
 ///
 /// A function of its own so that [`tests::a_download_with_no_checksum_is_refused`]
-/// can reach the refusal at all: [`provision_image`] only gets this far by
-/// asking the real api.adoptium.net, whose address is a hardcoded `format!`,
-/// and an offline test has nowhere to point a stub.
+/// can reach the refusal without a stub of the API to ask.
 fn published_checksum(package: &AdoptiumPackage, major: u32) -> Result<String> {
     package
         .checksum
@@ -287,6 +302,21 @@ pub async fn provision(
     provision_image(client, paths, major, "jre", progress).await
 }
 
+const ADOPTIUM_API: &str = "https://api.adoptium.net/v3";
+
+/// Where Geode keeps the runtime of one major version it downloaded.
+///
+/// A JDK is kept apart from the JRE of the same version: they are different
+/// downloads, and letting one overwrite the other would mean whichever was
+/// fetched last decides whether compiling works.
+fn managed_dir(paths: &Paths, major: u32, image: &str) -> PathBuf {
+    paths.java().join(if image == "jdk" {
+        format!("temurin-{major}-jdk")
+    } else {
+        format!("temurin-{major}")
+    })
+}
+
 /// Download and unpack a Temurin runtime, choosing Adoptium's image type.
 ///
 /// `jre` runs things and is all a Minecraft server needs. `jdk` additionally
@@ -299,10 +329,24 @@ pub async fn provision_image(
     image: &str,
     progress: &Progress,
 ) -> Result<JavaInstall> {
+    let _turn = crate::net::turn(&managed_dir(paths, major, image)).await;
+    download_runtime(client, ADOPTIUM_API, paths, major, image, progress).await
+}
+
+/// [`provision_image`] with its turn already taken, which every caller must
+/// have done: this deletes the directory it is about to fill.
+async fn download_runtime(
+    client: &reqwest::Client,
+    api: &str,
+    paths: &Paths,
+    major: u32,
+    image: &str,
+    progress: &Progress,
+) -> Result<JavaInstall> {
     progress.stage(&format!("Finding Java {major}"), 1).await;
 
     let url = format!(
-        "https://api.adoptium.net/v3/assets/latest/{major}/hotspot?architecture={}&image_type={image}&os={}&vendor=eclipse",
+        "{api}/assets/latest/{major}/hotspot?architecture={}&image_type={image}&os={}&vendor=eclipse",
         adoptium_arch()?,
         adoptium_os()
     );
@@ -319,24 +363,19 @@ pub async fn provision_image(
     // [`tests::the_checksum_is_read_before_the_destination_is_cleared`].
     let checksum = published_checksum(&asset.binary.package, major)?;
 
-    // A JDK is kept apart from the JRE of the same version: they are different
-    // downloads, and letting one overwrite the other would mean whichever was
-    // fetched last decides whether compiling works.
-    let dest_dir = paths.java().join(if image == "jdk" {
-        format!("temurin-{major}-jdk")
-    } else {
-        format!("temurin-{major}")
-    });
+    let dest_dir = managed_dir(paths, major, image);
     // A previous half-finished attempt would otherwise shadow the new one.
     let _ = tokio::fs::remove_dir_all(&dest_dir).await;
     tokio::fs::create_dir_all(&dest_dir).await?;
 
     let is_zip = asset.binary.package.link.ends_with(".zip");
-    let archive = paths.cache().join(if is_zip {
-        format!("{image}.zip")
-    } else {
-        format!("{image}.tar.gz")
-    });
+    // Named for the runtime inside it, because two majors can be on their way
+    // at once — one for the game and one for a server — and under one name the
+    // second would replace the first before it was unpacked.
+    let archive = paths.cache().join(format!(
+        "temurin-{major}-{image}.{}",
+        if is_zip { "zip" } else { "tar.gz" }
+    ));
 
     progress
         .stage(&format!("Downloading Java {major}"), 1)
@@ -345,9 +384,7 @@ pub async fn provision_image(
         // Adoptium's `checksum` is SHA-256, and `Download::sha256` verifies it
         // as the bytes stream past. The size stays beside it because it is
         // free, not because it proves anything: a hash is what decides whether
-        // this archive gets unpacked. It also keeps the shared cache file name
-        // honest — every major downloads to the same `jre.tar.gz`, and a
-        // length is no way to tell one runtime's archive from another's.
+        // this archive gets unpacked.
         .sha256(Some(checksum))
         .size(asset.binary.package.size)
         .label(format!("Temurin {major}"));
@@ -379,6 +416,7 @@ pub async fn provision_image(
         perms.set_mode(0o755);
         std::fs::set_permissions(&binary, perms)?;
     }
+    tokio::fs::write(dest_dir.join(WHOLE), b"").await?;
 
     let mut install = probe(&binary).await.unwrap_or(JavaInstall {
         path: binary.clone(),
@@ -484,11 +522,25 @@ pub async fn ensure(
         )));
     }
 
+    ensure_from(client, ADOPTIUM_API, paths, major, progress).await
+}
+
+async fn ensure_from(
+    client: &reqwest::Client,
+    api: &str,
+    paths: &Paths,
+    major: u32,
+    progress: &Progress,
+) -> Result<PathBuf> {
+    // Taken before looking rather than after. Two instances started together
+    // both find nothing, and the second would then delete the runtime the
+    // first had just unpacked and handed to its game.
+    let _turn = crate::net::turn(&managed_dir(paths, major, "jre")).await;
     if let Some(found) = detect(paths).await.into_iter().find(|j| j.major == major) {
         return Ok(found.path);
     }
 
-    let installed = provision(client, paths, major, progress).await?;
+    let installed = download_runtime(client, api, paths, major, "jre", progress).await?;
     Ok(installed.path)
 }
 
@@ -509,6 +561,7 @@ pub async fn ensure_jdk(
     major: u32,
     progress: &Progress,
 ) -> Result<PathBuf> {
+    let _turn = crate::net::turn(&managed_dir(paths, major, "jdk")).await;
     if let Some(found) = detect(paths)
         .await
         .into_iter()
@@ -516,7 +569,7 @@ pub async fn ensure_jdk(
     {
         return Ok(found.path);
     }
-    let installed = provision_image(client, paths, major, "jdk", progress).await?;
+    let installed = download_runtime(client, ADOPTIUM_API, paths, major, "jdk", progress).await?;
     Ok(installed.path)
 }
 
@@ -760,31 +813,244 @@ mod tests {
     /// before the destination is cleared, so a Java that cannot be checked
     /// never first deletes the install that was working.
     ///
-    /// Read off this file's own text, which is a strange test and the only one
-    /// available. Reaching that refusal inside [`provision_image`] means the
-    /// real api.adoptium.net has already answered, its address is a hardcoded
-    /// `format!`, and nothing offline can hand it an answer with the field left
-    /// out. The cheaper test is the vacuous one: `provision_image` called with
-    /// no network fails at `get_json`, before both the refusal and the
-    /// `remove_dir_all`, so a file left in the destination survives whichever
-    /// order those two are in and proves neither.
-    #[test]
-    fn the_checksum_is_read_before_the_destination_is_cleared() {
-        let body = include_str!("java.rs")
-            .split_once("pub async fn provision_image(")
-            .expect("provision_image is in this file")
-            .1;
-        let read = body
-            .find("published_checksum(")
-            .expect("the checksum is read in provision_image");
-        let cleared = body
-            .find("remove_dir_all(&dest_dir)")
-            .expect("the destination is cleared in provision_image");
+    /// Asked of a stand-in for Adoptium that answers with the field left out,
+    /// which is as far as the refusal can be reached from outside.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_checksum_is_read_before_the_destination_is_cleared() {
+        let scratch = crate::paths::Scratch::new("java-unchecked");
+        let paths = &scratch.paths;
+        let working = managed_dir(paths, 97, "jre").join("jdk-97/bin/java");
+        std::fs::create_dir_all(working.parent().unwrap()).unwrap();
+        std::fs::write(&working, b"the one that was working").unwrap();
+
+        let adoptium = Adoptium::start(false, 1);
+        let refused = download_runtime(
+            &crate::net::client(),
+            &adoptium.api,
+            paths,
+            97,
+            "jre",
+            &Progress::silent("java"),
+        )
+        .await
+        .expect_err("a runtime nothing can check was accepted");
+        assert!(refused.to_string().contains("published no checksum"), "{refused}");
         assert!(
-            read < cleared,
-            "the destination is cleared before the checksum is read, so a \
-             refusal now deletes a working install on its way out"
+            working.is_file(),
+            "the refusal deleted a working install on its way out"
         );
+    }
+
+    /// Just enough of Adoptium: an answer for any major, and a tarball holding
+    /// a `java` that says it is that major. No real Java is version 97, so the
+    /// ones on the machine running the test cannot answer for these.
+    #[cfg(unix)]
+    struct Adoptium {
+        api: String,
+        /// How many times it was asked which build to install, which is the
+        /// first thing an install does.
+        lookups: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[cfg(unix)]
+    impl Adoptium {
+        /// `together` archives are each held half-sent until that many have
+        /// been asked for. When a second says they never will be, that one and
+        /// every one after it is cut off, so a retry cannot make up the number.
+        fn start(with_checksum: bool, together: usize) -> Self {
+            use sha2::Digest;
+            use std::io::{BufRead, BufReader, Write};
+            use std::sync::atomic::Ordering::SeqCst;
+
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let host = format!("http://{}", listener.local_addr().unwrap());
+            let this = Self {
+                api: host.clone(),
+                lookups: Default::default(),
+            };
+            let lookups = this.lookups.clone();
+            let archives = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let gave_up = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let mut stream = stream.unwrap();
+                    let (host, lookups) = (host.clone(), lookups.clone());
+                    let (archives, gave_up) = (archives.clone(), gave_up.clone());
+                    std::thread::spawn(move || {
+                        let mut request = String::new();
+                        let mut lines = BufReader::new(stream.try_clone().unwrap());
+                        lines.read_line(&mut request).unwrap();
+                        let mut header = String::new();
+                        while lines.read_line(&mut header).unwrap_or(0) > 2 {
+                            header.clear();
+                        }
+                        let path = request.split(' ').nth(1).unwrap_or_default();
+                        let major = if path.contains("98") { 98 } else { 97 };
+                        let archive = runtime_archive(major);
+                        let is_archive = path.ends_with(".tar.gz");
+                        let body = if is_archive {
+                            archive
+                        } else {
+                            lookups.fetch_add(1, SeqCst);
+                            let checksum = hex::encode(sha2::Sha256::digest(&archive));
+                            let mut package = serde_json::json!({
+                                "link": format!("{host}/{major}.tar.gz"),
+                                "size": archive.len(),
+                            });
+                            if with_checksum {
+                                package["checksum"] = checksum.into();
+                            }
+                            serde_json::json!([{"binary": {"package": package}}])
+                                .to_string()
+                                .into_bytes()
+                        };
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let (first, rest) = body.split_at(body.len() / 2);
+                        stream.write_all(head.as_bytes()).unwrap();
+                        stream.write_all(first).unwrap();
+                        if is_archive {
+                            let before = archives.fetch_add(1, SeqCst) as u64;
+                            let from = std::time::Instant::now();
+                            while archives.load(SeqCst) < together {
+                                if from.elapsed().as_secs() >= 1 {
+                                    gave_up.store(true, SeqCst);
+                                    break;
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(5));
+                            }
+                            if gave_up.load(SeqCst) {
+                                return;
+                            }
+                            // Asked for is not yet opened for writing, and the
+                            // first to start is the first to finish.
+                            let wait = 50 * (before + 1);
+                            std::thread::sleep(std::time::Duration::from_millis(wait));
+                        }
+                        let _ = stream.write_all(rest);
+                    });
+                }
+            });
+            this
+        }
+    }
+
+    /// A Temurin-shaped tarball: everything under one directory named for the
+    /// build, which is not a name anybody can predict from the major.
+    #[cfg(unix)]
+    fn runtime_archive(major: u32) -> Vec<u8> {
+        let script = format!("#!/bin/sh\necho 'openjdk version \"{major}.0.1\"' >&2\n");
+        // Padded with something that does not compress, so the two archives are
+        // the same length and half of one is not most of the other.
+        let ballast: Vec<u8> = (0..200_000u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8 ^ major as u8)
+            .collect();
+        let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        let mut tar = tar::Builder::new(gz);
+        for (path, mode, body) in [
+            (format!("jdk-{major}.0.1+9-jre/bin/java"), 0o755, script.as_bytes()),
+            (format!("jdk-{major}.0.1+9-jre/lib/modules"), 0o644, &ballast[..]),
+        ] {
+            let mut header = tar::Header::new_gnu();
+            header.set_mode(mode);
+            header.set_size(body.len() as u64);
+            tar.append_data(&mut header, path, body).unwrap();
+        }
+        tar.into_inner().unwrap().finish().unwrap()
+    }
+
+    /// Two instances that need the same Java, started together on a machine
+    /// that has none.
+    ///
+    /// Both looked, both found nothing, and both provisioned: the second began
+    /// by deleting the directory the first was unpacking into or had already
+    /// launched its game from. One lookup is the proof that the second looked
+    /// at the disk again after waiting, and could see what the first left. One
+    /// download would not be: two installs at once can share an archive.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_launches_that_need_one_java_install_it_once() {
+        let scratch = crate::paths::Scratch::new("java-together");
+        let paths = &scratch.paths;
+        let adoptium = Adoptium::start(true, 1);
+        let (client, progress) = (crate::net::client(), Progress::silent("java"));
+
+        let one = || ensure_from(&client, &adoptium.api, paths, 97, &progress);
+        let (first, second) = tokio::join!(one(), one());
+        let first = first.expect("the first launch gets its Java");
+        let second = second.expect("the second launch gets one too");
+
+        assert!(first.starts_with(paths.java()) && first.is_file(), "{first:?}");
+        assert_eq!(std::fs::canonicalize(&first).unwrap(), second);
+        assert_eq!(
+            adoptium.lookups.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the second launch installed over the runtime the first was handed"
+        );
+    }
+
+    /// The runtime Geode installed is the one it finds next time, and one it
+    /// only half installed is not.
+    ///
+    /// Neither used to be found. The archive's own top directory put `java` a
+    /// level deeper than anything looked, so on a machine with no Java of its
+    /// own every launch deleted the runtime and downloaded it again.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_runtime_geode_installed_is_found_and_half_of_one_is_not() {
+        let scratch = crate::paths::Scratch::new("java-again");
+        let paths = &scratch.paths;
+        let adoptium = Adoptium::start(true, 1);
+        let (client, progress) = (crate::net::client(), Progress::silent("java"));
+
+        let installed = ensure_from(&client, &adoptium.api, paths, 97, &progress)
+            .await
+            .expect("the first launch installs it");
+        let found = detect(paths).await.into_iter().find(|j| j.major == 97);
+        let found = found.expect("the runtime Geode just installed is not detected");
+        assert_eq!(found.path, std::fs::canonicalize(&installed).unwrap());
+
+        std::fs::remove_file(managed_dir(paths, 97, "jre").join(WHOLE)).unwrap();
+        assert!(
+            !detect(paths).await.iter().any(|j| j.major == 97),
+            "a runtime whose unpack never finished was offered as a working one"
+        );
+    }
+
+    /// Two majors at once are two downloads that do not touch each other.
+    ///
+    /// They shared one cache file name, so one archive was written through two
+    /// handles and each was checked against its own stream: both passed, and
+    /// what was on the disk was neither. Neither archive here is sent whole
+    /// until both have been asked for, because one download waiting for the
+    /// other would hide a shared name rather than fix it.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_java_versions_at_once_do_not_share_a_file() {
+        let scratch = crate::paths::Scratch::new("java-two");
+        let paths = &scratch.paths;
+        let adoptium = Adoptium::start(true, 2);
+        let (client, progress) = (crate::net::client(), Progress::silent("java"));
+
+        let get = |major| ensure_from(&client, &adoptium.api, paths, major, &progress);
+        // The second begins once half the first is on the disk, so that under
+        // one name the first is always verified and never whole.
+        let (older, newer) = tokio::join!(get(97), async {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            get(98).await
+        });
+        for (major, got) in [(97, older), (98, newer)] {
+            let path = got.unwrap_or_else(|e| panic!("Java {major}: {e}"));
+            let said = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                path.starts_with(managed_dir(paths, major, "jre"))
+                    && said.contains(&format!("{major}.0.1")),
+                "asked for Java {major} and got {path:?}, which says {said}"
+            );
+        }
     }
 
     #[test]
