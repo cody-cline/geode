@@ -517,6 +517,28 @@ pub(crate) async fn turn(path: &Path) -> OwnedMutexGuard<()> {
     lock.lock_owned().await
 }
 
+/// [`turn`] for something slow enough that a person will watch the wait: the
+/// job says `waiting` for as long as it lasts, and can be cancelled out of it.
+pub(crate) async fn turn_for(
+    path: &Path,
+    progress: &Progress,
+    waiting: &str,
+) -> Result<OwnedMutexGuard<()>> {
+    let turn = turn(path);
+    tokio::pin!(turn);
+    let mut said = false;
+    loop {
+        if let Ok(ours) = tokio::time::timeout(Duration::from_millis(100), &mut turn).await {
+            return Ok(ours);
+        }
+        progress.check_cancelled()?;
+        if !said {
+            progress.stage(waiting, 0).await;
+            said = true;
+        }
+    }
+}
+
 /// A download that has not been proved yet, gone again unless it is renamed
 /// into place. On drop, so a failed stream, a full disk and a cancelled batch
 /// all leave the same thing behind: nothing.

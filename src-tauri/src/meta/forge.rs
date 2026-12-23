@@ -185,14 +185,20 @@ pub async fn install(
     let installer_path = paths.loader_installer(flavor_slug(flavor), loader)?;
     let work_dir = paths.loader_work(loader)?;
 
+    // One loader install at a time for each Minecraft version, whichever
+    // loader it is. Two builds for one version share the patched game jars
+    // their processors write into the library store, and two instances of one
+    // build share `work_dir` as well, which the first to finish deletes. Two
+    // versions share neither, and every launch comes through here, so nothing
+    // waits for a version that is not its own.
+    let _turn = crate::net::turn_for(
+        &paths.version_dir(mc_version)?,
+        progress,
+        &format!("Waiting for another {mc_version} install"),
+    )
+    .await?;
+
     progress.stage("Fetching installer", 1).await;
-
-    // One loader install at a time, whichever loader. Two instances of one
-    // build share `work_dir`, which the first to finish deletes; two builds
-    // for one Minecraft version share the patched game jars their processors
-    // write into the library store.
-    let _turn = crate::net::turn(&paths.cache().join("forge-work")).await;
-
     let url = installer_url(flavor, mc_version, loader);
     crate::net::fetch_one(client, &Download::new(url, installer_path.clone())).await?;
     progress.advance(1, "installer").await;
@@ -386,8 +392,11 @@ fn unpack_installer(
             }
             // Beside its place first, because the store is shared and every
             // launch comes through here: writing straight onto `dest` empties
-            // a jar that another running game has open.
-            let part = dest.with_extension("from-installer");
+            // a jar that another running game has open. Under a name with the
+            // build in it, because another Minecraft version's installer can
+            // be unpacking beside this one.
+            let build = work_dir.file_name().unwrap_or_default().to_string_lossy();
+            let part = dest.with_extension(format!("{build}.part"));
             std::io::copy(&mut entry, &mut std::fs::File::create(&part)?)?;
             let theirs = sha1_of(&part)?;
 
@@ -1000,19 +1009,9 @@ mod tests {
         assert!(!installer.exists(), "the damaged installer is still in the cache");
     }
 
-    /// Two instances of one loader launched together both get it.
-    ///
-    /// They unpack into one directory and the first to finish deletes it, so
-    /// the second one's processors were handed files that had just gone. The
-    /// `java` here takes a moment and then looks for the file it was given,
-    /// which is all a processor has to do to be caught by it.
+    /// An installer whose one processor is handed a file out of the installer.
     #[cfg(unix)]
-    #[tokio::test]
-    async fn two_installs_of_one_loader_do_not_pull_the_files_from_under_each_other() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let scratch = crate::paths::Scratch::new("forge-together");
-        let paths = &scratch.paths;
+    fn patching_installer(paths: &Paths, loader: &str) {
         let mut tool = std::io::Cursor::new(Vec::new());
         {
             use std::io::Write;
@@ -1024,22 +1023,27 @@ mod tests {
         }
         cached_installer(
             paths,
-            "21.1.248",
+            loader,
             &[
                 (
                     "install_profile.json",
                     br#"{"data": {"BINPATCH": {"client": "/data/client.lzma"}},
                          "processors": [{"jar": "net.loader:tool:1", "args": ["{BINPATCH}"]}]}"#,
                 ),
-                ("version.json", br#"{"id": "neoforge-21.1.248"}"#),
+                ("version.json", br#"{"id": "neoforge"}"#),
                 ("data/client.lzma", b"PATCH"),
                 ("maven/net/loader/tool/1/tool-1.jar", tool.get_ref()),
             ],
         );
+    }
 
-        // Called as `java -cp <classpath> <main class> <the file>`.
+    /// A `java` that does `script` instead, once it is ready to be run.
+    #[cfg(unix)]
+    async fn stand_in_java(paths: &Paths, script: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+
         let java = paths.root.join("java.sh");
-        std::fs::write(&java, "#!/bin/sh\nsleep 0.3\ntest \"$#\" = 0 || test -f \"$4\"\n").unwrap();
+        std::fs::write(&java, format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755)).unwrap();
         // A process another test is starting right now may hold a copy of the
         // handle that wrote this, and a file open for writing cannot be run.
@@ -1048,6 +1052,23 @@ mod tests {
         while tried.status().await.is_err() {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
+        java
+    }
+
+    /// Two instances of one loader launched together both get it.
+    ///
+    /// They unpack into one directory and the first to finish deletes it, so
+    /// the second one's processors were handed files that had just gone. The
+    /// `java` here takes a moment and then looks for the file it was given,
+    /// which is all a processor has to do to be caught by it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn two_installs_of_one_loader_do_not_pull_the_files_from_under_each_other() {
+        let scratch = crate::paths::Scratch::new("forge-together");
+        let paths = &scratch.paths;
+        patching_installer(paths, "21.1.248");
+        // Called as `java -cp <classpath> <main class> <the file>`.
+        let java = stand_in_java(paths, "sleep 0.3\ntest \"$#\" = 0 || test -f \"$4\"").await;
 
         let one = |after: u64| {
             let java = &java;
@@ -1070,5 +1091,86 @@ mod tests {
         let (first, second) = tokio::join!(one(0), one(150));
         first.expect("the first instance gets its loader");
         second.expect("the second instance gets it too");
+    }
+
+    /// A launch waits only for an install of its own Minecraft version, says
+    /// that it is waiting, and can be cancelled while it does.
+    ///
+    /// One turn for every loader held up an instance that shares nothing with
+    /// the one installing, for as long as that took, under a line saying it
+    /// was fetching something and with a Cancel that did nothing. The first
+    /// install here never gets past its patch step, so only what does not wait
+    /// for it can finish.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_launch_waits_only_for_its_own_minecraft_version_and_can_stop_waiting() {
+        use std::time::Duration;
+
+        let scratch = crate::paths::Scratch::new("forge-apart");
+        let paths = &scratch.paths;
+        let started = paths.root.join("started");
+        patching_installer(paths, "21.1.248");
+        // Run once with nothing, to see that it can be, and then as a step.
+        let java = stand_in_java(
+            paths,
+            &format!("test \"$#\" = 0 || {{ touch '{}'; exec sleep 5; }}", started.display()),
+        )
+        .await;
+        for loader in ["21.1.200", "20.4.251"] {
+            let nothing_to_do: &[(&str, &[u8])] = &[
+                ("install_profile.json", b"{}"),
+                ("version.json", br#"{"id": "neoforge"}"#),
+            ];
+            cached_installer(paths, loader, nothing_to_do);
+        }
+        let seen = std::sync::Arc::new(crate::events::Recorder::default());
+        let same = Progress::new(seen.clone(), "same");
+        let client = offline();
+        let run = |mc: &'static str, loader: &'static str, progress: Progress| {
+            let (client, java) = (&client, &java);
+            async move {
+                let vanilla = Path::new("client.jar");
+                install(
+                    client, paths, Flavor::NeoForge, mc, loader, vanilla, HashMap::new(), java,
+                    &progress,
+                )
+                .await
+            }
+        };
+
+        let rest = async {
+            while !started.exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                run("1.20.4", "20.4.251", Progress::silent("other")),
+            )
+            .await
+            .expect("an instance on another Minecraft version waited")
+            .expect("and it had nothing to stop it");
+
+            let cancel = same.cancel_flag();
+            let (waited, ()) = tokio::join!(
+                tokio::time::timeout(
+                    Duration::from_secs(2),
+                    run("1.21.1", "21.1.200", same.clone()),
+                ),
+                async {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            );
+            let stopped = waited.expect("Cancel did not reach an install waiting its turn");
+            assert!(matches!(stopped, Err(Error::Cancelled)), "{:?}", stopped.err());
+        };
+        tokio::select! {
+            _ = run("1.21.1", "21.1.248", Progress::silent("first")) => {
+                panic!("the patch step returned, so nothing was waited for")
+            }
+            () = rest => {}
+        }
+        let stages: Vec<_> = seen.events().into_iter().map(|(_, e)| e["stage"].clone()).collect();
+        assert_eq!(stages, ["Waiting for another 1.21.1 install"]);
     }
 }
