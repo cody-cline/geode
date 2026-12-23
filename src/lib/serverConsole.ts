@@ -10,12 +10,17 @@ import type { CommandNode, ServerLine } from "./types";
  * [03:52:13] [Server thread/INFO]: Done (5.123s)! For help, type "help"
  * ```
  *
+ * Paper's console leaves the thread out and puts the level in with the time,
+ * `[03:52:13 INFO]: Done`, and Velocity's does the same.
+ *
  * Forge and NeoForge put a longer thread name in the same slot, and some lines
  * have no prefix at all — a stack trace continuation, or anything a mod writes
  * straight to stdout. Those come back as message-only, which is the honest
  * answer rather than forcing them into a shape they do not have.
  */
 const PREFIXED = /^\[([^\]]+)\]\s*\[([^\]]*?)\/([A-Z]+)\]:?\s?(.*)$/;
+/** Held to a time of day, or a plugin that prints `[Shop SALE]` has a level. */
+const SHORT = /^\[(\d{1,2}:\d{2}:\d{2}) ([A-Z]+)\]:?\s?(.*)$/;
 
 export interface ParsedLine {
   time?: string;
@@ -27,6 +32,11 @@ export interface ParsedLine {
 export function parseLine(entry: ServerLine): ParsedLine {
   const match = PREFIXED.exec(entry.line);
   if (!match) {
+    const short = SHORT.exec(entry.line);
+    if (short) {
+      const [, time, rawLevel, message] = short;
+      return { time, level: normaliseLevel(rawLevel), message };
+    }
     // stderr is a level in its own right: a JVM crash arrives there with no
     // prefix at all, and colouring it like ordinary output would bury it.
     return { level: entry.stream === "err" ? "error" : "info", message: entry.line };
