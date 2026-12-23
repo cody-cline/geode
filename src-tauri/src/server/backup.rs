@@ -661,6 +661,9 @@ mod tests {
         let started = start().await;
         let in_flight = !job.is_finished();
         let archived = create(&paths, &servers, &id, &Progress::silent("test")).await;
+        // Asked by the claim and not by a second restore, which let through
+        // would block on the pipe as well.
+        let twice = servers.claim_restore(&id).map(drop);
 
         // Opened both ways because that never waits, and before anything is
         // asserted: a panic with the restore still blocked on the pipe would
@@ -673,6 +676,8 @@ mod tests {
         assert!(said.starts_with("Wait for the backup to finish being restored"), "{said}");
         let said = archived.expect_err("archived half a world").to_string();
         assert!(said.starts_with("Wait for the backup being restored"), "{said}");
+        let said = twice.expect_err("two restores at once").to_string();
+        assert_eq!(said, "a backup of this server is already being restored");
         assert_eq!(list(&paths, &id).await.unwrap().len(), 1);
 
         // Then the server goes, as far as one with no jar ever gets.

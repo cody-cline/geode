@@ -302,9 +302,10 @@ fn exit_would_interrupt(state: &AppState) -> Option<String> {
         return None;
     }
     // Asked of the registry and not inferred from the sentence above: only a
-    // server with a process has a world open to lose. A server part-way
-    // through starting is in that list too, and has not written a region file
-    // yet.
+    // server with a process can be killed partway through saving its world. A
+    // server part-way through starting is in that list too, and has not
+    // written a region file yet. One being restored is having its world
+    // written, but from a backup that is still there to put back again.
     Some(warning(&what, !state.servers.running_ids().is_empty()))
 }
 

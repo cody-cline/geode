@@ -1212,6 +1212,7 @@ pub async fn delete(
             ))
         })?;
 
+    progress.stage("Deleting the world", 0).await;
     tokio::fs::remove_dir_all(&dir)
         .await
         .ctx("deleting this world")?;
@@ -2264,7 +2265,8 @@ mod tests {
     /// it opened the world being read — a torn archive reported as a success,
     /// and for a delete, that archive as the only copy of what was then
     /// removed. Every operation that reports progress is played over here,
-    /// from inside its own progress, as it starts and as it ends.
+    /// from inside its own progress, as each stage of it begins — which for a
+    /// delete is once before the archive and once before the world goes.
     #[tokio::test]
     async fn the_game_cannot_be_started_while_a_world_is_being_worked_on() {
         let scratch = Scratch::new("worlds-play-during");
@@ -2295,6 +2297,7 @@ mod tests {
             "Backing up the world",
             "Restoring the world",
             "Importing the world",
+            "Deleting the world",
         ] {
             assert!(
                 told.iter().any(|(during, _)| during == stage),
@@ -2307,6 +2310,40 @@ mod tests {
                 "Play during \"{stage}\" was answered: {said}"
             );
         }
+    }
+
+    /// The world a copy is making is held as well as the one it is a copy of.
+    /// It is listed from its first file, so until the last one lands there is
+    /// half a world there to back up as though it were whole.
+    #[tokio::test]
+    async fn the_world_a_copy_is_making_is_held_until_it_is_whole() {
+        struct ReachesForIt {
+            games: GameRegistry,
+            got_it: std::sync::Mutex<Vec<bool>>,
+        }
+        impl crate::events::Events for ReachesForIt {
+            fn emit(&self, _topic: &str, _payload: serde_json::Value) {
+                let got_it = self.games.hold("survival", Some("Copy")).is_some();
+                self.got_it.lock().unwrap().push(got_it);
+            }
+        }
+
+        let scratch = Scratch::new("worlds-arriving");
+        let paths = scratch.paths.clone();
+        world(&paths, "survival", "world", "Home", 1_700_000_000_000).await;
+        let games = GameRegistry::default();
+        let other = std::sync::Arc::new(ReachesForIt {
+            games: games.clone(),
+            got_it: Default::default(),
+        });
+
+        let progress = Progress::new(other.clone(), "test");
+        copy(&paths, &games, "survival", "world", "Copy", &progress).await.unwrap();
+        let got_it = other.got_it.lock().unwrap().clone();
+        assert!(!got_it.is_empty(), "the copy said nothing, so this proves nothing");
+        assert!(!got_it.contains(&true), "taken while it was still arriving: {got_it:?}");
+
+        back_up(&paths, &games, "survival", "Copy", &quiet()).await.expect("it is whole now");
     }
 
     /// Being refused is not the same as the work it was refused for failing.
