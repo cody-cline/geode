@@ -205,7 +205,7 @@ fn refused(source: &PackSource, refusals: &[Refusal]) -> Error {
         // private, or a host that serves an interstitial before the file.
         _ => Error::msg(format!(
             "{host} served a web page instead of the pack. The file may no longer be shared. \
-             Open the link in your browser: if it downloads, use Add instance → Import a pack; \
+             Open the link in your browser: if it downloads, use New instance → Import modpack; \
              if not, ask whoever sent it for a fresh link."
         )),
     }
@@ -634,7 +634,8 @@ mod tests {
         // it in a browser, because that is what distinguishes a share that
         // went private from a host that is simply down.
         let said = refused(&elsewhere, &[Refusal::Page]).to_string();
-        assert!(said.contains("Import a pack"), "{said}");
+        // Named exactly as the controls are, or there is nothing to find.
+        assert!(said.contains("New instance → Import modpack"), "{said}");
 
         // One of them answered with a page, but the other never finished. The
         // connection is what to say, not the page.
@@ -651,7 +652,7 @@ mod tests {
             let said = refused(&elsewhere, &refusals).to_string();
             assert!(said.contains("was interrupted"), "{said}");
             assert!(said.contains("connection reset"), "{said}");
-            assert!(!said.contains("Import a pack"), "{said}");
+            assert!(!said.contains("Import modpack"), "{said}");
         }
 
         // Gone, or not shared any more: only the sender can fix it.
