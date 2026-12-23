@@ -193,8 +193,10 @@ fn key_shape_hint(key: &str) -> String {
             }
         );
     }
-    "The length and prefix are both correct, so the value itself is being \
-     refused — regenerate it at console.curseforge.com. If `config.json` \
+    // What somebody playing reads, since the built-in key is this shape. They
+    // have no key of their own to regenerate, so it must not tell them to.
+    "The length and prefix are both correct, so CurseForge is refusing the \
+     key itself. A newer Geode may come with one that works. If `config.json` \
      holds a `curseforgeApiKey`, that saved value is the one being used, \
      whatever this build was compiled with."
         .into()
@@ -232,111 +234,9 @@ fn key_charset_problem(key: &str) -> Option<String> {
     None
 }
 
-/// A description of a key safe to show on screen: the fixed bcrypt prefix,
-/// which carries no secret, plus the length. Enough to spot a truncated or
-/// padded key without ever displaying the value.
-pub fn fingerprint(key: &str) -> String {
-    let prefix: String = key.chars().take(7).collect();
-    format!("{prefix}… · {} characters", key.chars().count())
-}
-
 #[derive(Debug, Deserialize)]
 struct Envelope<T> {
     data: T,
-}
-
-/// What a key check found. Reported verbatim so a surprising status is visible
-/// rather than flattened into "something went wrong".
-#[derive(Debug, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct KeyCheck {
-    pub ok: bool,
-    pub status: u16,
-    pub message: String,
-    /// Where the key came from, so a stale saved key shadowing a compiled-in
-    /// one is visible rather than baffling.
-    pub source: String,
-    /// Safe-to-display shape summary; never the key itself.
-    pub fingerprint: String,
-}
-
-/// Make one cheap request to see whether a key works.
-pub async fn check_key(client: &reqwest::Client, api_key: &str, source: &str) -> KeyCheck {
-    check_key_at(client, API, api_key, source).await
-}
-
-/// The body of [`check_key`], with the base URL injectable so the request it
-/// builds can be inspected on the wire by a test.
-pub async fn check_key_at(
-    client: &reqwest::Client,
-    base: &str,
-    api_key: &str,
-    source: &str,
-) -> KeyCheck {
-    let url = format!("{base}/mods/search?gameId={MINECRAFT_GAME_ID}&classId=6&pageSize=1");
-    let source = source.to_string();
-    let fingerprint = fingerprint(api_key);
-
-    let resp = match client
-        .get(&url)
-        .header("x-api-key", api_key)
-        .header("Accept", "application/json")
-        .send()
-        .await
-    {
-        Ok(r) => r,
-        Err(e) => {
-            return KeyCheck {
-                ok: false,
-                status: 0,
-                message: format!("Could not reach CurseForge: {e}"),
-                source,
-                fingerprint,
-            }
-        }
-    };
-
-    let status = resp.status();
-    if status.is_success() {
-        return KeyCheck {
-            ok: true,
-            status: status.as_u16(),
-            message: "Key works — CurseForge is enabled.".into(),
-            source,
-            fingerprint,
-        };
-    }
-
-    // Quote CurseForge rather than paraphrasing it: their body distinguishes a
-    // missing key from a rejected one, and any wording we invent can only lose
-    // information.
-    let body = resp.text().await.unwrap_or_default();
-    let said: String = body.trim().chars().take(200).collect();
-
-    let message = if status == reqwest::StatusCode::UNAUTHORIZED
-        || status == reqwest::StatusCode::FORBIDDEN
-    {
-        let quoted = if said.is_empty() {
-            String::new()
-        } else {
-            format!(" CurseForge said: \u{201c}{said}\u{201d}.")
-        };
-        format!("Rejected ({status}).{quoted} {}", key_shape_hint(api_key))
-    } else if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        "Rate limited — the key may be fine, try again shortly.".into()
-    } else if said.is_empty() {
-        format!("CurseForge returned HTTP {status}.")
-    } else {
-        format!("CurseForge returned HTTP {status}: \u{201c}{said}\u{201d}.")
-    };
-
-    KeyCheck {
-        ok: false,
-        status: status.as_u16(),
-        message,
-        source,
-        fingerprint,
-    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -565,9 +465,8 @@ pub async fn projects_by_ids(
     projects_by_ids_at(client, API, ids, api_key).await
 }
 
-/// The same, against a given base URL. Injectable for the reason
-/// [`check_key_at`] is: a test serves the answers itself rather than reaching
-/// the real API with a key no test has.
+/// The same, against a given base URL. Injectable so a test can serve the
+/// answers itself rather than reach the real API with a key no test has.
 pub async fn projects_by_ids_at(
     client: &reqwest::Client,
     base: &str,
@@ -896,7 +795,7 @@ pub async fn match_fingerprints(
 
 /// The same, against a given base URL.
 ///
-/// Injectable for the same reason [`check_key_at`] is: the wire form below is
+/// Injectable for the same reason [`projects_by_ids_at`] is: the wire form below is
 /// the one claim in this file with no primary source behind it, so a test
 /// serves the request itself rather than trusting it by eye, and no test ever
 /// reaches the real API.
@@ -1166,15 +1065,6 @@ mod tests {
     fn clean_key_has_no_charset_problem() {
         let key = format!("$2a$10${}", "aB3./".repeat(10) + "aaa");
         assert!(key_charset_problem(&key).is_none());
-    }
-
-    #[test]
-    fn fingerprint_hides_the_secret() {
-        let key = format!("$2a$10${}", "s".repeat(53));
-        let fp = fingerprint(&key);
-        assert!(fp.starts_with("$2a$10$"), "{fp}");
-        assert!(fp.contains("60 characters"), "{fp}");
-        assert!(!fp.contains(&"s".repeat(10)), "payload leaked: {fp}");
     }
 
     #[test]

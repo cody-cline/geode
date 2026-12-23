@@ -55,9 +55,41 @@ use crate::paths::Paths;
 #[cfg(feature = "desktop")]
 use crate::state::AppState;
 
+/// The files the window may load straight off this machine: the pictures
+/// people gave their instances and servers, and nothing beside them.
+///
+/// The asset protocol serves anything its scope allows, whatever it is, and
+/// for a long time that was all of `GEODE_HOME`: `accounts.json` and
+/// `hosts.json` with their tokens, and `config.json` with the key that
+/// `Config::redacted` takes such care never to send. Only the CSP's
+/// `connect-src` stood between those and a script in the window. A folder
+/// beside `media/` is no better a thing to open, since a server's holds the
+/// password it is shared with, so this names the pictures themselves. That
+/// takes a glob, and `Scope::allow_directory` only takes a folder, so it goes
+/// in through the config.
+///
+/// Written over `tauri.conf.json`'s own list rather than added to it: that
+/// file cannot know about `GEODE_HOME`, and what it said was a guess.
+#[cfg(feature = "desktop")]
+fn picture_scope(paths: &Paths) -> tauri::utils::config::FsScope {
+    // Escaped, or a data folder with a bracket in its name is a pattern
+    // that matches some other folder.
+    let paths = Paths {
+        root: tauri::scope::fs::Pattern::escape(&paths.root.to_string_lossy()).into(),
+    };
+    tauri::utils::config::FsScope::AllowedPaths(vec![
+        paths.instance_media("*").join("*"),
+        paths.server_media("*").join("*"),
+    ])
+}
+
 #[cfg(feature = "desktop")]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let paths = Paths::new();
+    let mut context = tauri::generate_context!();
+    context.config_mut().app.security.asset_protocol.scope = picture_scope(&paths);
+
     let mut builder = tauri::Builder::default()
         // First, before any other plugin starts anything: a second Geode, run
         // by the OS to open a `geode://` link, hands its arguments to this one
@@ -102,17 +134,7 @@ pub fn run() {
     }
 
     builder
-        .setup(|app| {
-            let paths = Paths::new();
-
-            // Let the webview load images out of Geode's own data directory.
-            // The scope in tauri.conf.json is a guess at where that is — it
-            // cannot know about GEODE_HOME, and its platform globs do not all
-            // match what `dirs::data_dir` returns. This is the real path.
-            if let Err(e) = app.asset_protocol_scope().allow_directory(&paths.root, true) {
-                eprintln!("geode: could not allow images from the data directory: {e}");
-            }
-
+        .setup(move |app| {
             // Config has to exist before the first command lands, and `setup`
             // is synchronous, so block just for this one read.
             let config = tauri::async_runtime::block_on(async {
@@ -347,7 +369,7 @@ pub fn run() {
             commands::import_pack_stage,
             deeplink::take_pending_join,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building Geode")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
@@ -356,4 +378,46 @@ pub fn run() {
                 tray::teardown(app);
             }
         });
+}
+
+#[cfg(all(test, feature = "desktop"))]
+mod tests {
+    use super::*;
+    use tauri::scope::fs::Pattern;
+
+    /// Whether the window could load this file. More willing than Tauri, which
+    /// also stops `*` at a separator, so a refusal here is a refusal there.
+    fn served(paths: &Paths, file: std::path::PathBuf) -> bool {
+        picture_scope(paths)
+            .allowed_paths()
+            .iter()
+            .any(|glob| Pattern::new(&glob.to_string_lossy()).unwrap().matches_path(&file))
+    }
+
+    #[test]
+    fn the_window_can_load_pictures_and_no_secret() {
+        // The brackets are a real folder name and a character class at once.
+        for root in ["/home/me/.local/share/geode", "/mnt/games [old]/geode"] {
+            let paths = Paths { root: root.into() };
+
+            for picture in [
+                paths.instance_media("survival").join("icon.png"),
+                paths.server_media("smp").join("banner.webp"),
+            ] {
+                assert!(served(&paths, picture.clone()), "{} is not shown", picture.display());
+            }
+
+            for secret in [
+                paths.accounts_file(),
+                paths.hosts_file(),
+                paths.config_file(),
+                paths.share_dir().join("key.pem"),
+                paths.instance("survival").join("instance.json"),
+                paths.server("smp").join("share.json"),
+                paths.server("smp").join("run").join("server.properties"),
+            ] {
+                assert!(!served(&paths, secret.clone()), "{} is served", secret.display());
+            }
+        }
+    }
 }

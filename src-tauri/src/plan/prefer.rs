@@ -4,8 +4,8 @@
 //! whatever route it arrived by. Mods copied out of a CurseForge pack are the
 //! case that makes this matter: the manifest identifies them by numeric id, so
 //! without this they stay CurseForge entries, and everything downstream —
-//! resolving which versions exist, and installing them — would need the user's
-//! API key for mods that are sitting on Modrinth needing no key at all.
+//! resolving which versions exist, and installing them — would need a
+//! CurseForge API key for mods that are sitting on Modrinth needing no key.
 //!
 //! Matching reuses [`crate::providers::identity_key`], the same normalised
 //! slug-then-name rule search already uses to fold the two platforms' listings
@@ -246,8 +246,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_plan_with_no_curseforge_mods_needs_no_lookups() {
-        // No network is available in a unit test, so this passing at all is the
-        // assertion: nothing was fetched.
         let mut mods = vec![PlanMod {
             provider: "modrinth".into(),
             project_id: "AANobbMI".into(),
@@ -255,7 +253,15 @@ mod tests {
             slug: Some("sodium".into()),
             icon_url: None,
         }];
-        prefer_modrinth(&crate::net::client(), &mut mods, &TwinCache::new()).await;
-        assert_eq!(mods[0].provider, "modrinth");
+        let before = mods.clone();
+        let cache = TwinCache::new();
+        prefer_modrinth(&crate::net::client(), &mut mods, &cache).await;
+        assert_eq!(mods, before);
+        // Every lookup leaves its answer here, a failed one included, so an
+        // empty cache is what says nothing was asked.
+        assert!(
+            cache.inner.read().await.is_empty(),
+            "a mod already on Modrinth was looked up there"
+        );
     }
 }

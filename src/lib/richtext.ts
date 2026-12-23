@@ -28,31 +28,86 @@ function escapeHtml(s: string): string {
 /**
  * Elements that never survive a provider's markup, whatever they hold.
  *
- * The four SMIL names at the end are there because the attribute loop in
- * `sanitize` keys on an attribute's *name*, and SMIL sets a URL from an
- * attribute nobody thinks to look at:
- * `<animate attributeName="href" values="javascript:…">` inside an `<svg><a>`
- * leaves the anchor's own `href` empty and its animated value set to the
- * payload. A description has no use for SMIL, so the elements go rather than
- * every attribute that might name another one being chased.
+ * The last four are not dangerous by name, and each one was a way past the
+ * rest of this file:
+ *
+ * - `svg` and `math` parse by different rules from the HTML around them. SMIL
+ *   inside an SVG sets a URL from an attribute nobody thinks to look at
+ *   (`<animate attributeName="href" values="javascript:…">`), and an SVG `<a>`
+ *   is not the `A` that gets `target="_blank"` below, so clicking one took
+ *   this window itself to the author's page.
+ * - `noscript` parses one way here, where scripting is off, and another way
+ *   when the result is put in the document, where it is on. Markup hidden in a
+ *   comment inside one came back as real elements after `sanitize` had
+ *   finished with it.
+ * - `<dialog open>` is laid out by the browser against the nearest positioned
+ *   ancestor, which is the backdrop over the whole window.
+ *
+ * None of the four turned up in 150 real descriptions from the two platforms.
  */
 export const DROPPED_ELEMENTS =
   "script, style, iframe, object, embed, form, link, meta, base, " +
-  "animate, animateMotion, animateTransform, set";
+  "svg, math, noscript, dialog";
 
 /**
- * Whether an attribute goes on its name alone, whatever its value says.
+ * The attributes a description may keep: where a link goes, which picture is
+ * shown, and the plain-HTML layout these descriptions are written in.
+ * `checked` and `disabled` are a Markdown task list: without them every item
+ * reads as not done, and its box can be ticked.
  *
- * `on*` is every event handler. `style` is here because this window's CSP
- * allows inline style and nothing in `.prose` creates a containing block, so
- * `style="position:fixed;inset:0;z-index:99999"` out of a mod description drew
- * author-chosen content over the whole app frame with no boundary showing it
- * was not Geode. Nothing in a description needs it — `.prose` styles every tag
- * these descriptions use.
+ * An allowlist, because the denylist this replaced named `on*` and `style` and
+ * a mod description could still draw over the whole window without either.
+ * `class` borrows this app's own stylesheet, whose `position: fixed` classes
+ * have the same names in every copy of a release. `popover` puts an element
+ * above everything else in the window. `name="createElement"` on an image
+ * replaces `document.createElement`, and then React cannot draw at all.
  */
+const KEPT_ATTRIBUTES = new Set([
+  "href",
+  "src",
+  "alt",
+  "title",
+  "width",
+  "height",
+  "align",
+  "valign",
+  "colspan",
+  "rowspan",
+  "start",
+  "type",
+  "value",
+  "checked",
+  "disabled",
+  "open",
+  "color",
+  "size",
+  "dir",
+  "lang",
+]);
+
+/** Whether an attribute goes on its name alone, whatever its value says. */
 export function attributeDropped(name: string): boolean {
-  const lower = name.toLowerCase();
-  return lower.startsWith("on") || lower === "style";
+  return !KEPT_ATTRIBUTES.has(name.toLowerCase());
+}
+
+/**
+ * Where a link really goes, for the ones CurseForge has wrapped.
+ *
+ * CurseForge rewrites every link out of a description to its own redirect
+ * page, `/linkout?remoteUrl=…`, with the address percent-encoded twice. That
+ * is relative to their site, so here it resolves to nothing and `urlAllowed`
+ * refuses it — which left nearly every link in a CurseForge description
+ * underlined and dead. The address inside is what the author wrote, and it is
+ * judged by `urlAllowed` like any other.
+ */
+export function linkTarget(href: string): string {
+  const wrapped = /^\/linkout\?remoteUrl=([^&#]+)/i.exec(href);
+  if (!wrapped) return href;
+  try {
+    return decodeURIComponent(decodeURIComponent(wrapped[1]));
+  } catch {
+    return href;
+  }
 }
 
 /**
@@ -93,7 +148,7 @@ export function urlAllowed(value: string, base: string): boolean {
  *
  * This is HTML written by third-party authors, so it is treated as untrusted:
  * parse it detached from the document, drop every `DROPPED_ELEMENTS` element,
- * every attribute `attributeDropped` names, and every URL `urlAllowed`
+ * every attribute not in `KEPT_ATTRIBUTES`, and every URL `urlAllowed`
  * refuses.
  *
  * That is a description of what it does, not a claim that it is enough. It is
@@ -113,13 +168,12 @@ export function sanitize(html: string): string {
   doc.querySelectorAll("*").forEach((el) => {
     for (const attr of [...el.attributes]) {
       const name = attr.name.toLowerCase();
-      if (attributeDropped(attr.name)) {
+      if (attributeDropped(name)) {
         el.removeAttribute(attr.name);
-      } else if (
-        (name === "href" || name === "src" || name === "xlink:href") &&
-        !urlAllowed(attr.value, document.baseURI)
-      ) {
-        el.removeAttribute(attr.name);
+      } else if (name === "href" || name === "src") {
+        const url = linkTarget(attr.value);
+        if (urlAllowed(url, document.baseURI)) el.setAttribute(attr.name, url);
+        else el.removeAttribute(attr.name);
       }
     }
     if (el.tagName === "A") {

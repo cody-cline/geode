@@ -530,23 +530,29 @@ mod tests {
         }
     }
 
-    /// `requireSignedVersion` and the signer that records one have to move
-    /// together, and this is the only place that can hold them to each other.
+    /// `requireSignedVersion`, the signer that records one and the plugin that
+    /// reads the flag have to move together, and this is the only place that
+    /// can hold them to each other.
     ///
     /// `latest.json` is not signed; the signature covers the artefact alone.
-    /// Without this flag the plugin's `verify_signed_version` returns early
-    /// and never compares the version a manifest announces against the version
-    /// the signature was made for — so anyone who can serve that file can
-    /// announce 9.9.9 over the url and signature of a genuine old release and
-    /// walk somebody backwards onto a build they already left, with no key at
-    /// all. `Ignored::NotNewer` does not stop that: it only ever sees the
-    /// string the manifest chose.
+    /// A signature that records the version it was made for is compared
+    /// against the one the manifest announces whatever this flag says. One
+    /// that records none is waved through unless the flag is on — so anyone
+    /// who can serve that file could announce 9.9.9 over the url and signature
+    /// of a genuine release signed without one, and walk somebody backwards
+    /// onto a build they already left, with no key at all.
+    /// `Ignored::NotNewer` does not stop that: it only ever sees the string
+    /// the manifest chose.
     ///
     /// The flag alone is not enough either, and is actively worse: against a
     /// signer that records no version every update fails instead. The Tauri
     /// CLI began writing `version:` into the signature's trusted comment in
     /// 2.12.0, and the release job runs `npm ci`, so the lockfile is what
     /// decides which signer cuts a release.
+    ///
+    /// And a plugin too old to know the key ignores it without a word, because
+    /// its config does not refuse unknown fields. `Cargo.toml` asks for any 2,
+    /// so what holds that one is `Cargo.lock`.
     #[test]
     fn the_signed_version_check_is_on_and_the_pinned_signer_records_one() {
         let config: serde_json::Value =
@@ -572,6 +578,18 @@ mod tests {
             "the pinned Tauri CLI is {pinned}, which signs with a trusted comment of \
              `timestamp:…\tfile:…` and no `version:` — every update would fail the check \
              above. {records_signed_version} is the first that records one."
+        );
+
+        let locked = include_str!("../Cargo.lock")
+            .split_once("name = \"tauri-plugin-updater\"\nversion = \"")
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .map(|(version, _)| Version::parse(version).expect("a semver version"))
+            .expect("the lockfile pins tauri-plugin-updater");
+        let reads_the_flag = Version::parse("2.12.0").unwrap();
+        assert!(
+            locked >= reads_the_flag,
+            "the locked updater plugin is {locked}, which does not know \
+             `requireSignedVersion` and ignores it in silence, so the check above is off"
         );
     }
 }

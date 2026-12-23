@@ -5,7 +5,7 @@
 //! the real request builder at it, and reads the raw bytes off the socket. The
 //! key here is fake and nothing leaves the machine.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 
 const FAKE_KEY: &str = "$2a$10$Abc./123Abc./123Abc./123Abc./123Abc./123Abc./123Abc./";
@@ -35,9 +35,18 @@ async fn api_key_header_survives_dollar_signs() {
             }
             headers.push(line.trim_end().to_string());
         }
-        let mut stream = stream;
+        // The body is read before anything is answered: a socket closed with
+        // bytes still unread is reset, and the answer can be lost with it.
+        let length = headers
+            .iter()
+            .filter_map(|h| h.split_once(':'))
+            .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+            .and_then(|(_, value)| value.trim().parse().ok())
+            .unwrap_or(0);
+        let _ = reader.read_exact(&mut vec![0; length]);
+        let mut stream = &stream;
         let _ = stream.write_all(
-            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 22\r\n\r\n{\"data\":[],\"pagination\":{}}",
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"data\":[]}",
         );
         headers
     });
@@ -45,7 +54,7 @@ async fn api_key_header_survives_dollar_signs() {
     let client = geode_lib::net::client();
     let base = format!("http://{addr}/v1");
     let result =
-        geode_lib::providers::curseforge::check_key_at(&client, &base, FAKE_KEY, "test").await;
+        geode_lib::providers::curseforge::projects_by_ids_at(&client, &base, &[1], FAKE_KEY).await;
 
     let headers = captured.join().expect("listener thread");
 
@@ -73,13 +82,5 @@ async fn api_key_header_survives_dollar_signs() {
 
     // A 200 from the stub must be reported as success, so a real 403 is
     // genuinely CurseForge's verdict and not our own parsing.
-    assert!(result.ok, "stubbed 200 should read as success: {result:?}");
-    assert_eq!(result.status, 200);
-
-    // The fingerprint must never carry the payload.
-    assert!(
-        !result.fingerprint.contains("Abc./123"),
-        "{}",
-        result.fingerprint
-    );
+    assert!(result.is_ok(), "stubbed 200 should read as success: {result:?}");
 }

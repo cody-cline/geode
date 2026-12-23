@@ -788,7 +788,7 @@ pub async fn import_into(
 /// [`Overrides::replace`], which is the behaviour this had before there was
 /// anything to decide.
 ///
-/// Injectable for the reason `curseforge::check_key_at` and
+/// Injectable for the reason `curseforge::projects_by_ids_at` and
 /// `curseforge::match_fingerprints_at` are: what a CurseForge import does is
 /// decided entirely by what it asks and what it makes of the answer, so a test
 /// serves those answers itself rather than reaching the real APIs with a key
