@@ -8750,8 +8750,14 @@ mod tests {
     /// does: the choice, and the snapshot of what is published that the choice
     /// takes with it.
     async fn keep_in_sync(paths: &Paths, id: &str) {
+        let before = crate::server::share::load(paths, id)
+            .await
+            .unwrap()
+            .expect("a shared server")
+            .settings
+            .at;
         choose_config(paths, id, Policy::Merge).await;
-        crate::settings::push::publish_all(paths, id).await.unwrap();
+        crate::settings::push::publish_all(paths, id, before).await.unwrap();
     }
 
     /// Press Review and send everything it found, which is what an admin who

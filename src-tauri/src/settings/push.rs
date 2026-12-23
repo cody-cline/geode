@@ -101,18 +101,20 @@ pub struct Wanted {
 /// exactly what players have, which is what a baseline means.
 ///
 /// Which files those are is read off the behaviour's own push number: a path
-/// whose choice was stamped with the push this share is at is a path that
-/// became [`Policy::Merge`] in the change just saved, and nothing else is
-/// touched. That is what keeps the one hazard away — re-taking the snapshot of
-/// a file the admin has unpushed edits in would make those edits the baseline
-/// and lose them without a word — while still letting one call cover a folder
-/// chosen whole and a single file picked out of it.
+/// whose choice was stamped after `since`, the push this share was at before
+/// the change just saved, became [`Policy::Merge`] in that change, and nothing
+/// else is touched. Everything after it and not only the newest, because one
+/// save stamps each choice in it with a push of its own. That is what keeps the
+/// one hazard away — re-taking the snapshot of a file the admin has unpushed
+/// edits in would make those edits the baseline and lose them without a word —
+/// while still letting one call cover a folder chosen whole and every file
+/// picked out of it.
 ///
 /// Only the files this server's pack actually carries, because those are the
 /// only ones players have: a settings file nobody is sent is a file nothing
 /// can be pushed out of, and a baseline for it would be a comparison against
 /// a copy that reached nobody.
-pub async fn publish_all(paths: &Paths, id: &str) -> Result<()> {
+pub async fn publish_all(paths: &Paths, id: &str, since: u32) -> Result<()> {
     let Some(share) = crate::server::share::load(paths, id).await? else {
         return Ok(());
     };
@@ -120,7 +122,7 @@ pub async fn publish_all(paths: &Paths, id: &str) -> Result<()> {
         let just_chosen = share
             .settings
             .covering(&row.rel)
-            .is_some_and(|named| named.from == share.settings.at);
+            .is_some_and(|named| named.from > since);
         if row.sent && row.policy == Policy::Merge && just_chosen {
             snapshot(paths, id, &row.rel).await?;
         }
@@ -372,19 +374,20 @@ mod tests {
     use crate::server::share::ServerShare;
     use crate::server::{Server, ServerKind};
 
-    /// A shared server with a `config/` folder holding the files named, and
-    /// the whole folder kept in sync.
-    async fn kept_in_sync(tag: &str, files: &[(&str, &str)]) -> (Scratch, Server) {
+    /// A shared server holding the settings files named, with nothing chosen
+    /// for any of them.
+    async fn shared_with(tag: &str, files: &[(&str, &str)]) -> (Scratch, Server) {
         let scratch = Scratch::new(&format!("push-{tag}"));
         let paths = scratch.paths.clone();
         let mut server = Server::new("Survival".into(), ServerKind::Fabric, "1.21.1".into());
         server.id = format!("push-{tag}");
         let run = paths.server_run(&server.id);
-        tokio::fs::create_dir_all(run.join("config")).await.unwrap();
         for (rel, text) in files {
-            tokio::fs::write(run.join(rel), text).await.unwrap();
+            let path = run.join(rel);
+            tokio::fs::create_dir_all(path.parent().unwrap()).await.unwrap();
+            tokio::fs::write(path, text).await.unwrap();
         }
-        let mut share = ServerShare {
+        let share = ServerShare {
             code: crate::share::code::Code::generate(),
             include_config: true,
             settings: Default::default(),
@@ -393,11 +396,24 @@ mod tests {
             shared: true,
             forbidden: Vec::new(),
         };
-        share.settings.choose("config", Policy::Merge);
         crate::server::share::save(&paths, &server.id, &share)
             .await
             .unwrap();
-        publish_all(&paths, &server.id).await.unwrap();
+        (scratch, server)
+    }
+
+    /// The same, with the whole `config/` folder kept in sync.
+    async fn kept_in_sync(tag: &str, files: &[(&str, &str)]) -> (Scratch, Server) {
+        let (scratch, server) = shared_with(tag, files).await;
+        let paths = &scratch.paths;
+        let mut share = crate::server::share::load(paths, &server.id)
+            .await
+            .unwrap()
+            .unwrap();
+        let before = share.settings.at;
+        share.settings.choose("config", Policy::Merge);
+        crate::server::share::save(paths, &server.id, &share).await.unwrap();
+        publish_all(paths, &server.id, before).await.unwrap();
         (scratch, server)
     }
 
@@ -676,11 +692,12 @@ mod tests {
 
     /// Pick which of this server's settings files travel, the way the admin's
     /// picker does.
-    async fn pick(paths: &Paths, id: &str, picks: &[(&str, Policy)]) {
+    async fn pick(paths: &Paths, id: &str, picks: &[(&str, Policy)]) -> u32 {
         let mut share = crate::server::share::load(paths, id)
             .await
             .unwrap()
             .expect("a shared server");
+        let before = share.settings.at;
         share
             .pick(
                 &picks
@@ -693,6 +710,7 @@ mod tests {
             )
             .unwrap();
         crate::server::share::save(paths, id, &share).await.unwrap();
+        before
     }
 
     /// A setting can only be pushed out of a file this server sends. The admin
@@ -775,7 +793,7 @@ mod tests {
 
         // A fresh choice for the second file, which moves the push counter —
         // and so is the moment every baseline just chosen is taken.
-        pick(
+        let before = pick(
             &paths,
             &server.id,
             &[
@@ -784,12 +802,57 @@ mod tests {
             ],
         )
         .await;
-        publish_all(&paths, &server.id).await.unwrap();
+        publish_all(&paths, &server.id, before).await.unwrap();
 
         let moved = review(&paths, &server.id).await.unwrap().moved;
         assert_eq!(moved.len(), 1, "{moved:?}");
         assert_eq!(moved[0].path, "config/a.properties");
         assert_eq!(moved[0].was.as_deref(), Some("8"));
         assert_eq!(moved[0].now.as_deref(), Some("12"));
+    }
+
+    /// One save is as many choices as the admin made in it, each stamped with
+    /// a push of its own, and every file it starts keeping in sync needs its
+    /// baseline. Without one, the first Review after an edit takes the edited
+    /// file as the baseline and says nothing has moved, and that edit never
+    /// reaches a player who already has the file.
+    #[tokio::test]
+    async fn every_file_kept_in_sync_by_one_save_can_be_pushed_from() {
+        let beside = [
+            ("config/b.properties", Policy::Merge),
+            ("client-files/options.txt", Policy::ShipOnce),
+            ("client-files/options.txt", Policy::Enforce),
+        ];
+        for (nth, other) in beside.into_iter().enumerate() {
+            let (scratch, server) = shared_with(
+                &format!("one-save-{nth}"),
+                &[
+                    ("config/a.properties", "speed=1\n"),
+                    ("config/b.properties", "speed=1\n"),
+                    ("client-files/options.txt", "speed:1\n"),
+                ],
+            )
+            .await;
+            let paths = scratch.paths.clone();
+            let before = pick(
+                &paths,
+                &server.id,
+                &[("config/a.properties", Policy::Merge), other],
+            )
+            .await;
+            publish_all(&paths, &server.id, before).await.unwrap();
+
+            tokio::fs::write(
+                paths.server_run(&server.id).join("config/a.properties"),
+                "speed=9\n",
+            )
+            .await
+            .unwrap();
+            let moved = review(&paths, &server.id).await.unwrap().moved;
+            assert_eq!(moved.len(), 1, "saved beside {other:?}: {moved:?}");
+            assert_eq!(moved[0].path, "config/a.properties");
+            assert_eq!(moved[0].was.as_deref(), Some("1"));
+            assert_eq!(moved[0].now.as_deref(), Some("9"));
+        }
     }
 }

@@ -5161,7 +5161,7 @@ pub async fn set_server_share_config(
     // what is already in force would make their unpushed edits the baseline
     // and lose them without a word.
     if share.settings.at != before && policy == Some(share::manifest::Policy::Merge) {
-        crate::settings::push::publish_all(&state.paths, &id).await?;
+        crate::settings::push::publish_all(&state.paths, &id, before).await?;
     }
     // A pack already being built or sent was built as the share was, and one
     // with `config/` in it must not keep streaming once config is not sent.
@@ -5206,7 +5206,7 @@ pub async fn set_server_settings_picks(
     share.pick(&picks)?;
     crate::server::share::save(&state.paths, &id, &share).await?;
     if share.settings.at != before {
-        crate::settings::push::publish_all(&state.paths, &id).await?;
+        crate::settings::push::publish_all(&state.paths, &id, before).await?;
     }
     // A pack already being built or sent was built from the picks as they
     // were, and one carrying a file this server no longer sends must not keep
