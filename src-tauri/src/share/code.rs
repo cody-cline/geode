@@ -31,7 +31,9 @@ const LENGTH: usize = 10;
 /// to zero. Written out rather than computed so the surprise is visible.
 const PREFIX: &str = "GE0DE";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Only ever [`LENGTH`] characters of [`ALPHABET`], wherever it came from:
+/// made here, typed, or read back off a disk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Code(String);
 
 impl Code {
@@ -65,7 +67,9 @@ impl Code {
                 'U' => continue, // never emitted; treat as noise rather than fail
                 other => other,
             };
-            if !ALPHABET.contains(&(mapped as u8)) {
+            // Not `as u8`, which keeps the low byte of whatever it is given and
+            // so reads `İ`, U+0130, as `0`.
+            if !u8::try_from(mapped).is_ok_and(|byte| ALPHABET.contains(&byte)) {
                 // A stray letter means this is not a code — a URL, say.
                 return None;
             }
@@ -108,6 +112,17 @@ impl Code {
         let (a, b) = (self.0.as_bytes(), other.0.as_bytes());
         // Both are exactly LENGTH bytes once parsed, so only content can differ.
         a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    }
+}
+
+/// Through [`Code::parse`], because a stored code is not always one Geode wrote
+/// here: `share.json` can be edited by hand, and a moved server's comes from
+/// the other machine. A file holding anything else is reported as unreadable,
+/// the way any other damaged one is.
+impl<'de> Deserialize<'de> for Code {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Code::parse(&text).ok_or_else(|| serde::de::Error::custom("not a share password"))
     }
 }
 
@@ -161,9 +176,33 @@ mod tests {
             "K3VB01NQ7ZEXTRA",              // too long
             "https://example.com/pack.zip", // a URL someone pasted
             "K3VB0-1NQ7!",                  // punctuation
+            // Ten bytes each, of letters whose low byte alone is a code
+            // character: `İ` is U+0130 and `0` is 0x30.
+            "\u{130}\u{130}\u{130}\u{130}\u{130}",
+            "\u{141}\u{141}\u{141}\u{141}\u{141}",
+            "K3VB01NQ\u{130}",
         ] {
             assert!(Code::parse(junk).is_none(), "{junk:?} should not parse");
         }
+    }
+
+    /// A code read off a disk answers to the same rules as one somebody typed.
+    /// `share.json` can be edited by hand, and a moved server's arrives written
+    /// by the machine it came from — and [`Code::display`] cuts a code in two,
+    /// which on anything shorter ends the whole app rather than the one screen.
+    #[test]
+    fn a_stored_code_that_is_not_one_is_refused_when_it_is_read() {
+        for stored in ["", "ABC", "K3VB01NQ7ZEXTRA", "\u{130}\u{130}\u{130}\u{130}\u{130}"] {
+            let json = serde_json::to_string(stored).unwrap();
+            let read = serde_json::from_str::<Code>(&json);
+            assert!(read.is_err(), "{json} was taken for a code: {read:?}");
+        }
+
+        // And what Geode writes still reads back as what it wrote.
+        let code = Code::generate();
+        let json = serde_json::to_string(&code).unwrap();
+        assert_eq!(json, format!("\"{}\"", code.raw()));
+        assert_eq!(serde_json::from_str::<Code>(&json).unwrap(), code);
     }
 
     /// A code is checked against whatever a player's Geode sends, which is
