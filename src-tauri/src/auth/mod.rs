@@ -492,8 +492,11 @@ pub async fn minecraft_session(
         )));
     }
     let login: McLoginResponse = resp.json().await?;
+    // A day is how long these last, and no answer is believed past it. A date
+    // too soon costs a renewal; one too late is a launch with a dead token and
+    // nothing to say so.
     let expires_at =
-        chrono::Utc::now().timestamp().saturating_add(login.expires_in.unwrap_or(86_400));
+        chrono::Utc::now().timestamp() + login.expires_in.unwrap_or(86_400).min(86_400);
 
     // A valid session does not imply a licence — demo and Bedrock-only
     // accounts authenticate fine but have no Java Edition profile. Two things
@@ -794,16 +797,25 @@ mod tests {
         }
     }
 
-    /// The same sum on the token's own lifetime, which is a panic in the build
-    /// people develop against and a date in the past in the one they run.
-    #[test]
-    fn a_token_that_claims_to_last_for_ever_is_not_already_expired() {
-        let tokens = to_msa_tokens(TokenResponse {
-            access_token: "msa".into(),
-            refresh_token: None,
-            expires_in: Some(i64::MAX),
-        });
-        assert!(tokens.expires_at > chrono::Utc::now().timestamp());
+    /// The same sum on the lifetime of the two tokens behind it, which panics in
+    /// the build people develop against. Believing the number is no better: the
+    /// Minecraft token's date is what decides whether a launch renews, and one
+    /// that never comes round is a launch with a dead token every time.
+    #[tokio::test]
+    async fn a_token_that_claims_to_last_for_ever_is_still_renewed() {
+        let scratch = crate::paths::Scratch::new("token-lifetime");
+        let client = upstream::client(&scratch.paths, |path| {
+            let (status, body) = upstream::healthy(path);
+            let ever = i64::MAX.to_string();
+            (status, body.replace("86400", &ever).replace("3600", &ever))
+        })
+        .await;
+
+        let msa = refresh_msa(&client, "geode", "refresh").await.unwrap();
+        let (_, expires_at, _) = minecraft_session(&client, &msa.access_token).await.unwrap();
+
+        let left = expires_at - chrono::Utc::now().timestamp();
+        assert!((1..=86_400).contains(&left), "good for another {left}s");
     }
 
     #[test]
