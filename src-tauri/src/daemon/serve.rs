@@ -9,22 +9,28 @@
 //! it is theirs to choose.
 //!
 //! What it serves is [`super::api`]'s. This file is the part below that: the
-//! accept loop, and the ceilings `share/host.rs` holds itself to on anything a
-//! stranger can make it allocate — a cap on connections being served, checked
-//! before anything is spent on one, and a deadline on reading request headers
-//! so an opened socket that says nothing cannot hold a place. A connection
-//! over the cap is closed unread rather than queued.
+//! accept loop, and the ceilings on anything a stranger can make it allocate.
+//! Those are three of `share/host.rs`'s: a cap on connections being served,
+//! checked before anything is spent on one; a deadline on reading request
+//! headers, so an opened socket that says nothing holds a place for only so
+//! long; and, when every place is held, room made for a newcomer by closing a
+//! connection that has not shown the token, so holding them all keeps nobody
+//! out. Two kinds of its ceilings are not here: the ones that need a server's
+//! share code to mean anything, and its cap on what one address may hold,
+//! which [`Gate::admit`] says why this port goes without.
 
-use std::net::SocketAddr;
-use std::sync::Arc;
+use std::cmp::Reverse;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use hyper_util::rt::{TokioIo, TokioTimer};
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::TcpListener;
-use tokio::sync::{watch, Semaphore};
+use tokio::sync::{watch, Notify};
 
 use crate::error::{Error, Result};
+use crate::share::host::source_of;
 
 use super::{api, Host};
 
@@ -32,7 +38,7 @@ use super::{api, Host};
 ///
 /// A management API has one client, or a handful. The ceiling is not a capacity
 /// plan — it is the number past which somebody opening sockets is doing it on
-/// purpose, and it costs them nothing to find out that it will not work.
+/// purpose. Reaching it does not shut anybody out: see [`Gate::admit`].
 const MAX_CONNECTIONS: usize = 64;
 
 /// How long a connection has to send its request headers.
@@ -42,6 +48,98 @@ const MAX_CONNECTIONS: usize = 64;
 /// it likes. A console socket is past the headers by the time this would
 /// apply, so watching a quiet server is not idling.
 const HEADER_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The connections being served, oldest first. At most [`MAX_CONNECTIONS`], so
+/// a scan of them is cheap.
+#[derive(Default)]
+struct Gate {
+    places: Mutex<Vec<Place>>,
+}
+
+struct Place {
+    source: IpAddr,
+    /// Whether a request on this connection carried the host's token. One that
+    /// did is the admin's, and is never closed to make room for anybody.
+    proven: bool,
+    /// Told when the place is given to a newcomer. Also what tells one place
+    /// from another.
+    cut: Arc<Notify>,
+}
+
+impl Gate {
+    fn lock(&self) -> MutexGuard<'_, Vec<Place>> {
+        self.places.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Let a connection from `peer` in, making room for it when every place is
+    /// held.
+    ///
+    /// What goes is the oldest connection without the token, from whichever
+    /// source holds the most of those. So somebody opening sockets and saying
+    /// nothing closes their own, and an admin on a slow link — whose request
+    /// is still on its way — holds one against that source's many. Nothing
+    /// that has shown the token is taken, however long it runs: a server being
+    /// moved here is one request for an hour. When the token's holder has
+    /// filled every place themselves there is nobody to take from, and the
+    /// newcomer is closed unread.
+    ///
+    /// `share::host` also refuses a source its ninth connection, and that half
+    /// is left out on purpose rather than overlooked. Through a published
+    /// container port, a tunnel or a reverse proxy the admin and everybody
+    /// else arrive as *one* address, so a share small enough to stop a
+    /// stranger would be the admin's share too. `share::host` gets around that
+    /// by exempting loopback and the local network, which is where most of
+    /// what reaches this port comes from: with the same exemption here the cap
+    /// would seldom apply to anybody.
+    fn admit(self: &Arc<Self>, peer: IpAddr) -> Option<Admitted> {
+        let mut places = self.lock();
+        if places.len() >= MAX_CONNECTIONS {
+            let unproven = || places.iter().enumerate().filter(|(_, place)| !place.proven);
+            let (oldest_from_busiest, _) = unproven().max_by_key(|(i, place)| {
+                let held = unproven().filter(|(_, p)| p.source == place.source).count();
+                (held, Reverse(*i))
+            })?;
+            places.remove(oldest_from_busiest).cut.notify_one();
+        }
+        let cut = Arc::new(Notify::new());
+        places.push(Place {
+            source: source_of(peer),
+            proven: false,
+            cut: cut.clone(),
+        });
+        drop(places);
+        Some(Admitted {
+            gate: self.clone(),
+            cut,
+        })
+    }
+}
+
+/// A connection's place at the [`Gate`], given back when it is dropped.
+pub(super) struct Admitted {
+    gate: Arc<Gate>,
+    cut: Arc<Notify>,
+}
+
+impl Admitted {
+    /// A request on this connection carried the host's token.
+    ///
+    /// False when its place has already gone to a newcomer, and then the
+    /// request must not be acted on: this connection is about to be cut, which
+    /// would drop whatever it had started part way through.
+    pub(super) fn prove(&self) -> bool {
+        let mut places = self.gate.lock();
+        let place = places.iter_mut().find(|p| Arc::ptr_eq(&p.cut, &self.cut));
+        place.map(|place| place.proven = true).is_some()
+    }
+}
+
+impl Drop for Admitted {
+    fn drop(&mut self) {
+        // Not there if it was given to a newcomer.
+        self.gate.lock().retain(|p| !Arc::ptr_eq(&p.cut, &self.cut));
+    }
+}
 
 /// A running management listener.
 pub struct Listener {
@@ -62,12 +160,12 @@ impl Listener {
         let local_addr = listener.local_addr()?;
 
         let (stop, mut stopped) = watch::channel(false);
-        let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+        let gate = Arc::new(Gate::default());
         let cut = stop.subscribe();
 
         let task = tokio::spawn(async move {
             loop {
-                let (tcp, _peer) = tokio::select! {
+                let (tcp, peer) = tokio::select! {
                     _ = stopped.changed() => break,
                     accepted = listener.accept() => match accepted {
                         Ok(accepted) => accepted,
@@ -79,21 +177,23 @@ impl Listener {
                         }
                     },
                 };
-                // Over the ceiling: closed unread, before anything is spent on
-                // it. Dropping the socket is the refusal — an answer would
-                // cost the very thing being protected.
-                let Ok(permit) = connections.clone().try_acquire_owned() else {
+                // Over the ceiling with nobody to take a place from: closed
+                // unread, before anything is spent on it. Dropping the socket
+                // is the refusal — an answer would cost the very thing being
+                // protected.
+                let Some(admitted) = gate.admit(peer.ip()) else {
                     continue;
                 };
+                let admitted = Arc::new(admitted);
                 let mut cut = cut.clone();
                 let host = host.clone();
                 tokio::spawn(async move {
-                    let _permit = permit;
+                    let place = admitted.clone();
                     let service = hyper::service::service_fn(move |request| {
-                        let host = host.clone();
+                        let (host, place) = (host.clone(), place.clone());
                         async move {
                             Ok::<_, std::convert::Infallible>(
-                                api::respond(&host, request).await,
+                                api::respond(&host, &place, request).await,
                             )
                         }
                     });
@@ -124,6 +224,8 @@ impl Listener {
                     tokio::select! {
                         _ = served => {}
                         _ = cut.changed() => {}
+                        // Its place was given to a newcomer.
+                        _ = admitted.cut.notified() => {}
                     }
                 });
             }
@@ -340,32 +442,219 @@ pub(super) mod tests {
         listening.stop().await;
     }
 
-    /// The ceiling, from the outside: hold every place with sockets that say
-    /// nothing, and the next one is closed unread rather than queued behind
-    /// them. Then let one go, and the listener is answering again — the cap is
-    /// on connections at once, not on connections ever.
+    /// A connection that never says anything. Its read timeout is set while it
+    /// is certainly open, because macOS refuses the option on one that has been
+    /// reset.
+    fn silent(addr: SocketAddr) -> TcpStream {
+        let socket = TcpStream::connect(addr).expect("the listener is up");
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        socket
+    }
+
+    /// Whether the far end has let go of `socket`, by either of the two ways a
+    /// socket goes: a clean close, or a reset. Waiting out the read timeout is
+    /// the other answer, and is a connection still held.
+    fn let_go(socket: &mut TcpStream) -> bool {
+        !matches!(
+            socket.read(&mut [0u8; 16]),
+            Err(e) if matches!(
+                e.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            )
+        )
+    }
+
+    /// Filling every place with sockets that say nothing keeps nobody out.
+    ///
+    /// It used to: the connection over the ceiling was the one refused, so
+    /// sixty-four silent sockets, opened again every [`HEADER_TIMEOUT`], took
+    /// every route there is — `/health` with them, so the container went
+    /// unhealthy with every world still running. That needs no token, and this
+    /// is the whole of it from the outside.
+    ///
+    /// The second half is that the ceiling is still one. Room was made by
+    /// closing the oldest of them, not by serving one more than there is
+    /// room for.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn only_so_many_connections_are_served_at_once() {
+    async fn a_listener_full_of_silence_still_answers() {
         let scratch = Scratch::new("daemon-ceiling");
         let listening = started(host(&scratch)).await;
 
         let mut held = Vec::new();
         for _ in 0..MAX_CONNECTIONS {
-            held.push(TcpStream::connect(listening.local_addr).expect("within the ceiling"));
+            held.push(silent(listening.local_addr));
         }
-        // Let the accept loop take all of them before asking for one more.
-        tokio::time::sleep(Duration::from_millis(200)).await;
 
         let over = get(listening.local_addr, "/health");
         assert!(
-            over.is_empty(),
-            "a connection over the ceiling should be closed unread, got {over:?}"
+            over.starts_with("HTTP/1.1 200 "),
+            "sockets that say nothing kept a client out, which got {over:?}"
         );
 
-        held.pop();
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        let after = get(listening.local_addr, "/health");
-        assert!(after.starts_with("HTTP/1.1 200 "), "{after}");
+        assert!(
+            let_go(&mut held[0]),
+            "nothing was closed to make room, so there is no ceiling"
+        );
+        // The next to go, had one more gone.
+        held[1]
+            .set_read_timeout(Some(Duration::from_millis(300)))
+            .unwrap();
+        assert!(
+            !let_go(&mut held[1]),
+            "one newcomer cost more than one connection"
+        );
+
+        listening.stop().await;
+    }
+
+    /// Who gives way, where a socket test cannot say it: every connection a
+    /// test can open here comes from one address.
+    #[test]
+    fn room_is_made_by_whoever_holds_the_most_and_never_by_the_token() {
+        let gate = Arc::new(Gate::default());
+        let from = |last: u8| IpAddr::from([203, 0, 113, last]);
+        let gone = |admitted: &Admitted| !admitted.prove();
+
+        // An admin whose request is still on its way, there before the crowd.
+        // Oldest of all, so by age alone it is the one that would go.
+        let slow = gate.admit(from(1)).expect("room");
+        let crowd: Vec<Admitted> = (1..MAX_CONNECTIONS)
+            .map(|_| gate.admit(from(2)).expect("room"))
+            .collect();
+        let newcomer = gate.admit(from(3)).expect("room is made for it");
+        assert_eq!(gate.lock().len(), MAX_CONNECTIONS, "one in, one out");
+        assert!(gone(&crowd[0]), "the crowd's oldest is what should have gone");
+        assert!(!gone(&slow), "a lone connection went before a crowd's");
+
+        // Every place shown the token — which `gone` has just done for two of
+        // them, being how it asks. Now there is nobody to take one from, and
+        // the ceiling is a ceiling.
+        assert!(!gone(&newcomer));
+        for one in &crowd[1..] {
+            assert!(!gone(one), "one newcomer cost more than one connection");
+        }
+        assert!(gate.admit(from(4)).is_none(), "past the ceiling");
+        drop(newcomer);
+        assert!(gate.admit(from(4)).is_some(), "a place given back is a place");
+    }
+
+    /// One IPv6 home can connect from more addresses than there are places here,
+    /// each of them once — which counted by address is a crowd of strangers
+    /// with nothing between them and the oldest connection there is.
+    #[test]
+    fn a_home_connecting_from_many_ipv6_addresses_is_one_crowd() {
+        let gate = Arc::new(Gate::default());
+        let home = |n: u16| IpAddr::from([0x2001, 0xdb8, 2, n, 0, 0, 0, 1]);
+
+        let slow = gate.admit(IpAddr::from([203, 0, 113, 1])).expect("room");
+        let crowd: Vec<Admitted> = (1..MAX_CONNECTIONS)
+            .map(|n| gate.admit(home(n as u16)).expect("room"))
+            .collect();
+        let _newcomer = gate.admit(home(0)).expect("room is made for it");
+        assert!(slow.prove(), "a lone connection went before a home's sixty-three");
+        assert!(!crowd[0].prove(), "the home's oldest is what should have gone");
+    }
+
+    /// A connection can lose its place in the instant before its token is
+    /// read, and is about to be dropped by then — so nothing may be started on
+    /// it. Served here without the cut, because over a real socket which of the
+    /// two comes first is a race.
+    #[tokio::test]
+    async fn a_request_whose_place_has_gone_starts_nothing() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let scratch = Scratch::new("daemon-place-gone");
+        crate::server::create(
+            &scratch.paths,
+            "Survival".into(),
+            crate::server::ServerKind::Paper,
+            "1.21.1".into(),
+        )
+        .await
+        .expect("a scratch directory to write into");
+        let host = host(&scratch);
+
+        let gate = Arc::new(Gate::default());
+        let peer = IpAddr::from([203, 0, 113, 1]);
+        let place = Arc::new(gate.admit(peer).expect("room"));
+        let _crowd: Vec<Admitted> = (0..MAX_CONNECTIONS)
+            .map(|_| gate.admit(peer).expect("room is made for it"))
+            .collect();
+
+        let (mut client, served) = tokio::io::duplex(4096);
+        let service = hyper::service::service_fn(move |request| {
+            let (host, place) = (host.clone(), place.clone());
+            async move {
+                Ok::<_, std::convert::Infallible>(api::respond(&host, &place, request).await)
+            }
+        });
+        tokio::spawn(
+            hyper::server::conn::http1::Builder::new()
+                .serve_connection(TokioIo::new(served), service),
+        );
+        client
+            .write_all(
+                format!(
+                    "DELETE /v1/servers/survival HTTP/1.1\r\nHost: localhost\r\n\
+                     Authorization: Bearer {TOKEN}\r\nConnection: close\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut answer = String::new();
+        client.read_to_string(&mut answer).await.unwrap();
+
+        assert!(answer.starts_with("HTTP/1.1 503 "), "{answer}");
+        assert_eq!(
+            crate::server::list(&scratch.paths).await.unwrap().len(),
+            1,
+            "a server was deleted on a connection that had lost its place"
+        );
+    }
+
+    /// The admin's own connection is never the one closed to make room.
+    ///
+    /// Their app keeps a connection open between requests, and a server on its
+    /// way here is one request that lasts an hour. Both are the *oldest*
+    /// connection by the time somebody starts opening sockets, which without
+    /// the token counting for something is exactly the one that would go.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_connection_that_showed_the_token_is_not_closed_to_make_room() {
+        let scratch = Scratch::new("daemon-proven");
+        let listening = started(host(&scratch)).await;
+        let request = format!(
+            "GET /v1/servers HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {TOKEN}\r\n\r\n"
+        );
+        let ask_again = |socket: &mut TcpStream| {
+            let _ = socket.write_all(request.as_bytes());
+            let mut answer = Vec::new();
+            let mut byte = [0u8; 1];
+            // An empty list ends the answer, on a connection that stays open.
+            while !answer.ends_with(b"\r\n\r\n[]") && matches!(socket.read(&mut byte), Ok(1)) {
+                answer.push(byte[0]);
+            }
+            String::from_utf8_lossy(&answer).to_string()
+        };
+
+        let mut admin = silent(listening.local_addr);
+        let first = ask_again(&mut admin);
+        assert!(first.starts_with("HTTP/1.1 200 "), "{first}");
+
+        // One more than fills it, so somebody has to go.
+        let mut crowd = Vec::new();
+        for _ in 0..MAX_CONNECTIONS {
+            crowd.push(silent(listening.local_addr));
+        }
+        assert!(let_go(&mut crowd[0]), "the listener was never full");
+
+        let after = ask_again(&mut admin);
+        assert!(
+            after.starts_with("HTTP/1.1 200 "),
+            "the admin's connection was closed to make room for a stranger's: {after:?}"
+        );
 
         listening.stop().await;
     }

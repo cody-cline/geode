@@ -16,8 +16,11 @@
 //! a scheme is assumed to be `http://`, and the UI says plainly what that
 //! means: over plain HTTP the token crosses the network in the clear, and the
 //! thing in front of the host is the admin's to choose. An `https://` address
-//! is taken at its word and verified the ordinary way, against the system's
-//! roots.
+//! is taken at its word and verified against the public certificate
+//! authorities, by the list of them built into Geode. This machine's own list
+//! is not consulted, so a certificate from an authority the admin runs is
+//! refused even where a browser accepts it — [`unreachable`] says that, rather
+//! than leaving a refused certificate looking like a port that is shut.
 //!
 //! # The token
 //!
@@ -35,6 +38,7 @@ use crate::error::{Error, Result};
 use crate::net::Progress;
 use crate::paths::Paths;
 use crate::server::transfer::{self, Arrived, Measure, Mode};
+use crate::server::ServerKind;
 
 /// How long a management request may take to reach a host, and how long it may
 /// go quiet mid-answer before Geode gives up on it.
@@ -46,6 +50,23 @@ use crate::server::transfer::{self, Arrived, Measure, Mode};
 /// than about one that is merely slow.
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// The most of one answer Geode will hold in memory.
+///
+/// A listing carries every server's whole record, so each mod on each of them
+/// is a few hundred bytes of it: this is room for a hundred servers of five
+/// hundred mods. It is here because nothing else bounds an answer. There is no
+/// deadline on one, for the reason above, and what arrives may be compressed,
+/// so a few megabytes from a host — or from anything on the way to one over
+/// plain HTTP — could be gigabytes by the time they were read.
+///
+/// A server on its way here is not held to this, because it is not held at
+/// all: it goes to the disk as it lands, against
+/// [`transfer::MAX_BUNDLE_BYTES`].
+const MAX_ANSWER: usize = 32 * 1024 * 1024;
+
+/// The most of a host's own words that reaches the screen.
+const MAX_SAID: usize = 500;
 
 /// A host, as `hosts.json` holds it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -217,6 +238,12 @@ fn unreachable_address(address: &str) -> Error {
 }
 
 /// Built once and shared: a client holds its own connection pool.
+///
+/// A request is not followed off the address the host was added under.
+/// `reqwest` takes the token off one sent on to another host or port, so all
+/// that waited there was a refusal that read as a wrong token, and whatever
+/// went wrong there was reported against the address here. [`refusal_or`] says
+/// where it was being sent instead.
 fn client() -> &'static reqwest::Client {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     CLIENT.get_or_init(|| {
@@ -224,6 +251,14 @@ fn client() -> &'static reqwest::Client {
             .user_agent(crate::net::USER_AGENT)
             .connect_timeout(CONNECT_TIMEOUT)
             .read_timeout(READ_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                let from = attempt.previous().last().map(url::Url::origin);
+                if from == Some(attempt.url().origin()) {
+                    reqwest::redirect::Policy::default().redirect(attempt)
+                } else {
+                    attempt.stop()
+                }
+            }))
             .build()
             .expect("http client")
     })
@@ -243,12 +278,16 @@ pub struct RemoteServer {
 
 /// What a host's list route answers with. Only the fields the app shows; serde
 /// ignores the rest, so a host a version ahead still lists.
+///
+/// `kind` is the word the host used rather than a [`ServerKind`], for the same
+/// reason: that enum is closed, so one server of a kind added since this copy
+/// was built would refuse the whole list and not its own row.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Listed {
     id: String,
     name: String,
-    kind: crate::server::ServerKind,
+    kind: String,
     mc_version: String,
     #[serde(default)]
     running: bool,
@@ -268,9 +307,7 @@ struct Listed {
 /// missing from the picker would be a server the admin could not reach and
 /// could not be told why.
 pub async fn servers(host: &Host) -> Result<Vec<RemoteServer>> {
-    let listed: Vec<Listed> = asked(host, client().get(route(host, "")))
-        .await?
-        .json()
+    let listed: Vec<Listed> = answered(asked(host, client().get(route(host, ""))).await?)
         .await
         .map_err(|e| Error::msg(format!("{} did not answer with a list of servers: {e}", host.name)))?;
     rows(&host.name, listed)
@@ -286,13 +323,20 @@ fn rows(host: &str, listed: Vec<Listed>) -> Result<Vec<RemoteServer>> {
             if crate::daemon::api::server_id(&server.id).is_none() {
                 return Err(Error::msg(format!(
                     "{host} listed a server called '{}' under a name Geode cannot use ('{}')",
-                    server.name, server.id
+                    a_line_of(&server.name),
+                    a_line_of(&server.id)
                 )));
             }
             Ok(RemoteServer {
                 id: server.id,
                 name: server.name,
-                kind_name: server.kind.display_name().to_string(),
+                // The host's own word for a kind this copy does not know, so
+                // the row is there and says what it is. [`pull`] is where it
+                // stops.
+                kind_name: match ServerKind::parse(&server.kind) {
+                    Some(kind) => kind.display_name().to_string(),
+                    None => server.kind,
+                },
                 mc_version: server.mc_version,
                 running: server.running,
                 installed: server.installed,
@@ -304,9 +348,7 @@ fn rows(host: &str, listed: Vec<Listed>) -> Result<Vec<RemoteServer>> {
 /// How big bringing one of a host's servers here would be.
 pub async fn measure(host: &Host, id: &str, mode: Mode) -> Result<Measure> {
     let path = format!("{id}/transfer/size{}", query(mode));
-    asked(host, client().get(route(host, &path)))
-        .await?
-        .json()
+    answered(asked(host, client().get(route(host, &path))).await?)
         .await
         .map_err(|e| Error::msg(format!("{} did not say how big {id} is: {e}", host.name)))
 }
@@ -372,8 +414,7 @@ pub async fn push(
             return Err(refused.map_or(e, Error::msg));
         }
     };
-    answer
-        .json()
+    answered(answer)
         .await
         .map_err(|e| Error::msg(format!("{} did not say what arrived: {e}", host.name)))
 }
@@ -390,6 +431,21 @@ pub async fn pull(
     progress: &Progress,
 ) -> Result<Arrived> {
     progress.stage("Asking the host for the server", 0).await;
+    // The record in a transfer is read last, once every file has landed and
+    // been verified, so a server of a kind this copy cannot run would be
+    // refused after the whole world had crossed the network. Asked for first,
+    // it is refused now.
+    let theirs: Listed = answered(asked(host, client().get(route(host, id))).await?)
+        .await
+        .map_err(|e| Error::msg(format!("{} did not say what {id} is: {e}", host.name)))?;
+    if ServerKind::parse(&theirs.kind).is_none() {
+        return Err(Error::msg(format!(
+            "Update Geode before bringing {id} here. It is a '{}' server, and this version \
+             does not know how to run one.",
+            a_line_of(&theirs.kind)
+        )));
+    }
+
     let path = format!("{id}/transfer{}", query(mode));
     let answer = asked(host, client().get(route(host, &path))).await?;
 
@@ -435,6 +491,38 @@ async fn asked(host: &Host, request: reqwest::RequestBuilder) -> Result<reqwest:
     refusal_or(host, sent).await
 }
 
+/// Read a host's answer whole, up to [`MAX_ANSWER`], and make sense of it.
+///
+/// Returns why not as words rather than an [`Error`], because every caller has
+/// its own sentence to put them in. Those words can quote what arrived, so
+/// they are cut to a line like anything else a host says.
+async fn answered<T: serde::de::DeserializeOwned>(
+    mut answer: reqwest::Response,
+) -> std::result::Result<T, String> {
+    let mut held = Vec::new();
+    // Counted as it is read, which is after it was decompressed. A length the
+    // host declared would say nothing about either.
+    while let Some(chunk) = answer.chunk().await.map_err(|e| e.to_string())? {
+        if held.len() + chunk.len() > MAX_ANSWER {
+            return Err(format!(
+                "what it sent is longer than {} MB",
+                MAX_ANSWER / (1024 * 1024)
+            ));
+        }
+        held.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&held).map_err(|e| a_line_of(&e.to_string()))
+}
+
+/// What a host said, as much of it as is one sentence: the first line, bounded.
+///
+/// Every sentence a real host answers with fits, so this only ever cuts
+/// something that was not written to be read.
+fn a_line_of(said: &str) -> String {
+    let line = said.trim().lines().next().unwrap_or_default();
+    line.chars().take(MAX_SAID).collect()
+}
+
 /// One place where a host's answer becomes this app's error.
 ///
 /// A host's own refusals are written for the person holding its token, so they
@@ -459,19 +547,64 @@ async fn refusal_or(
             host.name
         )));
     }
+    // Off the address this host was added under, which [`client`] does not
+    // follow. Not simply "use that one": a proxy with a sign-in page of its own
+    // answers this way too, and that page is not the host.
+    let elsewhere = answer
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .filter(|_| status.is_redirection())
+        .and_then(|to| answer.url().join(to.to_str().ok()?).ok())
+        .map(|to| to.origin().ascii_serialization())
+        .filter(|to| *to != host.address);
+    if let Some(elsewhere) = elsewhere {
+        return Err(Error::msg(format!(
+            "{} sends Geode on to {}, and a host's token only goes to the address it was added \
+             with — if that is where the host is, add it again under that address",
+            host.name,
+            a_line_of(&elsewhere)
+        )));
+    }
     #[derive(Deserialize)]
     struct Refusal {
         error: String,
     }
-    let said = answer
-        .json::<Refusal>()
+    let said = answered::<Refusal>(answer)
         .await
-        .map(|refusal| refusal.error)
-        .unwrap_or_else(|_| format!("it answered {status}"));
+        .map(|refusal| a_line_of(&refusal.error))
+        .ok()
+        .filter(|said| !said.is_empty())
+        .unwrap_or_else(|| format!("it answered {status}"));
     Err(Error::msg(format!("{}: {said}", host.name)))
 }
 
 fn unreachable(host: &Host, e: reqwest::Error) -> Error {
+    // Before the question of whether anything answered, because something did:
+    // `reqwest` calls a failed handshake a failure to connect, and an admin
+    // told to check a port when the certificate was refused is one whose next
+    // try is `http://`, with the token in the clear.
+    let (name, address) = (&host.name, &host.address);
+    match tls_error(&e) {
+        Some(rustls::Error::InvalidCertificate(why)) => {
+            return Error::msg(format!(
+                "{name} answered at {address} but was not sent the token: its certificate {}",
+                refused_because(why)
+            ))
+        }
+        // The first bytes back were not TLS at all.
+        Some(rustls::Error::InvalidMessage(_)) => {
+            return Error::msg(format!(
+                "{name} answered at {address}, but not in https — an https:// address has to be \
+                 the proxy or tunnel in front of the host, not the host's own port"
+            ))
+        }
+        Some(other) => {
+            return Error::msg(format!(
+                "{name} answered at {address} but would not agree a secure connection: {other}"
+            ))
+        }
+        None => {}
+    }
     if e.is_connect() || e.is_timeout() {
         return Error::msg(format!(
             "could not reach {} at {} — check it is running, and that the port is open to this machine",
@@ -479,6 +612,52 @@ fn unreachable(host: &Host, e: reqwest::Error) -> Error {
         ));
     }
     Error::msg(format!("could not talk to {}: {e}", host.name))
+}
+
+/// What is wrong with a certificate, and what to do about it.
+///
+/// In words of our own, because `rustls` has none for most of these: it prints
+/// the name of the error, and the dates in the rest as seconds since 1970.
+fn refused_because(why: &rustls::CertificateError) -> &'static str {
+    use rustls::CertificateError::*;
+    match why {
+        Expired | ExpiredContext { .. } => "has expired — renew it where it is served from",
+        NotValidYet | NotValidYetContext { .. } => {
+            "is not valid yet — check the clock on this machine"
+        }
+        NotValidForName | NotValidForNameContext { .. } => {
+            "is for a different address — add the host again under the one it names"
+        }
+        // Two faults nothing here can tell apart, so both are named. A private
+        // authority's certificate and a public one served without its
+        // intermediate each lead to nobody Geode knows; and what `openssl
+        // req -x509` makes is refused for being an authority's own, by an
+        // error `rustls` does not name.
+        _ => {
+            "could not be traced to a public authority — usually because it is self-signed or \
+             signed by an authority of your own, which Geode does not accept even when this \
+             machine does, or because the proxy is not sending its full chain"
+        }
+    }
+}
+
+/// What ended a TLS handshake, if that is what went wrong.
+///
+/// It arrives wrapped in an `io::Error`, sometimes inside another, and
+/// `io::Error::source` answers with what is *behind* the error it wraps — so
+/// those are opened by hand or the one being looked for is stepped over.
+fn tls_error(e: &reqwest::Error) -> Option<&rustls::Error> {
+    let mut next: Option<&(dyn std::error::Error + 'static)> = Some(e);
+    while let Some(e) = next {
+        if let Some(tls) = e.downcast_ref() {
+            return Some(tls);
+        }
+        next = match e.downcast_ref::<std::io::Error>() {
+            Some(io) => io.get_ref().map(|inner| inner as _),
+            None => e.source(),
+        };
+    }
+    None
 }
 
 #[cfg(test)]
@@ -520,7 +699,7 @@ mod tests {
         let listed = |id: &str| Listed {
             id: id.to_string(),
             name: "Survival".into(),
-            kind: crate::server::ServerKind::Paper,
+            kind: "paper".into(),
             mc_version: "1.21.1".into(),
             running: false,
             installed: true,
@@ -598,6 +777,312 @@ mod tests {
         assert_eq!(views[0].name, "The cupboard");
         let hosts = Hosts::load(paths).await.unwrap();
         assert_eq!(hosts.hosts[0].token, "0000f3a9c1d7e5b20486");
+    }
+
+    /// A host that gives `answer` for whatever path it is asked, and a record
+    /// of every path it was asked for.
+    async fn answering(
+        answer: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static,
+    ) -> (Host, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    match socket.read_u8().await {
+                        Ok(byte) => head.push(byte),
+                        Err(_) => break,
+                    }
+                }
+                let head = String::from_utf8_lossy(&head).to_string();
+                let path = head.split(' ').nth(1).unwrap_or_default().to_string();
+                let reply = answer(&path);
+                seen.lock().unwrap().push(path);
+                let _ = socket.write_all(&reply).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+        let host = Host {
+            id: "cupboard".into(),
+            name: "the cupboard".into(),
+            address: format!("http://{addr}"),
+            token: "f3a9c1d7e5b204860000".into(),
+        };
+        (host, asked)
+    }
+
+    /// One whole HTTP answer, with `headers` beside the ones every answer has.
+    fn reply(status: &str, headers: &str, body: &[u8]) -> Vec<u8> {
+        let mut out = format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n",
+            body.len()
+        )
+        .into_bytes();
+        out.extend_from_slice(body);
+        out
+    }
+
+    /// A host is updated on its own schedule, so one running ahead of the app
+    /// is the ordinary case — and the first server of a kind this build has
+    /// never heard of used to cost the whole list, behind a sentence that read
+    /// like a broken host.
+    #[tokio::test]
+    async fn a_server_of_a_kind_this_copy_does_not_know_still_lists() {
+        let (host, _) = answering(|_| {
+            reply(
+                "200 OK",
+                "",
+                br#"[
+                    {"id":"survival","name":"Survival","kind":"paper","mcVersion":"1.21.1"},
+                    {"id":"sky","name":"Sky","kind":"tomorrow","mcVersion":"1.21.1"}
+                ]"#,
+            )
+        })
+        .await;
+
+        let listed = servers(&host).await.expect("one unknown kind is one row");
+        let kinds: Vec<&str> = listed.iter().map(|row| row.kind_name.as_str()).collect();
+        assert_eq!(kinds, ["Paper", "tomorrow"]);
+    }
+
+    /// And bringing it here is refused before the world crosses the network.
+    ///
+    /// The record inside a transfer is read last, when every file has landed
+    /// and been verified, so a kind nothing here can run would otherwise be
+    /// found out an hour and ten gigabytes too late.
+    #[tokio::test]
+    async fn a_server_this_copy_could_not_run_is_refused_before_it_is_fetched() {
+        let here = Scratch::new("remote-unknown-kind");
+        let (host, asked) = answering(|_| {
+            reply(
+                "200 OK",
+                "",
+                br#"{"id":"sky","name":"Sky","kind":"tomorrow","mcVersion":"1.21.1"}"#,
+            )
+        })
+        .await;
+
+        let refused = pull(&here.paths, &host, "sky", Mode::Move, &Progress::silent("t"))
+            .await
+            .expect_err("nothing here can run it")
+            .to_string();
+        assert!(
+            refused.contains("Update Geode") && refused.contains("tomorrow"),
+            "it should say what to do and why: {refused}"
+        );
+        assert_eq!(*asked.lock().unwrap(), ["/v1/servers/sky"], "the server itself was asked for");
+    }
+
+    /// What a host sends is held to a size before it is held in memory.
+    ///
+    /// Compressed, because that is the cheap way to do it: this is a couple
+    /// of hundred kilobytes on the wire. It parses, too — so without a ceiling
+    /// this is an empty list and forty megabytes nobody meant to allocate, and
+    /// with a longer one it is the launcher killed for its memory.
+    #[tokio::test]
+    async fn an_answer_that_inflates_without_end_is_not_held() {
+        use std::io::Write;
+
+        let mut packed =
+            flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        let blank = vec![b' '; 1024 * 1024];
+        for _ in 0..40 {
+            packed.write_all(&blank).unwrap();
+        }
+        packed.write_all(b"[]").unwrap();
+        let packed = packed.finish().unwrap();
+        assert!(packed.len() < 1024 * 1024, "{} bytes sent", packed.len());
+        let (host, _) =
+            answering(move |_| reply("200 OK", "Content-Encoding: gzip\r\n", &packed)).await;
+
+        let refused = servers(&host).await.expect_err("far past any real listing");
+        assert!(refused.to_string().contains("longer than"), "{refused}");
+    }
+
+    /// A host's own words are shown, and only as much of them as is a
+    /// sentence. A proxy's error page is not one, and neither is a megabyte.
+    #[tokio::test]
+    async fn a_hosts_refusal_is_a_sentence_however_much_of_it_there_is() {
+        let said = |error: String| async move {
+            let body = serde_json::to_vec(&serde_json::json!({ "error": error })).unwrap();
+            let (host, _) = answering(move |_| reply("400 Bad Request", "", &body)).await;
+            servers(&host).await.expect_err("a 400").to_string()
+        };
+
+        // The ordinary case, untouched.
+        assert_eq!(
+            said("stop the server before transferring it".into()).await,
+            "the cupboard: stop the server before transferring it"
+        );
+        let long = said("no ".repeat(100_000)).await;
+        assert!(long.len() < 1_000, "{} characters reached the screen", long.len());
+        let lines = said("stop the server first\nand then\neverything else".into()).await;
+        assert_eq!(lines, "the cupboard: stop the server first");
+        // Nothing said is not a sentence either.
+        assert!(said("  ".into()).await.contains("400"));
+
+        // And an answer that is not what was asked for is quoted by the error
+        // from reading it, however long it is.
+        let (host, _) =
+            answering(|_| reply("200 OK", "", format!("{:?}", "no ".repeat(100_000)).as_bytes()))
+                .await;
+        let unread = servers(&host).await.expect_err("not a list").to_string();
+        assert!(unread.contains("did not answer with a list"), "{unread}");
+        assert!(unread.len() < 1_000, "{} characters reached the screen", unread.len());
+    }
+
+    /// The same for the name on a row Geode will not take, which is the host's
+    /// to choose and goes into the sentence refusing it.
+    #[tokio::test]
+    async fn a_listing_cannot_put_a_page_of_text_into_its_own_refusal() {
+        let body = serde_json::to_vec(&serde_json::json!([{
+            "id": "../x".repeat(50_000),
+            "name": "Survival ".repeat(50_000),
+            "kind": "paper",
+            "mcVersion": "1.21.1",
+        }]))
+        .unwrap();
+        let (host, _) = answering(move |_| reply("200 OK", "", &body)).await;
+        let refused = servers(&host).await.expect_err("that is not an id").to_string();
+        assert!(refused.contains("Geode cannot use"), "{refused}");
+        assert!(refused.len() < 2_000, "{} characters reached the screen", refused.len());
+    }
+
+    /// A listener that answers every handshake with one self-signed certificate
+    /// for `localhost`, and the port it is on. `adjust` is what is wrong with it.
+    async fn showing(adjust: impl FnOnce(&mut rcgen::CertificateParams)) -> u16 {
+        let mut params = rcgen::CertificateParams::new(vec!["localhost".to_string()]).unwrap();
+        adjust(&mut params);
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = params.self_signed(&key).unwrap();
+        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.der().clone()],
+                rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into()),
+            )
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let _ = acceptor.accept(socket).await;
+            }
+        });
+        port
+    }
+
+    /// What asking a host at `https://localhost:{port}` for its servers says.
+    async fn refused_at(port: u16) -> String {
+        let host = Host {
+            id: "cupboard".into(),
+            name: "the cupboard".into(),
+            address: format!("https://localhost:{port}"),
+            token: "f3a9c1d7e5b204860000".into(),
+        };
+        servers(&host).await.expect_err("nothing there to trust").to_string()
+    }
+
+    /// A certificate Geode will not accept is not a port that is shut.
+    ///
+    /// Both fail while connecting, and both used to be reported as the second:
+    /// an admin who had put a proxy with its own certificate in front of the
+    /// host, which is what this module asks for, was sent to check a firewall
+    /// — and the one address that then worked was the `http://` one, with the
+    /// token in the clear.
+    #[tokio::test]
+    async fn a_certificate_geode_does_not_trust_is_not_reported_as_a_closed_port() {
+        let plain = showing(|_| {}).await;
+        // What `openssl req -x509` makes, which is how most people sign one
+        // themselves. `rustls` refuses it for being an authority's own, in an
+        // error it has no words for.
+        let authority = showing(|params| {
+            params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        })
+        .await;
+        for port in [plain, authority] {
+            let refused = refused_at(port).await;
+            assert!(refused.contains("could not be traced to a public authority"), "{refused}");
+            // A public certificate served without its intermediate fails in
+            // exactly the same way, and its admin has no authority to blame.
+            assert!(refused.contains("full chain"), "{refused}");
+            assert!(!refused.contains("port is open"), "{refused}");
+            assert!(!refused.contains("CaUsedAsEndEntity"), "{refused}");
+        }
+
+        let lapsed = refused_at(
+            showing(|params| {
+                params.not_before = rcgen::date_time_ymd(2020, 1, 1);
+                params.not_after = rcgen::date_time_ymd(2021, 1, 1);
+            })
+            .await,
+        )
+        .await;
+        assert!(lapsed.contains("expired"), "{lapsed}");
+        assert!(!lapsed.contains("UNIX"), "{lapsed}");
+
+        // And a port that really is shut is still reported as one.
+        let shut = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let nobody = shut.local_addr().unwrap().port();
+        drop(shut);
+        let refused = refused_at(nobody).await;
+        assert!(refused.contains("port is open"), "{refused}");
+    }
+
+    /// The two a test cannot serve, since getting as far as the name takes a
+    /// certificate a public authority really signed.
+    #[test]
+    fn a_certificate_is_refused_in_words_rather_than_in_rustls_names() {
+        use rustls::CertificateError as Why;
+
+        let name = refused_because(&Why::NotValidForNameContext {
+            expected: rustls::pki_types::ServerName::try_from("box.example").unwrap(),
+            presented: vec!["DnsName(\"geode.example\")".into()],
+        });
+        assert!(name.contains("different address"), "{name}");
+        assert_eq!(name, refused_because(&Why::NotValidForName));
+        assert!(refused_because(&Why::NotValidYet).contains("clock"));
+    }
+
+    /// A proxy that turns `http://` into `https://` is the ordinary one, and an
+    /// address typed without a scheme is `http://`.
+    ///
+    /// Followed there, the request arrived with no token, because `reqwest`
+    /// takes it off one sent to another host or port: a good token was
+    /// reported as refused. And a certificate that failed there was reported
+    /// as the first address's, in a sentence saying the token had not been
+    /// sent, when it had just crossed the network in the clear.
+    #[tokio::test]
+    async fn a_host_that_sends_geode_elsewhere_is_said_to() {
+        let (other, asked) = answering(|_| reply("401 Unauthorized", "", b"")).await;
+        let secure = format!("https://localhost:{}", showing(|_| {}).await);
+        for elsewhere in [other.address, secure] {
+            let sent_on = format!("Location: {elsewhere}/v1/servers/\r\n");
+            let (host, _) =
+                answering(move |_| reply("308 Permanent Redirect", &sent_on, b"")).await;
+            let refused = servers(&host).await.expect_err("not where it is").to_string();
+            assert!(refused.contains(&elsewhere), "it should say where: {refused}");
+            assert!(!refused.contains("did not accept the token"), "{refused}");
+            assert!(!refused.contains("not sent the token"), "{refused}");
+        }
+        assert!(asked.lock().unwrap().is_empty(), "the other address was asked anyway");
+
+        // The same address by another path is still the host.
+        let (host, _) = answering(|path| match path {
+            "/v1/servers" => reply("200 OK", "", b"[]"),
+            _ => reply("301 Moved Permanently", "Location: /v1/servers\r\n", b""),
+        })
+        .await;
+        assert!(servers(&host).await.expect("the same host").is_empty());
     }
 
     /// A push can fail from the inside: the bundle is the request body, and

@@ -54,9 +54,9 @@
 //!   delay. A route that does not exist and a route asked with the wrong
 //!   method are the same 404.
 //! * **A ceiling on anything a stranger can make this allocate.** A request
-//!   body stops at [`MAX_BODY`]; connections and header deadlines are
-//!   [`super::serve`]'s; console sockets and their messages are
-//!   [`super::console`]'s.
+//!   body stops at [`MAX_BODY`]; connections, header deadlines and who gives
+//!   way when every connection is taken are [`super::serve`]'s; console sockets
+//!   and their messages are [`super::console`]'s.
 //!
 //! One thing is deliberately *not* uniform. Once a token has matched, an
 //! operation that fails answers with the real reason — "this server has no jar
@@ -113,7 +113,7 @@ use crate::net::Progress;
 use crate::server::transfer::{self, Mode};
 use crate::server::{self, ServerKind};
 
-use super::{console, Host};
+use super::{console, serve, Host};
 
 /// Boxed rather than [`Full`], because one route streams a whole server out and
 /// cannot hold it in memory to do so. Everything else here is still one buffer
@@ -201,8 +201,12 @@ struct ConsoleCommand {
     command: String,
 }
 
-/// Answer one request.
-pub async fn respond(host: &Arc<Host>, mut request: Request<Incoming>) -> Response<Body> {
+/// Answer one request, on the connection that holds `place`.
+pub(super) async fn respond(
+    host: &Arc<Host>,
+    place: &serve::Admitted,
+    mut request: Request<Incoming>,
+) -> Response<Body> {
     let method = request.method().clone();
     let path = request.uri().path().to_string();
     // The one thing any route takes from the query string: see [`Mode`].
@@ -223,6 +227,16 @@ pub async fn respond(host: &Arc<Host>, mut request: Request<Incoming>) -> Respon
     if !authorised(host, &request) {
         tokio::time::sleep(REFUSAL_DELAY).await;
         return message(StatusCode::UNAUTHORIZED, "unauthorised");
+    }
+    // From here on this connection is the admin's, and is not closed to make
+    // room for anybody. If it already was, nothing may be started on it: it is
+    // about to be dropped, and a delete or a restore dropped part way is worse
+    // than one that never began.
+    if !place.prove() {
+        return message(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "this host has too many connections open — try again",
+        );
     }
 
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
@@ -466,8 +480,18 @@ async fn create(host: &Arc<Host>, body: &Bytes) -> Response<Body> {
                     ),
                 );
             }
-            let id = server.id.clone();
-            installing(host, id);
+            // A new server has no install to be in the way of — unless one of
+            // the same name was deleted while its software was still arriving.
+            // That install is writing to this folder, and will save the old
+            // record over this one when it is done.
+            if !installing(host, server.id.clone()) {
+                let _ = server::delete(&host.state.paths, &server.id).await;
+                return message(
+                    StatusCode::CONFLICT,
+                    "a server of that name was deleted while its software was still being \
+                     installed — wait for that to finish, or use another name",
+                );
+            }
             json(StatusCode::ACCEPTED, &ServerState::of(server, host))
         }
         Err(e) => refused(e),
@@ -479,19 +503,29 @@ async fn install(host: &Arc<Host>, id: &str) -> Response<Body> {
     // Read before the task starts, so an id for no server is refused here
     // rather than only appearing as a failure on the console.
     match server::load(&host.state.paths, id).await {
-        Ok(_) => {
-            installing(host, id.to_string());
-            accepted()
-        }
+        Ok(_) if installing(host, id.to_string()) => accepted(),
+        // Refused rather than queued, as a second transfer is: the one under
+        // way fetches the same files into the same folder.
+        Ok(_) => message(
+            StatusCode::CONFLICT,
+            "this server's software is already being installed — wait for it to finish",
+        ),
         Err(e) => refused(e),
     }
 }
 
-/// The install itself, on a task, reporting as the app's does.
-fn installing(host: &Arc<Host>, id: String) {
+/// The install itself, on a task, reporting as the app's does. False, with
+/// nothing started, when this server already has one under way: see
+/// [`super::Jobs`].
+fn installing(host: &Arc<Host>, id: String) -> bool {
+    let name = format!("server:{id}");
+    let Some(job) = host.jobs.claim(&name) else {
+        return false;
+    };
     let host = host.clone();
     tokio::spawn(async move {
-        let progress = Progress::new(host.sink.clone(), format!("server:{id}"));
+        let _job = job;
+        let progress = Progress::new(host.sink.clone(), name);
         let mut server = match server::load(&host.state.paths, &id).await {
             Ok(server) => server,
             Err(e) => {
@@ -514,6 +548,7 @@ fn installing(host: &Arc<Host>, id: String) {
             Err(e) => progress.fail(&e.to_string()).await,
         }
     });
+    true
 }
 
 /// Change the fields a caller named and no others.
@@ -745,14 +780,26 @@ async fn backups(host: &Arc<Host>, id: &str) -> Response<Body> {
 ///
 /// Answered before the archive exists, for the same reason an install is:
 /// zipping a world is minutes of work, and the progress is on the console.
+///
+/// One at a time for each server, and refused rather than queued: a second
+/// archive of a world still being archived holds nothing the first does not,
+/// and is another whole world on the disk this host runs servers from.
 async fn back_up(host: &Arc<Host>, id: &str) -> Response<Body> {
     let server = match server::load(&host.state.paths, id).await {
         Ok(server) => server,
         Err(e) => return refused(e),
     };
+    let name = format!("server-backup:{}", server.id);
+    let Some(job) = host.jobs.claim(&name) else {
+        return message(
+            StatusCode::CONFLICT,
+            "this server is already being backed up — wait for that to finish",
+        );
+    };
     let host = host.clone();
     tokio::spawn(async move {
-        let progress = Progress::new(host.sink.clone(), format!("server-backup:{}", server.id));
+        let _job = job;
+        let progress = Progress::new(host.sink.clone(), name);
         match server::backup::create(
             &host.state.paths,
             &host.state.servers,
@@ -1898,6 +1945,158 @@ mod tests {
             !after.starts_with("HTTP/1.1 409 "),
             "the cap is on transfers at once, not transfers ever: {after}"
         );
+
+        listening.stop().await;
+    }
+
+    /// Ask for a job until this host will take it, which is until the one
+    /// before it is over.
+    fn until_accepted(addr: std::net::SocketAddr, path: &str) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let answer = signed(addr, "POST", path, None);
+            if answer.starts_with("HTTP/1.1 202 ") {
+                return;
+            }
+            assert!(
+                answer.starts_with("HTTP/1.1 409 ") && std::time::Instant::now() < deadline,
+                "the place a finished job held was never given back: {answer}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+
+    /// A backup answers 202 and carries on without the connection, so a client
+    /// stuck retrying had one whole archive of the same world started for
+    /// every request it sent.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_server_is_backed_up_once_at_a_time() {
+        let scratch = Scratch::new("daemon-backup-one");
+        let host = host(&scratch);
+        let paths = &scratch.paths;
+        for name in ["Survival", "Creative"] {
+            let server = server::create(paths, name.into(), ServerKind::Paper, "1.21.1".into())
+                .await
+                .unwrap();
+            let run = paths.server_run(&server.id);
+            tokio::fs::create_dir_all(&run).await.unwrap();
+            tokio::fs::write(run.join("level.dat"), b"a world").await.unwrap();
+        }
+        // Running, so the backup waits for the world to be written down before
+        // it starts — which is what holds the first one open while the second
+        // is asked for.
+        let _survival = host.state.servers.fake_start("survival", ServerKind::Paper);
+        let listening = started(host.clone()).await;
+        let addr = listening.local_addr;
+
+        let first = signed(addr, "POST", "/v1/servers/survival/backups", None);
+        assert!(first.starts_with("HTTP/1.1 202 "), "{first}");
+        let second = signed(addr, "POST", "/v1/servers/survival/backups", None);
+        assert!(second.starts_with("HTTP/1.1 409 "), "{second}");
+        assert!(
+            body_of(&second).contains("already being backed up"),
+            "the refusal should say what to wait for: {second}"
+        );
+
+        // One server's backup is no reason to refuse another's.
+        let other = signed(addr, "POST", "/v1/servers/creative/backups", None);
+        assert!(other.starts_with("HTTP/1.1 202 "), "{other}");
+
+        // And it is at a time, not ever.
+        until_accepted(addr, "/v1/servers/survival/backups");
+        assert_eq!(
+            server::backup::list(paths, "survival").await.unwrap().len(),
+            1,
+            "the refused request took a backup anyway"
+        );
+
+        listening.stop().await;
+    }
+
+    /// The same for an install, which fetches tens of megabytes into one
+    /// folder — or compiles Spigot — for every request that starts one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_servers_software_is_fetched_once_at_a_time() {
+        // Everything the install asks the internet for goes to this instead,
+        // which takes the connection and never answers: an install that is
+        // under way for as long as the test wants it to be, off the network.
+        let upstream = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let silence = format!("http://{}", upstream.local_addr().unwrap());
+        let scratch = Scratch::new("daemon-install-one");
+        let mut state = crate::state::AppState::new(
+            scratch.paths.clone(),
+            crate::config::Config::default(),
+        );
+        state.http = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all(&silence).unwrap())
+            .build()
+            .unwrap();
+        let host = Arc::new(Host::new(
+            Arc::new(state),
+            super::super::token::Token::new(TOKEN),
+            None,
+        ));
+        with_a_server(&scratch).await;
+        let listening = started(host).await;
+        let addr = listening.local_addr;
+
+        let first = signed(addr, "POST", "/v1/servers/survival/install", None);
+        assert!(first.starts_with("HTTP/1.1 202 "), "{first}");
+        let second = signed(addr, "POST", "/v1/servers/survival/install", None);
+        assert!(second.starts_with("HTTP/1.1 409 "), "{second}");
+        assert!(
+            body_of(&second).contains("already being installed"),
+            "the refusal should say what to wait for: {second}"
+        );
+
+        // The upstream goes, so the install fails, and a failed one is exactly
+        // what this route is for retrying.
+        drop(upstream);
+        until_accepted(addr, "/v1/servers/survival/install");
+
+        listening.stop().await;
+    }
+
+    /// A server's name can be used again while the install it was deleted
+    /// under is still going, and that install writes to the folder by id.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_name_still_being_installed_under_makes_no_server_at_all() {
+        let scratch = Scratch::new("daemon-create-taken");
+        let host = host(&scratch);
+        let _install = host.jobs.claim("server:survival").expect("nothing is under way");
+        let listening = started(host).await;
+
+        let refused = signed(
+            listening.local_addr,
+            "POST",
+            "/v1/servers",
+            Some(r#"{"name":"Survival","kind":"paper","mcVersion":"1.21.1"}"#),
+        );
+        assert!(refused.starts_with("HTTP/1.1 409 "), "{refused}");
+        assert!(
+            server::list(&scratch.paths).await.unwrap().is_empty(),
+            "the refused server was left behind"
+        );
+
+        listening.stop().await;
+    }
+
+    /// `https://` pointed straight at `geoded`, which serves plain HTTP. An
+    /// easy way to get the address wrong, since the app asks for an `https://`
+    /// one — and not a port that is shut, which is what it was reported as.
+    ///
+    /// Here rather than beside `remote`'s own tests because what it turns on
+    /// is what this listener really says to a TLS handshake.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_https_address_for_the_hosts_own_port_is_told_what_it_reached() {
+        let scratch = Scratch::new("daemon-https");
+        let listening = started(host(&scratch)).await;
+        let mut cupboard = a_host(listening.local_addr);
+        cupboard.address = cupboard.address.replace("http://", "https://");
+
+        let refused = crate::remote::servers(&cupboard).await.expect_err("not TLS").to_string();
+        assert!(refused.contains("not in https"), "{refused}");
+        assert!(!refused.contains("port is open"), "{refused}");
 
         listening.stop().await;
     }

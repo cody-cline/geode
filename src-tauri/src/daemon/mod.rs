@@ -65,7 +65,8 @@ pub mod settings;
 pub mod shutdown;
 pub mod token;
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use tokio::sync::Semaphore;
 
@@ -101,6 +102,53 @@ pub struct Host {
     /// make this host allocate, so the ceiling on one arriving server is only
     /// a ceiling if there is one of them: see [`api`]'s header.
     pub transfers: Arc<Semaphore>,
+    /// The installs and backups requests have started and not waited for.
+    pub jobs: Arc<Jobs>,
+}
+
+/// The work this host is still doing for requests it has already answered.
+///
+/// An install and a backup answer 202 and go on without the connection, so
+/// nothing about the request bounds them: a client retrying in a loop had one
+/// more download, or one more archive of the whole world, for every request it
+/// sent. So each is held to one at a time for each server, by the name it
+/// reports its progress under.
+///
+/// Only that work, and not every install or backup there is. A scheduled
+/// backup, and the software a start puts back when it is missing, take no
+/// place here and can run beside one that did. Neither can pile up: the ticker
+/// waits for the backup it took, and a server already starting refuses a
+/// second start.
+#[derive(Default)]
+pub struct Jobs {
+    under_way: Mutex<HashSet<String>>,
+}
+
+impl Jobs {
+    fn lock(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.under_way.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Take the one place for a job of this name, or nothing if one is already
+    /// under way.
+    pub fn claim(self: &Arc<Self>, name: &str) -> Option<Job> {
+        self.lock().insert(name.to_string()).then(|| Job {
+            jobs: self.clone(),
+            name: name.to_string(),
+        })
+    }
+}
+
+/// A job's place among [`Jobs`], given back when it is dropped.
+pub struct Job {
+    jobs: Arc<Jobs>,
+    name: String,
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.jobs.lock().remove(&self.name);
+    }
 }
 
 impl Host {
@@ -114,6 +162,7 @@ impl Host {
             max_heap_mb,
             sockets: Arc::new(Semaphore::new(console::MAX_SOCKETS)),
             transfers: Arc::new(Semaphore::new(1)),
+            jobs: Arc::default(),
         }
     }
 }
