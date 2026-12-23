@@ -12,10 +12,10 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 use crate::paths::Paths;
 
-/// How [`write_private`] asks for the same thing on Windows, where there is no
-/// mode. Lives under this file because `write_private` is what every
-/// credential file in Geode goes through; `config.rs`, `remote.rs`,
-/// `share::identity` and `server::share` all reach it from here.
+/// How [`create_private`] asks for the same thing on Windows, where there is no
+/// mode. Lives under this file because `create_private` is what every
+/// credential file Geode rewrites goes through; `share::identity` and
+/// `server::transfer`, which each create one once, reach it from here.
 #[cfg(windows)]
 pub(crate) mod winacl;
 
@@ -212,54 +212,70 @@ impl AccountsFile {
     }
 }
 
-/// Write a file only the owning user can read.
+/// Replace a file only the owning user may read: `accounts.json`,
+/// `config.json`, `hosts.json`.
+///
+/// Whole or not at all, through [`crate::server::write_atomic_private`]. Each
+/// of these is the only copy of what it holds, and a save that empties the
+/// file before filling it in turns a full disk or a killed process into a lost
+/// sign-in: a refresh token nothing can work out again, and an `accounts.json`
+/// that no account command can read until somebody deletes it by hand. This did
+/// exactly that until it went the way `share.json` already did.
+///
+/// Replacing also repairs. A file left at 0644 by a Geode older than any of
+/// this takes the new file's protection with its contents, so there is no
+/// chmod here to land late.
+///
+/// Through a link, though, and not over it. A rename replaces the link itself,
+/// and `config.json` is a file people keep in a dotfiles folder and link to
+/// from here.
+pub(crate) async fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    let target = tokio::fs::canonicalize(path).await;
+    crate::server::write_atomic_private(target.as_deref().unwrap_or(path), bytes).await
+}
+
+/// Create a file only the owning user can read, for a secret about to be
+/// written into it.
 ///
 /// The protection is asked for as the file is created, never widened first and
-/// narrowed after — which is what a plain write does, and what left a refresh
+/// narrowed after — which is what a plain create does, and what left a refresh
 /// token and every host's token sitting at 0644 for the two awaits it took a
-/// chmod to land. The path is fixed and the folders above it are traversable,
-/// so that window needs no guessing to hit: one watch on the directory and
-/// whatever is watching reads the whole file. `share::identity::write_new`
-/// says the same thing about the sharing key, one module over.
+/// chmod to land. The folders above these files are traversable, so that
+/// window needs no guessing to hit: one watch on the directory and whatever is
+/// watching reads the whole file. `share::identity::write_new` says the same
+/// thing about the sharing key, one module over.
 ///
-/// The chmod stays as well, because creating with a mode does nothing for a
-/// file that is already there: a `config.json` or an `accounts.json` written
-/// by a Geode older than this is repaired by the next save.
+/// `path` is a temporary name, and whatever is there already is what a save
+/// that died left behind, under a process id that has come round again. It is
+/// cleared rather than opened, because neither a mode nor an access list does
+/// anything for a file that already exists.
 ///
 /// Two platforms, two mechanisms, and the second one has never run. On Unix
-/// that is the mode above. On Windows there is no mode, so [`winacl`] asks
-/// instead for an access list naming this account, Local System and the
-/// Administrators group, with inheritance off — created with the file where
-/// there is no file yet, and replaced before these bytes land where there is.
-/// That code compiles and is written to the API's contract; nobody has watched
-/// it work. The module says so at more length.
-pub(crate) async fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
-    use tokio::io::AsyncWriteExt;
+/// that is the mode. On Windows there is none, so [`winacl`] asks instead for
+/// an access list naming this account, Local System and the Administrators
+/// group, with inheritance off. That code compiles and is written to the API's
+/// contract; nobody has watched it work. The module says so at more length.
+pub(crate) async fn create_private(path: &Path) -> std::io::Result<tokio::fs::File> {
+    let _ = tokio::fs::remove_file(path).await;
 
-    let mut options = tokio::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    options.mode(0o600);
-
-    // Before the open, not after it: a list set afterwards is the window the
-    // mode above exists to avoid, and a handle opened inside that window
-    // outlives the repair on Windows, where access is decided at open time.
     #[cfg(windows)]
-    winacl::ensure(path).await?;
-
-    let mut file = options.open(path).await?;
-    file.write_all(bytes).await?;
-    file.flush().await?;
-    drop(file);
-
-    #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = tokio::fs::metadata(path).await?.permissions();
-        perms.set_mode(0o600);
-        tokio::fs::set_permissions(path, perms).await?;
+        // Off the async threads, where `tokio::fs` puts every call of its own:
+        // a `GEODE_HOME` on a network drive is where it tells.
+        let path = path.to_path_buf();
+        tokio::task::spawn_blocking(move || winacl::create_new(&path))
+            .await
+            .map_err(std::io::Error::other)?
+            .map(tokio::fs::File::from_std)
     }
-    Ok(())
+    #[cfg(not(windows))]
+    {
+        let mut options = tokio::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        options.open(path).await
+    }
 }
 
 /// A ready-to-launch session.
@@ -718,6 +734,10 @@ mod tests {
     /// how this passes. `share::identity` says the same thing about the
     /// sharing key, and asserts it the same way.
     ///
+    /// The whole folder is watched rather than `accounts.json`, because the
+    /// bytes are first written under another name and are the same secret
+    /// there.
+    ///
     /// What a mode-less create would give is the umask's business, so that is
     /// measured first — see
     /// [`crate::paths::insist_others_could_read_a_plain_file`]. Without it this
@@ -735,17 +755,20 @@ mod tests {
         crate::paths::insist_others_could_read_a_plain_file(&scratch.paths.root);
 
         for attempt in 0..24 {
-            let path = scratch.paths.root.join(format!("accounts-{attempt}.json"));
-            let watching = path.clone();
+            let folder = scratch.paths.root.join(attempt.to_string());
+            std::fs::create_dir(&folder).unwrap();
+            let path = folder.join("accounts.json");
             let done = Arc::new(AtomicBool::new(false));
             let stop = done.clone();
             let watcher = std::thread::spawn(move || {
                 let mut seen = Vec::new();
                 while !stop.load(Ordering::Relaxed) {
-                    if let Ok(meta) = std::fs::metadata(&watching) {
-                        let mode = meta.permissions().mode() & 0o777;
-                        if !seen.contains(&mode) {
-                            seen.push(mode);
+                    for entry in std::fs::read_dir(&folder).unwrap().flatten() {
+                        if let Ok(meta) = std::fs::metadata(entry.path()) {
+                            let mode = meta.permissions().mode() & 0o777;
+                            if !seen.contains(&mode) {
+                                seen.push(mode);
+                            }
                         }
                     }
                 }
@@ -767,15 +790,97 @@ mod tests {
         }
     }
 
+    /// The login on disk is the only copy there is, so a save replaces the file
+    /// and never writes into it.
+    ///
+    /// Emptying it first and filling it in after means a full disk or a killed
+    /// process at the wrong moment leaves an `accounts.json` with nothing in
+    /// it, and then the refresh token is gone and every account command fails
+    /// on the file until somebody deletes it by hand. That moment is hard to
+    /// arrange in a test and easy to see: a handle opened on the old file still
+    /// reads the old file afterwards, whole, only if nothing wrote into it.
+    #[tokio::test]
+    async fn a_save_replaces_the_old_file_and_never_empties_it() {
+        use std::io::Read;
+
+        let scratch = crate::paths::Scratch::new("accounts-atomic");
+        std::fs::create_dir_all(&scratch.paths.root).unwrap();
+        let path = scratch.paths.accounts_file();
+        let old = br#"{"msa_refresh_token":"the-only-copy-there-is"}"#;
+        std::fs::write(&path, old).unwrap();
+        let mut held = std::fs::File::open(&path).unwrap();
+
+        write_private(&path, b"{}").await.unwrap();
+
+        let mut still = Vec::new();
+        held.read_to_end(&mut still).unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&still),
+            String::from_utf8_lossy(old),
+            "the save wrote into the file it was replacing"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"{}");
+        // And the old file's 0644, from a Geode before any of this, went with
+        // it, along with the temporary name the new one was written under.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        assert_eq!(std::fs::read_dir(&scratch.paths.root).unwrap().count(), 1);
+    }
+
+    /// A save that died leaves its temporary file, and in a container the next
+    /// process has the same id and counts from the same nought, so it asks for
+    /// that very name. The secret must not go into whatever was left there, and
+    /// must not be refused because something was.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_name_a_dead_save_left_behind_is_taken_over_not_reused() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let scratch = crate::paths::Scratch::new("accounts-leftover");
+        let path = scratch.paths.root.join(".accounts.json.7-0.tmp");
+        std::fs::create_dir_all(&scratch.paths.root).unwrap();
+        std::fs::write(&path, b"half a save").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        drop(create_private(&path).await.unwrap());
+
+        assert_eq!(std::fs::read(&path).unwrap(), b"");
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    /// Somebody who keeps `config.json` in a dotfiles folder has a link here,
+    /// and a rename over a link replaces the link. The settings would go on
+    /// working and the folder they are kept in would quietly stop getting them.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_save_through_a_link_reaches_the_file_it_points_at() {
+        let scratch = crate::paths::Scratch::new("config-link");
+        let kept = scratch.paths.root.join("dotfiles");
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(kept.join("geode.json"), b"old").unwrap();
+        let path = scratch.paths.config_file();
+        std::os::unix::fs::symlink(kept.join("geode.json"), &path).unwrap();
+
+        write_private(&path, b"new").await.unwrap();
+
+        assert_eq!(std::fs::read(kept.join("geode.json")).unwrap(), b"new");
+        assert!(std::fs::symlink_metadata(&path).unwrap().is_symlink());
+    }
+
     /// The same claim on Windows, which has no mode to watch: the file is
     /// readable by this account, Local System and the Administrators group,
     /// and inherits nothing from the folder it sits in.
     ///
     /// Asserted at rest rather than watched, because there is no cheap thing
-    /// to poll — `winacl` asks for the access list as the file is created and
-    /// replaces it before the bytes of an existing one, so the window the Unix
-    /// test above hunts for has nowhere to open. Both halves of that are
-    /// covered here: the second write is the repair path.
+    /// to poll — `winacl` asks for the access list as the file is created, so
+    /// the window the Unix test above hunts for has nowhere to open. What is
+    /// covered is that a rename brings that list with it, over a file from
+    /// before any of this as well as over one of its own.
     ///
     /// **This has never executed.** Nobody has run `cargo test` on Windows.
     #[cfg(windows)]
@@ -784,6 +889,7 @@ mod tests {
         let scratch = crate::paths::Scratch::new("accounts-acl");
         tokio::fs::create_dir_all(&scratch.paths.root).await.unwrap();
         let path = scratch.paths.accounts_file();
+        std::fs::write(&path, b"written the old way").unwrap();
 
         write_private(&path, br#"{"msa_refresh_token":"a-real-looking-token"}"#)
             .await

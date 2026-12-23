@@ -26,10 +26,10 @@
 //! # What this does not promise
 //!
 //! A DACL needs a filesystem that has one. On a volume without them — a FAT or
-//! exFAT stick named by `GEODE_HOME` — [`protect`] fails and the write fails
-//! with it, which is the same thing a `chmod` on a `vfat` mount does to the
-//! Unix path in [`super::write_private`]. A secret is not written in the clear
-//! because its protection could not be applied.
+//! exFAT stick named by `GEODE_HOME` — there is nowhere to keep the list this
+//! asks for, and a secret written there is as readable as the stick is. The
+//! mode [`super::create_private`] asks for on Unix is no better off: a `vfat`
+//! mount decides the mode of everything on it.
 //!
 //! # None of this has run
 //!
@@ -50,15 +50,13 @@ use std::ptr::null_mut;
 
 use windows_sys::core::PWSTR;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, LocalFree, ERROR_SUCCESS, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
+    CloseHandle, LocalFree, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-    SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows_sys::Win32::Security::{
-    GetSecurityDescriptorDacl, GetTokenInformation, TokenUser, ACL, DACL_SECURITY_INFORMATION,
-    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY,
+    GetTokenInformation, TokenUser, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY,
     TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
@@ -110,69 +108,6 @@ pub(crate) fn create_new(path: &Path) -> io::Result<File> {
     Ok(unsafe { File::from_raw_handle(handle) })
 }
 
-/// Leave `path` existing and owner-only, whether this is the first save or the
-/// hundredth.
-///
-/// A file that is not there yet is created under the list, so the caller's
-/// bytes go into something nothing else can open. One that is already there —
-/// written by a Geode older than this, or by this one before a crash — has its
-/// list replaced *before* the caller writes, for the same reason. The two
-/// cannot be one call: a descriptor passed to `CreateFileW` is applied only
-/// when it creates the file, and ignored when it opens one.
-pub(crate) async fn ensure(path: &Path) -> io::Result<()> {
-    off_thread(path, |path| match create_new(path) {
-        Ok(_) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => set_dacl(path),
-        Err(e) => Err(e),
-    })
-    .await
-}
-
-/// Replace the list on a file that already exists, for a caller that could not
-/// have created it under one.
-pub(crate) async fn protect(path: &Path) -> io::Result<()> {
-    off_thread(path, set_dacl).await
-}
-
-/// Both of the above open a file or rewrite an access list, which is file I/O:
-/// `tokio::fs` hands every one of its own calls to a blocking thread for that
-/// reason, and a Geode whose `GEODE_HOME` is a network home directory is
-/// exactly where it tells.
-async fn off_thread(path: &Path, work: fn(&Path) -> io::Result<()>) -> io::Result<()> {
-    let owned = path.to_path_buf();
-    tokio::task::spawn_blocking(move || work(&owned))
-        .await
-        .map_err(io::Error::other)?
-}
-
-fn set_dacl(path: &Path) -> io::Result<()> {
-    let descriptor = Descriptor::owner_only()?;
-    let dacl = descriptor.dacl()?;
-    let name = wide(path.as_os_str());
-    // `PROTECTED_DACL_SECURITY_INFORMATION` is the half that switches
-    // inheritance off. `DACL_SECURITY_INFORMATION` on its own would set these
-    // three entries and leave the folder's beside them.
-    //
-    // SAFETY: `name` is NUL-terminated and outlives the call, and `dacl`
-    // points inside a descriptor alive for the same span. The owner, group and
-    // SACL pointers are null because none of them is being set.
-    let status = unsafe {
-        SetNamedSecurityInfoW(
-            name.as_ptr(),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-            null_mut(),
-            null_mut(),
-            dacl,
-            null_mut(),
-        )
-    };
-    if status != ERROR_SUCCESS {
-        return Err(io::Error::from_raw_os_error(status as i32));
-    }
-    Ok(())
-}
-
 /// A security descriptor from `LocalAlloc`ed memory, freed when it goes out of
 /// scope.
 struct Descriptor(PSECURITY_DESCRIPTOR);
@@ -205,28 +140,6 @@ impl Descriptor {
             return Err(io::Error::last_os_error());
         }
         Ok(Self(sd))
-    }
-
-    /// The DACL inside it, which is the half `SetNamedSecurityInfoW` takes.
-    fn dacl(&self) -> io::Result<*mut ACL> {
-        let mut present = 0;
-        let mut dacl: *mut ACL = null_mut();
-        let mut defaulted = 0;
-        // SAFETY: `self.0` is a descriptor built above and still alive.
-        let ok =
-            unsafe { GetSecurityDescriptorDacl(self.0, &mut present, &mut dacl, &mut defaulted) };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        if present == 0 || dacl.is_null() {
-            // A descriptor with no DACL is not one with an empty DACL: no list
-            // at all means everyone is allowed everything, so this must never
-            // be passed on as if it were the list that was asked for.
-            return Err(io::Error::other(
-                "the owner-only access list came back from Windows without a list in it",
-            ));
-        }
-        Ok(dacl)
     }
 }
 
@@ -374,9 +287,11 @@ pub(crate) fn assert_owner_only(path: &Path) {
 /// `path`'s DACL as SDDL.
 #[cfg(test)]
 fn dacl_sddl(path: &Path) -> io::Result<String> {
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
     use windows_sys::Win32::Security::Authorization::{
-        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW,
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
     };
+    use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
 
     let name = wide(path.as_os_str());
     let mut sd: PSECURITY_DESCRIPTOR = null_mut();
@@ -440,25 +355,6 @@ mod tests {
             create_new(&path).unwrap_err().kind(),
             io::ErrorKind::AlreadyExists,
             "it must refuse a file that is already there, like create_new(true)"
-        );
-    }
-
-    /// The other case: a file written by a Geode from before any of this, left
-    /// at whatever its folder granted. The next save repairs it.
-    #[tokio::test]
-    async fn a_file_already_there_has_its_list_replaced() {
-        let scratch = crate::paths::Scratch::new("winacl-repair");
-        std::fs::create_dir_all(&scratch.paths.root).unwrap();
-        let path = scratch.paths.root.join("inherited.json");
-        std::fs::write(&path, b"written the old way").unwrap();
-
-        ensure(&path).await.expect("an existing file is repaired");
-
-        assert_owner_only(&path);
-        assert_eq!(
-            std::fs::read(&path).unwrap(),
-            b"written the old way",
-            "repairing the list must not touch the contents"
         );
     }
 }
