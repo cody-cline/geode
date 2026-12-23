@@ -516,6 +516,9 @@ async fn materialize_virtual_assets(
     progress: &Progress,
 ) -> Result<()> {
     let root = paths.virtual_assets(index_id)?;
+    // Every old instance reads this one tree, and a file another launch is
+    // still copying is there already and not yet whole.
+    let _turn = crate::net::turn(&root).await;
     progress
         .stage("Preparing legacy assets", index.objects.len() as u64)
         .await;
@@ -526,7 +529,7 @@ async fn materialize_virtual_assets(
             continue;
         }
         let dest = root.join(rel);
-        if tokio::fs::metadata(&dest).await.is_ok() {
+        if tokio::fs::metadata(&dest).await.is_ok_and(|m| m.len() == obj.size) {
             progress.advance(1, name).await;
             continue;
         }
@@ -726,6 +729,41 @@ mod tests {
             );
         }
         assert!(!paths.asset_objects().exists(), "a refused hash still made directories");
+    }
+
+    /// Old versions read one tree of real files between them, so a launch waits
+    /// for another that is still filling it, and does not take a file for done
+    /// because it is there: a copy the disk ran out under is there as well.
+    #[tokio::test]
+    async fn a_legacy_asset_that_is_not_whole_is_copied_again() {
+        use std::time::Duration;
+
+        let scratch = Scratch::new("install-virtual");
+        let paths = &scratch.paths;
+        let hash = "a".repeat(40);
+        let object = paths.asset_objects().join("aa").join(&hash);
+        std::fs::create_dir_all(object.parent().unwrap()).unwrap();
+        std::fs::write(&object, b"a whole sound").unwrap();
+        let index: AssetIndex = serde_json::from_value(serde_json::json!({
+            "virtual": true,
+            "objects": {"sound/step.ogg": {"hash": hash, "size": 13}}
+        }))
+        .unwrap();
+        let root = paths.virtual_assets("legacy").unwrap();
+        let dest = root.join("sound/step.ogg");
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+
+        let theirs = crate::net::turn(&root).await;
+        std::fs::write(&dest, b"a whole").unwrap();
+        let progress = Progress::silent("install");
+        let ours = materialize_virtual_assets(paths, &index, "legacy", &progress);
+        tokio::pin!(ours);
+        tokio::time::timeout(Duration::from_millis(100), &mut ours)
+            .await
+            .expect_err("it did not wait for the launch that is filling the tree");
+        drop(theirs);
+        ours.await.unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"a whole sound");
     }
 
     /// Fabric's own hash reaches the download, which is the only thing that
