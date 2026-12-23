@@ -184,6 +184,15 @@ pub struct UpdateStatus {
     pub blocked: Option<String>,
 }
 
+/// Put a crash in the window in Geode's own log.
+///
+/// The window has a console, which nobody with a bug to report has open, and
+/// the log is the file they are asked for.
+#[tauri::command]
+pub fn log_window_failure(message: String) {
+    crate::ownlog::from_window(&message);
+}
+
 /// The updater, or `None` in a build with no public key to verify against.
 ///
 /// Every route to the plugin goes through here. `updater_builder` reads state

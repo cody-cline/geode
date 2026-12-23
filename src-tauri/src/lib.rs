@@ -216,6 +216,7 @@ pub fn run() {
             commands::get_config,
             commands::set_config,
             commands::app_info,
+            commands::log_window_failure,
             commands::check_for_update,
             commands::install_update,
             commands::system_memory_mb,
