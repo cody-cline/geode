@@ -336,6 +336,13 @@ fn unpack_installer(
     let mut version_raw = Vec::new();
     let mut extracted = HashMap::new();
 
+    // Compared without regard to case, because Windows and macOS keep one file
+    // where an installer can write two names. Still as paths, which have
+    // already seen through a `./` and either separator.
+    let any_case = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
+    let pinned: HashMap<PathBuf, &String> =
+        pinned.iter().map(|(path, sha1)| (any_case(path), sha1)).collect();
+
     std::fs::create_dir_all(work_dir)?;
 
     for i in 0..zip.len() {
@@ -407,7 +414,7 @@ fn unpack_installer(
             // version from 1.12 on, and they carry the loader's own jars and
             // nothing Mojang lists anywhere.
             let not_theirs = pinned
-                .get(&dest)
+                .get(&any_case(&dest))
                 .is_some_and(|sha1| !sha1.eq_ignore_ascii_case(&theirs));
             if not_theirs || sha1_of(&dest).is_ok_and(|there| there == theirs) {
                 std::fs::remove_file(&part)?;
@@ -863,10 +870,12 @@ mod tests {
                 ("install_profile.json", b"{}"),
                 ("version.json", b"{}"),
                 // Pinned and on disk, pinned and not here yet, and the first
-                // again by a name that reaches the same file.
+                // again by two names that reach the same file: one anywhere,
+                // and one on Windows and macOS.
                 ("maven/com/guava/guava.jar", b"SOMETHING ELSE"),
                 ("maven/com/gson/gson.jar", b"SOMETHING ELSE"),
                 ("maven/./com/guava/guava.jar", b"SOMETHING ELSE"),
+                ("maven/COM/guava/guava.jar", b"SOMETHING ELSE"),
                 // Pinned, and the very bytes the pin names.
                 ("maven/com/netty/netty.jar", b"MOJANG'S NETTY"),
                 ("maven/net/loader/loader-universal.jar", b"UNIVERSAL"),
@@ -886,6 +895,11 @@ mod tests {
             read("com/guava/guava.jar").as_deref(),
             Some(&b"MOJANG'S GUAVA"[..]),
             "an installer replaced a library Mojang pins"
+        );
+        assert_ne!(
+            read("COM/guava/guava.jar").as_deref(),
+            Some(&b"SOMETHING ELSE"[..]),
+            "a pin was got round with a capital letter"
         );
         assert_eq!(
             read("com/gson/gson.jar"),
