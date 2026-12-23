@@ -700,8 +700,6 @@ mod tests {
     /// The same on Windows, including the part a mode gets for free: the
     /// rename in `stop` has to carry the access list over, or the password is
     /// protected while shared and open while it is not.
-    ///
-    /// **This has never executed.** Nobody has run `cargo test` on Windows.
     #[cfg(windows)]
     #[tokio::test]
     async fn only_this_account_can_read_a_servers_password_on_windows() {

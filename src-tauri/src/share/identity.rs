@@ -53,10 +53,10 @@ impl Identity {
     ///
     /// Files: `share/identity.crt` (DER) and `share/identity.key` (DER,
     /// PKCS#8, readable only by this account — mode 0600 on Unix, and on
-    /// Windows the access list [`crate::auth::store::winacl`] asks for, which
-    /// has never run). A key file that exists but will not parse
-    /// is an error, never silently replaced — replacing it would break every
-    /// link out there without saying why.
+    /// Windows the access list [`crate::auth::store::winacl`] asks for). A key
+    /// file that exists but will not parse is an error, never silently
+    /// replaced — replacing it would break every link out there without saying
+    /// why.
     pub async fn load_or_create(paths: &Paths) -> Result<Self> {
         let dir = paths.share_dir();
         tokio::task::spawn_blocking(move || load_or_create_in(&dir))
@@ -151,8 +151,7 @@ fn create(dir: &Path, cert_path: &Path, key_path: &Path) -> Result<Identity> {
 /// Windows has no mode, so `mode` is read there as the intent it carries: a
 /// file nobody else may read — the key, not the certificate — is created
 /// through [`crate::auth::store::winacl`], which asks for its access list as
-/// the file comes into being for exactly the reason above. That path has
-/// never run; the module says so.
+/// the file comes into being for exactly the reason above.
 fn write_new(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -297,8 +296,6 @@ mod tests {
     /// The same for Windows, where the key's access list is asked for as the
     /// file is created. The certificate beside it is deliberately not checked:
     /// every link handed out names it, and it is meant to be public.
-    ///
-    /// **This has never executed.** Nobody has run `cargo test` on Windows.
     #[cfg(windows)]
     #[tokio::test]
     async fn the_key_carries_an_owner_only_access_list() {

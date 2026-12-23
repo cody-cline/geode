@@ -266,11 +266,10 @@ pub(crate) async fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
 /// cleared rather than opened, because neither a mode nor an access list does
 /// anything for a file that already exists.
 ///
-/// Two platforms, two mechanisms, and the second one has never run. On Unix
-/// that is the mode. On Windows there is none, so [`winacl`] asks instead for
-/// an access list naming this account, Local System and the Administrators
-/// group, with inheritance off. That code compiles and is written to the API's
-/// contract; nobody has watched it work. The module says so at more length.
+/// Two platforms, two mechanisms. On Unix that is the mode. On Windows there is
+/// none, so [`winacl`] asks instead for an access list naming this account,
+/// Local System and the Administrators group, with inheritance off. CI's
+/// Windows runner tests that; the module says what it leaves unproved.
 pub(crate) async fn create_private(path: &Path) -> std::io::Result<tokio::fs::File> {
     let _ = tokio::fs::remove_file(path).await;
 
@@ -1047,8 +1046,6 @@ mod tests {
     /// the window the Unix test above hunts for has nowhere to open. What is
     /// covered is that a rename brings that list with it, over a file from
     /// before any of this as well as over one of its own.
-    ///
-    /// **This has never executed.** Nobody has run `cargo test` on Windows.
     #[cfg(windows)]
     #[tokio::test]
     async fn a_credential_file_carries_an_owner_only_access_list() {

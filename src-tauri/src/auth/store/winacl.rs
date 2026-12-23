@@ -31,13 +31,13 @@
 //! mode [`super::create_private`] asks for on Unix is no better off: a `vfat`
 //! mount decides the mode of everything on it.
 //!
-//! # None of this has run
+//! # What has been seen to work
 //!
-//! It compiles for `x86_64-pc-windows-msvc` and is written to the documented
-//! contract of the calls it makes. Nobody has watched it protect a file:
-//! Geode is developed on Linux, Windows has been run once by hand, and that
-//! run predates this module. Treat the behaviour as unverified and the Unix
-//! path beside it as the only one with a test that has ever executed.
+//! CI runs `cargo test --lib` on Windows, and the tests there read the list
+//! back off real files: one made here, and the config, the accounts, the share
+//! password and the sharing key as their own modules save them. Nobody has
+//! looked at one of these files on an installed copy: Windows has been run once
+//! by hand, and that run predates this module.
 
 use std::ffi::OsStr;
 use std::fs::File;
@@ -246,9 +246,6 @@ fn wide(text: &OsStr) -> Vec<u16> {
 /// back as SDDL — Windows' own text for a descriptor — because that is one
 /// string to assert against instead of a walk over `ACE_HEADER`s, and because
 /// it names the well-known accounts the same way the request did.
-///
-/// Never run. Like everything else here it exists for whoever first runs
-/// `cargo test` on Windows.
 #[cfg(test)]
 pub(crate) fn assert_owner_only(path: &Path) {
     let sddl = dacl_sddl(path).expect("the file's access list reads back");
