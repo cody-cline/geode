@@ -1,0 +1,4 @@
+# Every system gets the line endings that are stored. Several tests read this
+# project's own source, and git on Windows rewrote it on the way out, so each
+# of them could pass everywhere else and fail there.
+* text=auto eol=lf
