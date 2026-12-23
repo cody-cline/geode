@@ -575,7 +575,7 @@ connects straight to the admin's machine. Nothing sits in the middle.
   that normalises any of those rewrites every line of the file as far as a
   later diff or hash can tell. It is deliberately not
   `server::properties::apply`, which rewrites the changed line as `{key}=
-  {value}` and normalises CRLF and the final newline across the whole file:
+  {value}`, with anything outside ASCII spelled `\uXXXX`, and normalises CRLF and the final newline across the whole file:
   seven tests pin that, and `server.properties` wants it.
   `settings::toml_keys` is the Forge and NeoForge one, where the `#Default:`
   and `#Range:` comments beside each setting are the only documentation it
@@ -710,7 +710,7 @@ connects straight to the admin's machine. Nothing sits in the middle.
   the instance does not hold makes it download the pack and apply it with
   `pack::update`, before the Java and version work — so a server that moved to
   another Minecraft version is followed by the very launch that notices. While
-  it does that the launch holds the instance (`AppState::claim_launch`), since
+  it does that the launch holds the instance (`GameRegistry::claim_launch`), since
   two preparing at once would update it twice over each other's files; a second
   Play is told the instance is already starting, and the server-side mods
   switch is refused for the same reason.

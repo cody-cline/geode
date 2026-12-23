@@ -38,14 +38,15 @@ cargo test --lib           # unit tests — offline, fast, the ones that gate a 
 cargo clippy --all-targets # expected to be clean; treat a warning as a failure
 ```
 
-`npm test` runs `node --test src/lib/*.test.mjs` — today that is fourteen
+`npm test` runs `node --test src/lib/*.test.mjs` — today that is sixteen
 files, `src/lib/share.test.mjs`, `src/lib/blocked.test.mjs`,
 `src/lib/pack-update.test.mjs`, `src/lib/update.test.mjs`,
 `src/lib/types.test.mjs`, `src/lib/retarget.test.mjs`,
 `src/lib/ignore-version.test.mjs`, `src/lib/shortcuts.test.mjs`,
 `src/lib/contrast.test.mjs`, `src/lib/mcversion.test.mjs`,
 `src/lib/serverConsole.test.mjs`, `src/lib/boundary.test.mjs`,
-`src/lib/glossary.test.mjs` and `src/lib/richtext.test.mjs`. Ten of those are
+`src/lib/glossary.test.mjs`, `src/lib/richtext.test.mjs`,
+`src/lib/plan.test.mjs` and `src/lib/held.test.mjs`. Twelve of those are
 worth knowing apart. `types.test.mjs` is the only check anywhere that
 `types.ts` really mirrors the Rust struct it claims to — it reads the text of
 `types.ts` and `Settings.tsx` and asserts that the `close_to_tray` field
@@ -86,13 +87,13 @@ token-to-token check could not see this surface at all. Two smaller tests
 beside it tie each header to those tokens by refusing an `hsl()` put back
 into the view's inline style, because the sweep would otherwise go on
 measuring the stylesheet while the screen showed something else.
-`mcversion.test.mjs` is the odd one out and the reason `src/lib/mcversion.ts`
-exists at all: it is the only frontend logic here that `npm test` can *run*
-rather than read, because the file holds no JSX and Node will import it. The
+`mcversion.test.mjs` is one of the few that can *run* frontend logic rather
+than read it, and the reason `src/lib/mcversion.ts` exists at all: the file
+holds no JSX, so Node will import it. The
 sum it guards is that `26.3` is newer than `1.21.11` and `1.21.10` newer than
 `1.21.9` — both of which a string compare gets backwards, and getting it
 backwards tells somebody their world is safe to open when it is not.
-`serverConsole.test.mjs` is the other runnable one, for the same reason, and
+`serverConsole.test.mjs` is another runnable one, for the same reason, and
 it pins one claim about somebody else's software: a server writes its own
 level into its own prefix, and this screen prints that prefix back, so the
 stream a line arrived on does not get to overrule the label inside it. It did
@@ -118,8 +119,8 @@ both as the screen's own lede and as a row in Settings → Words Geode uses —
 and the test fails if any `.tsx` types one of them out instead of reading it,
 or if one of those three screens stops reading its own word. Two copies of a
 definition is the thing the glossary was made to remove, so a glossary that
-became the second copy would be worse than none. `richtext.test.mjs` is the
-newest and the only hybrid, which is what makes it worth describing: `sanitize`
+became the second copy would be worse than none. `richtext.test.mjs` is a
+hybrid, which is what makes it worth describing: `sanitize`
 is the one thing between a mod description — markup from anyone who can publish
 on a provider — and three `dangerouslySetInnerHTML` sites in a webview that has
 `invoke` behind it, and it cannot be called under `npm test` at all, because
@@ -133,7 +134,11 @@ payload test green. One link cannot be proved from Node either way: that a
 bypass. It is confirmed in a browser and recorded with its codepoints in the
 test's header, so the test starts from the decoded value. The file also holds
 the CSP that is the actual backstop, because `tauri.conf.json` is parsed with
-`deny_unknown_fields` and cannot carry a comment saying so. The other ten check
+`deny_unknown_fields` and cannot carry a comment saying so. `plan.test.mjs`
+runs the rule that keeps the target somebody picked when a plan is ranked
+again. `held.test.mjs` runs the one that turns Play and Start off while Geode
+is copying or restoring the files behind them, and reads the job ids and the
+buttons to check they ask it. The rest check
 their invariants by reading the `.tsx` or `.css` that holds them, because
 there is no DOM or React renderer under `npm test`. Everything else on the frontend is
 gated by `tsc` alone, which is strict (`noUnusedLocals`,
@@ -256,7 +261,10 @@ afternoon skips.
 
 **Paths come from `paths.rs`,** which is the only place that knows the layout.
 `GEODE_HOME` overrides the root, which is what lets a test run against a scratch
-directory. Extracting an archive Geode did not create goes through
+directory. Every accessor that takes an id gives a path nothing can be at when
+the id is not one plain name (`is_one_name`), so a caller cannot forget to
+check; say why in words with `instance::one_name` where a person can meet the
+refusal. Extracting an archive Geode did not create goes through
 `is_safe_relative`. The known exception is `tools/`: `server/probe.rs` and
 `server/git.rs` both hand-join `paths.root.join("tools")` because no accessor
 exists — add one rather than making it three.

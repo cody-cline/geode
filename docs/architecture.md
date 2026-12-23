@@ -48,7 +48,7 @@ Everything else is built on these, so read them before anything else.
 
 | File | Responsibility |
 |---|---|
-| `paths.rs` | The on-disk layout, and the only place that knows it. `GEODE_HOME` overrides the root. Also `maven_relative_path` (Maven coordinate → shared library path) and `is_safe_relative`, used when extracting archives Geode did not create. |
+| `paths.rs` | The on-disk layout, and the only place that knows it. `GEODE_HOME` overrides the root. Also `maven_relative_path` (Maven coordinate → shared library path, refused when it would leave the store), `is_one_name` (what every id is held to) and `is_safe_relative`, used when extracting archives Geode did not create and on every library path a manifest names. |
 | `error.rs` | One `Error` enum (thiserror) and `Result<T>`. Variants carry user-facing sentences, including domain cases like "this Microsoft account does not own Minecraft: Java Edition" and `Cancelled`. |
 | `net.rs` | The shared `reqwest` client, the `Download` builder (URL, hashes, size, label), and `Progress` — the handle that reports stages and increments, and carries the cancel flag (`check_cancelled`). `Progress::silent` reports nowhere, which is what tests use. |
 | `events.rs` | The `Events` trait and `EventSink`. The library is meant to emit here rather than to a Tauri handle, "so the same events go to a WebSocket instead" when running headless — see the caveat below. Includes a `Recorder` sink for tests. |
@@ -147,7 +147,8 @@ library with no webview in its dependency tree at all.
   are two different things — the game derives the folder once and thereafter
   changes only the name — so a rename writes `LevelName` and leaves the folder
   alone, and the screen shows both. Every operation that reads or writes a
-  world refuses while the instance is running, because Minecraft holds the
+  world refuses while the instance is running or starting, and a launch is
+  refused until it is done, because Minecraft holds the
   world open and writes `level.dat` only when it saves; a server can be asked
   to flush first, a client cannot be asked anything. And unlike a server's, a
   world backup is the *whole* world: none of it is re-downloadable, so
@@ -399,7 +400,9 @@ Five frontend traps, each a comment in place:
   starts, offline included" — writes it to `<root>/tools/geode-probe.jar`, and
   reads the tree back from `commands.json` beside the server's own record. The
   user can switch it off (`ServerSettings.readCommands`): it is the one place
-  Geode runs its own code inside somebody's server, so it says so plainly.
+  Geode runs its own code inside somebody's server, so it says so plainly. Off,
+  `commands.json` is deleted at the next start, so while the server runs the
+  console suggests nothing and the Players tab offers nothing.
 - **`container/`** — Dockerfile and compose for headless hosting. Builds
   `geoded` with `--no-default-features`, which is what keeps a webview
   toolchain out of the image: Tauri is behind the `desktop` feature, so the
