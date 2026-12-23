@@ -132,7 +132,10 @@ pub async fn run() -> Result<()> {
     // remove. See [`crate::server::transfer::sweep`].
     crate::server::transfer::sweep(&paths).await;
 
-    let config = crate::config::Config::load(&paths).await.unwrap_or_default();
+    let config = crate::config::Config::load(&paths).await.unwrap_or_else(|e| {
+        crate::ownlog::say(format!("starting with default settings: {e}"));
+        crate::config::Config::default()
+    });
     let host = Arc::new(Host::new(
         Arc::new(AppState::new(paths.clone(), config)),
         settings.token,
@@ -235,11 +238,14 @@ async fn start_the_ones_asked_for(host: &Arc<Host>) {
 }
 
 /// Something the person running the host should see, said through the sink
-/// rather than printed — so it goes wherever events go.
+/// rather than printed — so it goes wherever events go, and into the host's own
+/// log, which is still there when the container and its output are not.
 fn notice(sink: &EventSink, message: impl Into<String>) {
+    let message = message.into();
+    crate::ownlog::record(&message);
     sink.emit(
         "geode://daemon",
-        serde_json::json!({ "message": message.into() }),
+        serde_json::json!({ "message": message }),
     );
 }
 

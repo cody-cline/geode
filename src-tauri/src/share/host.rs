@@ -1103,9 +1103,9 @@ async fn respond(
     outcome.unwrap_or_else(|e| {
         // The real reason stays on this machine. It can name paths under the
         // admin's home directory, which are nobody else's business — so it
-        // goes to the terminal for a headless run, and to the admin's own
-        // screen, and nowhere near the answer below.
-        eprintln!("geode: sharing {} failed: {e}", server.id);
+        // goes to Geode's own log, to the terminal for a headless run, and to
+        // the admin's own screen, and nowhere near the answer below.
+        crate::ownlog::say(format!("sharing {} failed: {e}", server.id));
         alerts.failed(&server, &e.to_string());
         message(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1149,7 +1149,7 @@ async fn shared_server(paths: &Paths, code: Option<&str>) -> Option<(String, Ser
 ///
 /// The notice is a toast, which is gone from the screen in seconds; a rule
 /// that said it once a listener run would make an admin who was away from
-/// their machine for those seconds as uninformed as the `eprintln` left them,
+/// their machine for those seconds as uninformed as a line on stderr does,
 /// which is the silent failure this exists to end. A minute is long enough
 /// that a server failing every player over and over is still one notice they
 /// can read, and short enough that the next player to press Play tells an

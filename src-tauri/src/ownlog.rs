@@ -1,0 +1,647 @@
+//! Geode's own log: what went wrong when there was no game to have a log.
+//!
+//! Not [`crate::logs`], which shows the ones Minecraft writes. Those begin
+//! when a JVM does. A Java download that failed, a version list that would not
+//! fetch, a panic, a `geode://` link turned away: all of that happens with no
+//! JVM anywhere, and an app started from a desktop entry has nobody reading
+//! its stderr. So it goes in `logs/geode.log`, in the app and in `geoded`
+//! alike.
+//!
+//! **Failures come from where an error is handed over, not from where it was
+//! made.** [`crate::error::Error`]'s `Serialize` is how one reaches the window,
+//! `refused` in `daemon/api.rs` is how one reaches whoever called the host,
+//! and [`crate::net::Progress::fail`] is how a job ends when nobody is waiting
+//! for it. A command never logs, so none can forget to. One failure often
+//! passes two of those, which is why the same words are written once.
+//!
+//! **No secret is written here.** The first defence is that no caller passes
+//! one. The second is [`scrub`], which every line goes through on its way to
+//! the file: this is a file people will be asked to attach to a bug report in
+//! public, so it cannot rest on every message in the app being careful.
+
+use std::fmt::Display;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
+
+use crate::paths::Paths;
+use crate::share::code::Code;
+
+/// The log is moved aside once it would pass this, and one old one is kept, so
+/// the two together are never more than twice it. A failure is a line of a
+/// hundred bytes or two, so this is thousands of them.
+const MAX_BYTES: u64 = 512 * 1024;
+
+/// The most of one message that is kept. An error can carry somebody else's
+/// text, and one of those must not be the whole file.
+const MAX_LINE: usize = 2000;
+
+/// How long the same words are not written again for.
+///
+/// Counted from the last time they came up, so a screen that asks again every
+/// few seconds while the network is down is one line and not nine hundred.
+const SAID_RECENTLY: Duration = Duration::from_secs(60);
+
+static LOG: OnceLock<Log> = OnceLock::new();
+
+struct Log {
+    /// `geode` or `geoded`: what a line on stderr is introduced as.
+    name: &'static str,
+    file: PathBuf,
+    old: PathBuf,
+    /// What has been written lately, and when it last came up. Held while
+    /// writing too, so two threads cannot both move the file aside.
+    recent: Mutex<Vec<(String, Instant)>>,
+}
+
+/// Open the log, and have a panic written to it.
+///
+/// The hook matters more than it looks: a release build aborts on a panic, so
+/// without a line here the window is simply gone and nothing says why. Called
+/// before anything that could panic, and it writes nothing itself — see
+/// [`running`].
+pub fn start(paths: &Paths, name: &'static str) {
+    if LOG.set(Log::new(paths, name)).is_err() {
+        return;
+    }
+    // Here as well as in `Paths::ensure_all`, which has not run yet and is one
+    // of the things that can fail.
+    let _ = std::fs::create_dir_all(paths.logs());
+
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        record(format_args!(
+            "thread '{}' {info}",
+            thread.name().unwrap_or("unnamed")
+        ));
+        // The one that was already there prints it to stderr.
+        before(info);
+    }));
+}
+
+/// Say that this copy is up, and which it is.
+///
+/// Apart from [`start`] because a second Geode, run by the OS to open a link,
+/// gets as far as that and then hands over to the first. That is not a start.
+pub fn running() {
+    record(format_args!(
+        "started: version {}, {} {}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    ));
+}
+
+/// Something worth knowing, on stderr and in the log.
+///
+/// Stderr as well because `docker logs` reads a host's, and whoever is working
+/// on the app reads its.
+pub fn say(line: impl Display) {
+    let line = scrub(&line.to_string());
+    let name = LOG.get().map_or("geode", |log| log.name);
+    // Not `eprintln!`, which panics when stderr has been closed.
+    let _ = writeln!(std::io::stderr(), "{name}: {line}");
+    record(line);
+}
+
+/// Something worth knowing, in the log alone: for what already has a way of
+/// reaching whoever is watching.
+pub fn record(line: impl Display) {
+    if let Some(log) = LOG.get() {
+        let line = line.to_string();
+        log.write(&line, &line, Instant::now());
+    }
+}
+
+/// A failure, as it is handed to whoever was waiting for the work.
+///
+/// `job` is the id its progress was reported under, `launch:survival`, for the
+/// failures that have one.
+pub fn failed(job: Option<&str>, why: &str) {
+    if let Some(log) = LOG.get() {
+        log.failed(job, why, Instant::now());
+    }
+}
+
+impl Log {
+    fn new(paths: &Paths, name: &'static str) -> Self {
+        Self {
+            name,
+            file: paths.log_file(),
+            old: paths.old_log_file(),
+            recent: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn failed(&self, job: Option<&str>, why: &str, now: Instant) {
+        // Somebody pressed Cancel. Nothing failed.
+        if why == crate::error::Error::Cancelled.to_string() {
+            return;
+        }
+        match job {
+            Some(job) => self.write(&format!("{job} failed: {why}"), why, now),
+            None => self.write(&format!("failed: {why}"), why, now),
+        }
+    }
+
+    /// Add `line`, unless `words` have been written in the last minute.
+    ///
+    /// The two differ only for a failure, which is told apart by its reason: a
+    /// job reports it under its own name and the command it ran for hands the
+    /// same reason to the window a moment later.
+    ///
+    /// Nothing is said when this fails. The disk being full or the folder being
+    /// gone is already somebody's error, and there is nowhere else to put it.
+    fn write(&self, line: &str, words: &str, now: Instant) {
+        let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
+        recent.retain(|(_, at)| now.duration_since(*at) < SAID_RECENTLY);
+        if let Some((_, at)) = recent.iter_mut().find(|(said, _)| said == words) {
+            *at = now;
+            return;
+        }
+        recent.push((words.to_string(), now));
+
+        // Scrubbed before it is cut short, or a secret across the cut would
+        // lose the shape it is known by.
+        let mut text = scrub(line);
+        if text.len() > MAX_LINE {
+            let end = (0..=MAX_LINE).rev().find(|i| text.is_char_boundary(*i));
+            text.truncate(end.unwrap_or(0));
+            text.push('…');
+        }
+        // Indented, so that a line of somebody else's text cannot pass for a
+        // line of this log.
+        let entry = format!(
+            "{} {}\n",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S %:z"),
+            text.trim_end().replace('\n', "\n    ")
+        );
+
+        let size = std::fs::metadata(&self.file).map_or(0, |m| m.len());
+        if size + entry.len() as u64 > MAX_BYTES {
+            let _ = std::fs::rename(&self.file, &self.old);
+        }
+        // Opened for each line rather than held open: there are few of them,
+        // and Windows will not move a file aside that somebody has open.
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.file)
+            .and_then(|mut file| file.write_all(entry.as_bytes()));
+    }
+}
+
+/// What stands where something was taken out.
+const CUT: &str = "…";
+
+/// Take out of `text` everything that opens something.
+///
+/// By shape rather than against a list of the secrets this copy holds, because
+/// such a list is one more thing to keep up to date and the day it is not is
+/// the day one gets out. Each rule is for something this app really handles:
+///
+/// - a `geode://` link, whole. A join link carries a server's password;
+/// - the query, fragment and user part of any other address, since a file
+///   somebody shared is often a signed one;
+/// - a share code, as it is shown or bare;
+/// - whatever follows `Bearer`, or is labelled as a password, token or key;
+/// - a long run of random-looking characters: a Microsoft or Minecraft token,
+///   the CurseForge key. Hexadecimal keeps its first eight, which is no use to
+///   anybody holding it and is what a checksum that did not match is told
+///   apart by.
+fn scrub(text: &str) -> String {
+    const BETWEEN: &[char] = &[
+        ' ', '\t', '\r', '\n', '"', '\'', '`', '(', ')', '[', ']', '{', '}', '<', '>', ',', ';',
+    ];
+    let mut out = String::with_capacity(text.len());
+    let mut after_bearer = false;
+    for piece in text.split_inclusive(BETWEEN) {
+        let word = piece.trim_end_matches(BETWEEN);
+        if !word.is_empty() {
+            if after_bearer {
+                out.push_str(CUT);
+            } else {
+                out.push_str(&scrub_word(word));
+            }
+            after_bearer = word.eq_ignore_ascii_case("bearer");
+        }
+        out.push_str(&piece[word.len()..]);
+    }
+    out
+}
+
+fn scrub_word(word: &str) -> String {
+    let Some((scheme, rest)) = word.split_once("://") else {
+        let parts: Vec<String> = word.split('&').map(scrub_part).collect();
+        return parts.join("&");
+    };
+    if rest.is_empty() {
+        return word.to_string();
+    }
+    if scheme.to_ascii_lowercase().ends_with(crate::share::link::SCHEME) {
+        return format!("{scheme}://{CUT}");
+    }
+
+    let shown = &rest[..rest.find(['?', '#']).unwrap_or(rest.len())];
+    let query = match rest[shown.len()..].chars().next() {
+        Some(mark) => format!("{mark}{CUT}"),
+        None => String::new(),
+    };
+    // Up to the last `@` rather than the last one before a slash: a password
+    // written in without being escaped can have a slash of its own.
+    let (user, place) = match shown.rsplit_once('@') {
+        Some((_, place)) => (format!("{CUT}@"), place),
+        None => (String::new(), shown),
+    };
+    format!("{scheme}://{user}{}{query}", scrub_path(place))
+}
+
+/// A word that is not an address, or one `name=value` out of a query.
+fn scrub_part(part: &str) -> String {
+    if let Some((label, value)) = part.split_once('=') {
+        let label_is = |end: &&str| label.to_ascii_lowercase().ends_with(end);
+        if !value.is_empty()
+            && ["password", "token", "secret", "code", "key"]
+                .iter()
+                .any(label_is)
+        {
+            return format!("{label}={CUT}");
+        }
+    }
+    // Base64 has slashes in it and so does a path. A path says where it starts,
+    // and only then is one folder in it judged apart from the next.
+    if part.starts_with('/') || part.contains(":\\") {
+        scrub_path(part)
+    } else {
+        scrub_segment(part)
+    }
+}
+
+fn scrub_path(path: &str) -> String {
+    path.split_inclusive(['/', '\\'])
+        .map(|piece| {
+            let name = piece.trim_end_matches(['/', '\\']);
+            format!("{}{}", scrub_segment(name), &piece[name.len()..])
+        })
+        .collect()
+}
+
+fn scrub_segment(segment: &str) -> String {
+    let random = |run: &str| {
+        run.len() >= 20
+            && run.contains(|c: char| c.is_ascii_uppercase())
+            && run.contains(|c: char| c.is_ascii_lowercase())
+            && run.contains(|c: char| c.is_ascii_digit())
+    };
+    let hex = |run: &str| run.len() >= 32 && run.bytes().all(|b| b.is_ascii_hexdigit());
+    // All of it goes, not the run alone: what is on either side of a dot in a
+    // token is the rest of the token.
+    if segment
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|run| random(run) && !hex(run))
+    {
+        return CUT.to_string();
+    }
+
+    let shown = each_run(segment, |c| c.is_ascii_alphanumeric() || c == '-', without_code);
+    each_run(&shown, |c| c.is_ascii_alphanumeric(), |run| {
+        hex(run).then(|| format!("{}{CUT}", &run[..8]))
+    })
+}
+
+/// `run` with the share code in it taken out, or nothing when it has none.
+///
+/// Looked for in the pieces between hyphens, because that is how one is shown
+/// and because a name can be joined to one the same way.
+fn without_code(run: &str) -> Option<String> {
+    let mut pieces: Vec<&str> = run.split('-').collect();
+    // `GEODE-XXXXX-XXXXX`, then `XXXXX-XXXXX`, then `XXXXXXXXXX`.
+    let (at, long) = [3, 2, 1].into_iter().find_map(|long| {
+        let at = pieces.windows(long).position(|some| is_code(&some.join("-")))?;
+        Some((at, long))
+    })?;
+    pieces.splice(at..at + long, [CUT]);
+    Some(pieces.join("-"))
+}
+
+/// Whether this is a share code: as Geode writes one, which is never in lower
+/// case, or as somebody might have typed one with its `GEODE-` in front. In
+/// lower case and without that, `fabric1211` is one too.
+fn is_code(run: &str) -> bool {
+    let marked = run.len() >= 15 && run.to_ascii_lowercase().starts_with("geode");
+    (marked || !run.contains(|c: char| c.is_ascii_lowercase())) && Code::parse(run).is_some()
+}
+
+/// `text` with each longest run of `part_of` characters replaced by whatever
+/// `with` gives for it, or left alone when that is nothing.
+fn each_run(
+    text: &str,
+    part_of: impl Fn(char) -> bool,
+    with: impl Fn(&str) -> Option<String>,
+) -> String {
+    text.split_inclusive(|c| !part_of(c))
+        .map(|piece| {
+            let run = piece.trim_end_matches(|c| !part_of(c));
+            let run_or = with(run).unwrap_or_else(|| run.to_string());
+            format!("{run_or}{}", &piece[run.len()..])
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::paths::Scratch;
+
+    fn log(scratch: &Scratch) -> Log {
+        std::fs::create_dir_all(scratch.paths.logs()).unwrap();
+        Log::new(&scratch.paths, "geode")
+    }
+
+    fn written(scratch: &Scratch) -> String {
+        std::fs::read_to_string(scratch.paths.log_file()).unwrap_or_default()
+    }
+
+    /// The sentences a secret could turn up in: an address, a header, a line of
+    /// a file quoted back by a parser, the middle of prose, a panic's message.
+    fn sentences_with(secret: &str) -> Vec<String> {
+        vec![
+            secret.to_string(),
+            format!("the answer was {secret}."),
+            format!("invalid type: string \"{secret}\", expected u16 at line 3 column 9"),
+            format!("error sending request for url (https://files.example.com/a?t=1&k={secret})"),
+            format!("error sending request for url (https://steve:{secret}@example.com/a.jar)"),
+            format!("Authorization: Bearer {secret}"),
+            format!("called `Result::unwrap()` on an `Err` value: Msg(\"{secret}\")"),
+            format!("access_token={secret}&expires_in=3600"),
+            format!("could not read survival-{secret}-2.json"),
+        ]
+    }
+
+    /// Read back out of the file, because the file is what gets attached to a
+    /// bug report. Nothing longer than the eight characters a checksum keeps
+    /// may survive: half a token is not nothing.
+    fn assert_never_written(secret: &str) {
+        let scratch = Scratch::new("ownlog-secret");
+        let log = log(&scratch);
+        for sentence in sentences_with(secret) {
+            log.failed(Some("launch:survival"), &sentence, Instant::now());
+        }
+        let written = written(&scratch);
+        assert_eq!(
+            written.lines().count(),
+            sentences_with(secret).len(),
+            "a sentence was not written at all, so its silence proves nothing"
+        );
+        let letters: Vec<char> = secret.chars().collect();
+        let longest = letters.len().min(9);
+        for part in letters.windows(longest) {
+            let part: String = part.iter().collect();
+            // Which one, by how it starts, and not the thing itself: a failing
+            // test's output is a log too.
+            assert!(
+                !written.contains(&part),
+                "part of the secret that starts {:?} was written",
+                &secret[..4]
+            );
+        }
+    }
+
+    /// Made by what makes the real ones, a few hundred times over, since a code
+    /// that happens to be all letters or all digits is a code too.
+    #[test]
+    fn a_share_code_is_never_written() {
+        for _ in 0..200 {
+            let code = Code::generate();
+            assert_never_written(code.raw());
+            assert_never_written(&code.display());
+        }
+        // As somebody might have typed it.
+        assert_never_written("geode-k3vb0-1nq7z");
+    }
+
+    #[test]
+    fn a_link_that_opens_something_is_never_written() {
+        use crate::share::link::Opened;
+        const JOIN: &str = "geode://join?addr=203.0.113.7:25590&code=7K2QF9XWMP\
+            &pin=9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+        const PACK: &str = "geode://pack?url=https://files.example.com/s.geodepack\
+            &h=9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+        for real in [JOIN, PACK] {
+            assert!(Opened::parse(real).is_ok(), "{real} is not a real link");
+        }
+
+        // The ones that arrive broken are the ones there is a reason to write
+        // about, so each is broken a way that link really could be.
+        for link in [
+            JOIN.to_string(),
+            PACK.to_string(),
+            JOIN.replace("geode://", "GEODE://"),
+            JOIN.replace("&code", " &code"),
+            JOIN.replace("join?", "join/"),
+            // The two only knowing it is one of these links can catch: a code
+            // in lower case, and an address that is not a secret by its shape.
+            JOIN.replace("join?", "join/").to_lowercase(),
+            PACK.replace("pack?", "pack/"),
+            JOIN.replace("geode://join?", ""),
+            format!("web+{JOIN}"),
+            format!("https://example.com/open#{JOIN}"),
+        ] {
+            let scratch = Scratch::new("ownlog-link");
+            log(&scratch).failed(None, &format!("ignored {link}"), Instant::now());
+            let written = written(&scratch);
+            assert!(written.contains("ignored"), "nothing was written: {written}");
+            for secret in ["7K2QF9XWMP", "7k2qf9xwmp", "s.geodepack"] {
+                assert!(
+                    !written.contains(secret),
+                    "{secret} got out of {link}:\n{written}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_token_and_the_curseforge_key_are_never_written() {
+        // The key this build really holds. A fork that ships none has none to
+        // leak, and the bcrypt shape below is what one would look like.
+        if let Some(key) = crate::config::default_curseforge_key() {
+            assert_never_written(&key);
+        }
+        for token in [
+            // Shaped like a CurseForge key, a Minecraft session, a Microsoft
+            // access token, a Microsoft refresh token and `openssl rand -hex 32`.
+            "$2a$10$Zq1WsX3edC5rfV7tgB9yhNujMik0OlpQaZ2wSx4EdC6RfV8TgB0Yh",
+            "eyJraWQiOiIwNDkxODEiLCJhbGciOiJSUzI1NiJ9.eyJ4dWlkIjoiMjUzNTQ2In0.qL7Wc2-Vn_9XbT4k",
+            "EwB4A8l6BAAUbDba3x2OMJElkF7gJ4z/VbCPEz0AAUkh1qGmH3TnVbR+Yw8sKpLdXc5Zf0Qj",
+            "M.C507_BL2.0.U.-CgQ5p7Zk2VxR8tNw3LbYsHd1JfMq0TcUe9",
+            "f3a9c1d7e5b20486f3a9c1d7e5b20486f3a9c1d7e5b20486f3a9c1d7e5b20486",
+        ] {
+            assert_never_written(token);
+        }
+    }
+
+    /// A host's token is whatever its admin made up, and a password in
+    /// `server.properties` can be one word. Neither looks like anything, so what
+    /// stands beside it is all there is to know it by.
+    #[test]
+    fn a_secret_that_looks_like_nothing_is_known_by_its_label() {
+        let scratch = Scratch::new("ownlog-label");
+        log(&scratch).failed(
+            None,
+            "authorization: bearer correct-horse-battery-staple refused, rcon.password=hunter2",
+            Instant::now(),
+        );
+        let written = written(&scratch);
+        assert!(written.contains("refused, rcon.password=…"), "{written}");
+        assert!(!written.contains("horse"), "{written}");
+        assert!(!written.contains("hunter2"), "{written}");
+    }
+
+    /// The other half. A log with the reason taken out of it is as empty as the
+    /// one there was before.
+    #[test]
+    fn what_says_what_went_wrong_is_left_alone() {
+        let scratch = Scratch::new("ownlog-kept");
+        let log = log(&scratch);
+        for kept in [
+            "network request failed: error sending request for url (https://launchermeta.mojang.com/mc/game/version_manifest_v2.json)",
+            "filesystem error: No space left on device (os error 28)",
+            "could not write /home/steve/.local/share/geode/libraries/net/fabricmc/intermediary/1.21.4/intermediary-1.21.4.jar",
+            r"C:\Users\Steve\AppData\Roaming\geode\java\jdk-21.0.5+11-jre is missing",
+            "fabric-api-0.102.0+1.21.1.jar returned HTTP 404 Not Found",
+            "OptiFine_1.21.1_HD_U_J1.jar, survival-2, plan-server:creative-12",
+            "could not register geode:// links: update-desktop-database: not found",
+            "thread 'main' panicked at src/tray.rs:141:9:",
+            "net.minecraftforge.installertools.ConsoleTool exited with code 1",
+            "4f6a2f0e-0c5e-4d8e-9d0b-6f1f2a3b4c5d is not signed in",
+        ] {
+            log.failed(None, kept, Instant::now());
+            let written = written(&scratch);
+            assert!(written.contains(kept), "{kept:?} was changed:\n{written}");
+        }
+
+        // Shortened, and still enough to tell one checksum from another.
+        log.failed(
+            None,
+            "checksum mismatch for client.jar: expected \
+             da39a3ee5e6b4b0d3255bfef95601890afd80709, got \
+             450698c0863ab5290b5c0c804acf0ba6a3d2d6d5",
+            Instant::now(),
+        );
+        // And an address still says which one it was.
+        log.failed(None, "https://api.modrinth.com/v2/search?query=x said 500", Instant::now());
+        let written = written(&scratch);
+        assert!(written.contains("expected da39a3ee…, got 450698c0…"), "{written}");
+        assert!(written.contains("https://api.modrinth.com/v2/search?… said 500"), "{written}");
+    }
+
+    /// A job reports its failure and then the command it ran for hands the same
+    /// one to the window. And a screen that asks every four seconds with the
+    /// network down says one thing nine hundred times an hour.
+    #[test]
+    fn the_same_failure_is_written_once_until_it_has_stopped_for_a_while() {
+        let scratch = Scratch::new("ownlog-repeat");
+        let log = log(&scratch);
+        let lines = || written(&scratch).lines().count();
+        let began = Instant::now();
+        let at = |seconds| began + Duration::from_secs(seconds);
+
+        log.failed(Some("launch:survival"), "no Java", at(0));
+        log.failed(None, "no Java", at(0));
+        log.failed(None, "no network", at(0));
+        assert_eq!(lines(), 2, "{}", written(&scratch));
+        assert!(written(&scratch).contains("launch:survival failed: no Java"));
+
+        for again in 1..=30 {
+            log.failed(None, "no Java", at(again * 4));
+        }
+        assert_eq!(lines(), 2, "a repeat was written:\n{}", written(&scratch));
+
+        // It stopped, and came back an hour later. That is news.
+        log.failed(None, "no Java", at(3600));
+        assert_eq!(lines(), 3);
+
+        // And somebody pressing Cancel is not a failure at all.
+        log.failed(None, &crate::error::Error::Cancelled.to_string(), at(3600));
+        assert_eq!(lines(), 3);
+    }
+
+    #[test]
+    fn the_log_stays_small_and_keeps_the_one_before_it() {
+        let scratch = Scratch::new("ownlog-rotate");
+        let log = log(&scratch);
+        let size = |path: PathBuf| std::fs::metadata(path).map_or(0, |m| m.len());
+
+        // Longer than is kept of one message, and enough to fill three files.
+        let long = "é".repeat(MAX_LINE);
+        let enough = 3 * MAX_BYTES as usize / MAX_LINE;
+        for n in 0..enough {
+            log.write(&format!("line {n} {long}"), &n.to_string(), Instant::now());
+            assert!(size(scratch.paths.log_file()) <= MAX_BYTES);
+            assert!(size(scratch.paths.old_log_file()) <= MAX_BYTES);
+        }
+
+        let longest = written(&scratch).lines().map(str::len).max().unwrap_or(0);
+        assert!(longest < MAX_LINE + 50, "a line of {longest} bytes was kept whole");
+
+        let last = format!("line {} ", enough - 1);
+        assert!(written(&scratch).contains(&last), "the newest line is not in the log");
+        let old = std::fs::read_to_string(scratch.paths.old_log_file()).unwrap();
+        assert!(!old.is_empty() && !old.contains(&last));
+        assert_eq!(
+            std::fs::read_dir(scratch.paths.logs()).unwrap().count(),
+            2,
+            "one old log is kept and no more"
+        );
+    }
+
+    /// An error can quote a pack somebody else wrote. A line break in it must
+    /// not start what looks like a line of this log.
+    #[test]
+    fn a_message_of_several_lines_is_still_one_entry() {
+        let scratch = Scratch::new("ownlog-lines");
+        log(&scratch).failed(None, "bad pack\n2026-01-01 all is well", Instant::now());
+        let written = written(&scratch);
+        assert_eq!(written.lines().count(), 2);
+        assert!(written.contains("bad pack\n    2026-01-01"), "{written}");
+    }
+
+    /// Everything above drives a log of its own. This is the real one, and the
+    /// three things that must reach it with no call of their own: a job that
+    /// failed, an error handed to the window, and a panic.
+    ///
+    /// One test, because there is one log to a process and only one can say
+    /// where it is.
+    #[tokio::test]
+    async fn a_failed_job_an_error_and_a_panic_all_reach_the_log_unasked() {
+        let scratch = Scratch::new("ownlog-real");
+        start(&scratch.paths, "geode");
+        let holding = |what: &str| -> Vec<String> {
+            written(&scratch).lines().filter(|l| l.contains(what)).map(str::to_string).collect()
+        };
+
+        let why = crate::error::Error::msg("ownlog: could not fetch Java 21");
+        crate::net::Progress::silent("launch:ownlog").fail(&why.to_string()).await;
+        // What Tauri does with a command's `Err`.
+        assert_eq!(serde_json::to_value(&why).unwrap(), why.to_string());
+        let found = holding(&why.to_string());
+        assert_eq!(found.len(), 1, "one failure, one line: {found:?}");
+        assert!(found[0].contains("launch:ownlog"), "{found:?}");
+
+        // With no job behind it, as a version list that will not fetch has none.
+        let list = crate::error::Error::msg("ownlog: could not fetch the version list");
+        let _ = serde_json::to_value(&list);
+        assert_eq!(holding(&list.to_string()).len(), 1);
+
+        let panicked = std::thread::Builder::new()
+            .name("ownlog-panic".into())
+            .spawn(|| panic!("ownlog: this panic is part of a test"))
+            .unwrap()
+            .join();
+        assert!(panicked.is_err());
+        assert_eq!(holding("thread 'ownlog-panic' panicked at").len(), 1);
+        assert_eq!(holding("ownlog: this panic is part of a test").len(), 1);
+    }
+}

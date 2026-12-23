@@ -1249,6 +1249,8 @@ fn carry_out<'a>(
         if let Err(e) =
             start_again(sink, paths, http, registry, id, heap_ceiling_mb, attempt).await
         {
+            // Nobody asked for this start, so nobody is handed its error.
+            crate::ownlog::failed(Some(&format!("server:{id}")), &e.to_string());
             super::schedule::announce(sink, id, format!("could not start it again: {e}"));
         }
     })

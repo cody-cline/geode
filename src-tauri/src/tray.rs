@@ -139,9 +139,9 @@ fn appindicator_present() -> bool {
 /// bring it back and no way to quit would be strictly worse than that.
 pub fn start(app: &tauri::App) {
     if !appindicator_present() {
-        eprintln!(
-            "geode: no appindicator library on this system, so there is no tray icon; \
-             closing the window will exit Geode"
+        crate::ownlog::say(
+            "no appindicator library on this system, so there is no tray icon; \
+             closing the window will exit Geode",
         );
         return;
     }
@@ -150,13 +150,13 @@ pub fn start(app: &tauri::App) {
         // `default_window_icon` comes from the icons the bundler was given, so
         // this means the build has none at all — nothing to draw, and nothing
         // to do about it from here.
-        Ok(false) => eprintln!(
-            "geode: this build has no window icon to put in the tray; \
-             closing the window will exit Geode"
+        Ok(false) => crate::ownlog::say(
+            "this build has no window icon to put in the tray; \
+             closing the window will exit Geode",
         ),
-        Err(e) => eprintln!(
-            "geode: could not put Geode in the tray, so closing the window will exit it: {e}"
-        ),
+        Err(e) => crate::ownlog::say(format!(
+            "could not put Geode in the tray, so closing the window will exit it: {e}"
+        )),
     }
 }
 
@@ -474,7 +474,7 @@ async fn remember_the_answer(app: &AppHandle, keep: bool) {
         config.close_to_tray = false;
     }
     if let Err(e) = config.save(&state.paths).await {
-        eprintln!("geode: could not remember the tray answer: {e}");
+        crate::ownlog::say(format!("could not remember the tray answer: {e}"));
     }
     state.set_config(config).await;
 }

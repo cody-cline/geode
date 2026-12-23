@@ -97,7 +97,10 @@ async fn run_backup(
                 let _ = super::backup::prune(paths, &server.id, keep as usize).await;
             }
         }
-        Err(e) => announce(sink, &server.id, format!("scheduled backup failed: {e}")),
+        Err(e) => {
+            progress.fail(&e.to_string()).await;
+            announce(sink, &server.id, format!("scheduled backup failed: {e}"));
+        }
     }
 }
 

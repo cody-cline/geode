@@ -196,6 +196,13 @@ impl Paths {
     pub fn logs(&self) -> PathBuf {
         self.root.join("logs")
     }
+    /// Geode's own log, and the one before it. See [`crate::ownlog`].
+    pub fn log_file(&self) -> PathBuf {
+        self.logs().join("geode.log")
+    }
+    pub fn old_log_file(&self) -> PathBuf {
+        self.logs().join("geode.old.log")
+    }
 
     /// Resolve a Maven coordinate (`group:artifact:version[:classifier][@ext]`)
     /// to its path inside the shared library store.

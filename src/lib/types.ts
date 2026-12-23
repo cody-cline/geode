@@ -1675,6 +1675,8 @@ export interface PackArrival {
 export interface AppInfo {
   version: string;
   dataDir: string;
+  /** Geode's own log. */
+  logFile: string;
   platform: string;
   hasClientId: boolean;
 }

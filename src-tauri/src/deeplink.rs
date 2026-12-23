@@ -71,7 +71,7 @@ pub fn start(app: &tauri::App) {
     // is absent because it cannot register a scheme at runtime at all.
     #[cfg(any(target_os = "linux", all(debug_assertions, windows)))]
     if let Err(e) = app.deep_link().register_all() {
-        eprintln!("geode: could not register geode:// links: {e}");
+        crate::ownlog::say(format!("could not register geode:// links: {e}"));
     }
 
     // Subscribed before the launch link is read, so a link forwarded in
@@ -97,7 +97,7 @@ pub fn open(app: &AppHandle, raw: &str) {
         Ok(link) => link.to_url(),
         Err(e) => {
             // Not the link itself: it carries a share code, which is a secret.
-            eprintln!("geode: ignored a geode:// link that is not valid: {e}");
+            crate::ownlog::say(format!("ignored a geode:// link that is not valid: {e}"));
             return;
         }
     };

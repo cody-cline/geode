@@ -118,6 +118,8 @@ pub async fn set_config(
 pub struct AppInfo {
     pub version: String,
     pub data_dir: String,
+    /// Geode's own log, for somebody reporting a problem to find.
+    pub log_file: String,
     pub platform: String,
     pub has_client_id: bool,
 }
@@ -138,6 +140,7 @@ pub async fn app_info(state: State<'_, AppState>) -> Result<AppInfo> {
     Ok(AppInfo {
         version: env!("CARGO_PKG_VERSION").into(),
         data_dir: state.paths.root.to_string_lossy().to_string(),
+        log_file: state.paths.log_file().to_string_lossy().to_string(),
         platform: crate::meta::piston::current_os().to_string(),
         has_client_id: config.effective_client_id().is_some(),
     })

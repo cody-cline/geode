@@ -1613,6 +1613,30 @@ function About() {
             Java runtimes. Deleting this folder resets Geode completely.
           </p>
         </div>
+        {info && (
+          <div className={styles.field}>
+            <label className="label">Geode's own log</label>
+            <div className={styles.inlineRow}>
+              <code className={styles.path}>{info.logFile}</code>
+              <button
+                className="btn"
+                onClick={() =>
+                  revealItemInDir(info.logFile).catch((e) =>
+                    reportError("Could not show the log", e),
+                  )
+                }
+              >
+                <FolderOpen size={14} />
+                Show
+              </button>
+            </div>
+            <p className="hint">
+              What went wrong in Geode itself, to send with a bug report.
+              Passwords, sign-in tokens and share links are left out of it.
+              Folder names and server addresses are not.
+            </p>
+          </div>
+        )}
       </section>
     </div>
   );

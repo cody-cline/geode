@@ -89,9 +89,15 @@ impl From<serde_json::Error> for Error {
     }
 }
 
+/// How a failed command reaches the window, and so the one place that sees all
+/// of them. Nothing else serialises an `Error`, so being turned into JSON *is*
+/// being handed to a person, and it is written to Geode's own log here rather
+/// than by each command.
 impl Serialize for Error {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(&self.to_string())
+        let why = self.to_string();
+        crate::ownlog::failed(None, &why);
+        s.serialize_str(&why)
     }
 }
 

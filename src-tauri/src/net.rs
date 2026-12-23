@@ -159,7 +159,10 @@ impl Progress {
         self.emit("Done".into(), true, None).await;
     }
 
+    /// End the job in failure, and put it in Geode's own log — from a silent
+    /// job as well, whose failure nobody was watching for.
     pub async fn fail(&self, err: &str) {
+        crate::ownlog::failed(Some(&self.id), err);
         self.emit("Failed".into(), true, Some(err.to_string()))
             .await;
     }

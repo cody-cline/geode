@@ -935,7 +935,9 @@ fn parsed<T: serde::de::DeserializeOwned>(body: &Bytes) -> std::result::Result<T
 /// for it — those are written for a person, and the person here holds the
 /// token.
 fn refused(e: crate::error::Error) -> Response<Body> {
-    message(StatusCode::BAD_REQUEST, &e.to_string())
+    let why = e.to_string();
+    crate::ownlog::failed(None, &why);
+    message(StatusCode::BAD_REQUEST, &why)
 }
 
 fn answer(result: crate::error::Result<()>) -> Response<Body> {
