@@ -2,6 +2,8 @@ pub mod fabric;
 pub mod forge;
 pub mod piston;
 
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -163,6 +165,44 @@ pub async fn vanilla_version_json(
     Ok(json)
 }
 
+/// Every file in the shared library store that Mojang pins to a SHA-1, from
+/// the manifest of each Minecraft version this machine has.
+///
+/// All of them rather than the one being installed, because the store is
+/// shared: a loader for 1.21.1 writing over a jar that 1.20.1 pins would break
+/// an instance nobody is touching. The names under `versions/` are matched
+/// against Mojang's list, which leaves out the merged manifests kept in the
+/// same place — half of one of those is the loader's own account of itself.
+pub async fn pinned_libraries(
+    paths: &Paths,
+    manifest: &piston::VersionManifest,
+) -> Result<HashMap<PathBuf, String>> {
+    let listed: HashSet<&str> = manifest.versions.iter().map(|v| v.id.as_str()).collect();
+    let mut pinned = HashMap::new();
+    let mut versions = tokio::fs::read_dir(paths.versions()).await?;
+    while let Some(entry) = versions.next_entry().await? {
+        let name = entry.file_name();
+        let Some(id) = name.to_str().filter(|id| listed.contains(id)) else {
+            continue;
+        };
+        let Ok(bytes) = tokio::fs::read(paths.version_json(id)?).await else {
+            continue;
+        };
+        let Ok(version) = serde_json::from_slice::<piston::VersionJson>(&bytes) else {
+            continue;
+        };
+        for downloads in version.libraries.into_iter().filter_map(|l| l.downloads) {
+            for art in downloads.artifact.into_iter().chain(downloads.classifiers.into_values()) {
+                let at = art.path.and_then(|path| paths.library(&path).ok());
+                if let (Some(at), Some(sha1)) = (at, art.sha1) {
+                    pinned.insert(at, sha1);
+                }
+            }
+        }
+    }
+    Ok(pinned)
+}
+
 /// Loader builds available for a Minecraft version, newest first.
 pub async fn loader_versions(
     client: &reqwest::Client,
@@ -190,6 +230,65 @@ pub async fn loader_versions(
 mod tests {
     use super::*;
     use crate::paths::Scratch;
+
+    /// The pins cover every Minecraft version on the machine and nothing a
+    /// loader said about itself.
+    ///
+    /// A merged manifest sits beside the vanilla ones under `versions/` and
+    /// parses the same way, so the only thing telling them apart is whether
+    /// Mojang lists the name. Counting one would let an installer pin its own
+    /// bytes over somebody else's jar.
+    #[tokio::test]
+    async fn pins_come_from_every_minecraft_version_and_from_no_loader() {
+        let scratch = Scratch::new("meta-pins");
+        let paths = &scratch.paths;
+        for (id, jar, sha1) in [
+            ("1.21.1", "com/google/guava/guava/32.1.2-jre/guava-32.1.2-jre.jar", "aa"),
+            ("1.20.1", "com/google/guava/guava/31.1-jre/guava-31.1-jre.jar", "bb"),
+            ("neoforge-21.1.248", "net/neoforged/neoforge/21.1.248/neoforge.jar", "cc"),
+        ] {
+            let version = serde_json::json!({
+                "id": id,
+                "libraries": [{
+                    "name": "a:b:1",
+                    "downloads": {
+                        "artifact": {"path": jar, "sha1": sha1, "url": "https://example.invalid/"},
+                        "classifiers": {"natives-linux": {
+                            "path": format!("{jar}.natives"), "sha1": sha1, "url": "https://example.invalid/"
+                        }}
+                    }
+                }]
+            });
+            tokio::fs::create_dir_all(paths.version_dir(id).unwrap())
+                .await
+                .unwrap();
+            tokio::fs::write(paths.version_json(id).unwrap(), version.to_string())
+                .await
+                .unwrap();
+        }
+
+        let pinned = pinned_libraries(paths, &manifest_listing(&["1.21.1", "1.20.1", "1.19.4"]))
+            .await
+            .expect("the pins are read off the disk");
+
+        let mut found: Vec<(String, &str)> = pinned
+            .iter()
+            .map(|(path, sha1)| {
+                let rel = path.strip_prefix(paths.libraries()).unwrap();
+                (rel.to_string_lossy().replace('\\', "/"), sha1.as_str())
+            })
+            .collect();
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                ("com/google/guava/guava/31.1-jre/guava-31.1-jre.jar".into(), "bb"),
+                ("com/google/guava/guava/31.1-jre/guava-31.1-jre.jar.natives".into(), "bb"),
+                ("com/google/guava/guava/32.1.2-jre/guava-32.1.2-jre.jar".into(), "aa"),
+                ("com/google/guava/guava/32.1.2-jre/guava-32.1.2-jre.jar.natives".into(), "aa"),
+            ]
+        );
+    }
 
     fn manifest_listing(ids: &[&str]) -> piston::VersionManifest {
         piston::VersionManifest {

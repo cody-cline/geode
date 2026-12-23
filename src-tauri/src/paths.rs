@@ -166,6 +166,25 @@ impl Paths {
     pub fn asset_indexes(&self) -> PathBuf {
         self.assets().join("indexes")
     }
+    /// One asset index, under the id the version manifest gives it.
+    ///
+    /// This and the two below refuse an id that is not one safe component, for
+    /// the reason [`version_name`] does: the manifest that names the file also
+    /// names the URL and the hash it is checked against, so the hash proves
+    /// nothing about where it may be written.
+    pub fn asset_index(&self, id: &str) -> Result<PathBuf> {
+        let id = single_name(id, "an asset index name")?;
+        Ok(self.asset_indexes().join(format!("{}.json", id.display())))
+    }
+    /// The real-file tree that versions before 1.7 read instead of the store.
+    pub fn virtual_assets(&self, id: &str) -> Result<PathBuf> {
+        let id = single_name(id, "an asset index name")?;
+        Ok(self.assets().join("virtual").join(id))
+    }
+    pub fn log_config(&self, id: &str) -> Result<PathBuf> {
+        let id = single_name(id, "a log configuration name")?;
+        Ok(self.assets().join("log_configs").join(id))
+    }
     pub fn versions(&self) -> PathBuf {
         self.root.join("versions")
     }
@@ -209,6 +228,23 @@ impl Paths {
     pub fn icon_cache(&self) -> PathBuf {
         self.cache().join("icons")
     }
+    /// A Forge or NeoForge installer jar, kept so a relaunch need not fetch it.
+    ///
+    /// `loader` is a version string that can have come from a pack, exactly as
+    /// the ids [`version_name`] describes do, and so can the one below.
+    pub fn loader_installer(&self, flavor: &str, loader: &str) -> Result<PathBuf> {
+        let loader = version_name(loader)?;
+        Ok(self
+            .cache()
+            .join("installers")
+            .join(format!("{flavor}-{}.jar", loader.display())))
+    }
+    /// Where one installer's payloads are unpacked while it runs. The whole
+    /// directory is deleted afterwards, which is the reason not to let a pack
+    /// say where it is.
+    pub fn loader_work(&self, loader: &str) -> Result<PathBuf> {
+        Ok(self.cache().join("forge-work").join(version_name(loader)?))
+    }
     pub fn logs(&self) -> PathBuf {
         self.root.join("logs")
     }
@@ -222,8 +258,17 @@ impl Paths {
 
     /// Resolve a Maven coordinate (`group:artifact:version[:classifier][@ext]`)
     /// to its path inside the shared library store.
-    pub fn maven(&self, coord: &str) -> PathBuf {
-        self.libraries().join(maven_relative_path(coord))
+    pub fn maven(&self, coord: &str) -> Result<PathBuf> {
+        Ok(self.libraries().join(maven_relative_path(coord)?))
+    }
+    /// The path a manifest gives for a library, inside the shared store.
+    ///
+    /// Refused when it would leave the store. A library's `path`, `url` and
+    /// `sha1` are three strings out of one document, so the download being
+    /// checked against that hash says nothing about where it lands: whoever
+    /// wrote the document wrote all three.
+    pub fn library(&self, path: &str) -> Result<PathBuf> {
+        Ok(self.libraries().join(library_path(PathBuf::from(path), path)?))
     }
 
     pub async fn ensure_all(&self) -> std::io::Result<()> {
@@ -251,7 +296,12 @@ impl Paths {
 /// Also handles the `:classifier` and `@extension` suffixes that Forge and the
 /// natives entries use, e.g.
 /// `org.lwjgl:lwjgl:3.3.3:natives-linux` and `net.minecraftforge:forge:1.20.1-47.2.0:installer@jar`.
-pub fn maven_relative_path(coord: &str) -> PathBuf {
+///
+/// Refuses a coordinate that would not stay inside the directory it is joined
+/// to. `PathBuf::push` *replaces* the buffer when handed something absolute, so
+/// `g:/etc/cron.d/evil:1` came out as `/etc/cron.d/evil-1.jar`.
+pub fn maven_relative_path(coord: &str) -> Result<PathBuf> {
+    let whole = coord;
     let (coord, ext) = match coord.split_once('@') {
         Some((c, e)) => (c, e),
         None => (coord, "jar"),
@@ -275,7 +325,18 @@ pub fn maven_relative_path(coord: &str) -> PathBuf {
     p.push(artifact);
     p.push(version);
     p.push(filename);
-    p
+    library_path(p, whole)
+}
+
+/// `rel` if it stays inside the library store, or a refusal naming the string
+/// it was made from.
+fn library_path(rel: PathBuf, named: &str) -> Result<PathBuf> {
+    if !is_safe_relative(&rel) {
+        return Err(Error::msg(format!(
+            "'{named}' is not a library Geode can keep files under"
+        )));
+    }
+    Ok(rel)
 }
 
 /// A version id, checked to be a single safe directory name.
@@ -295,11 +356,15 @@ pub fn maven_relative_path(coord: &str) -> PathBuf {
 /// `instance::content`'s `resolve_in` hold this rule for the other names that
 /// arrive from outside: safe, and exactly one component.
 fn version_name(id: &str) -> Result<&Path> {
+    single_name(id, "a version name")
+}
+
+/// The same refusal for the other names a version manifest supplies, saying
+/// `what` was wrong. One of the directories they name is deleted whole.
+fn single_name<'a>(id: &'a str, what: &str) -> Result<&'a Path> {
     let p = Path::new(id);
     if !is_one_name(p) {
-        return Err(Error::msg(format!(
-            "'{id}' is not a version name Geode can keep files under"
-        )));
+        return Err(Error::msg(format!("'{id}' is not {what} Geode can keep files under")));
     }
     Ok(p)
 }
@@ -506,7 +571,7 @@ mod tests {
     #[test]
     fn maven_plain() {
         assert_eq!(
-            maven_relative_path("net.fabricmc:intermediary:1.21.4"),
+            maven_relative_path("net.fabricmc:intermediary:1.21.4").unwrap(),
             PathBuf::from("net/fabricmc/intermediary/1.21.4/intermediary-1.21.4.jar")
         );
     }
@@ -514,7 +579,7 @@ mod tests {
     #[test]
     fn maven_with_classifier() {
         assert_eq!(
-            maven_relative_path("org.lwjgl:lwjgl:3.3.3:natives-linux"),
+            maven_relative_path("org.lwjgl:lwjgl:3.3.3:natives-linux").unwrap(),
             PathBuf::from("org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3-natives-linux.jar")
         );
     }
@@ -522,9 +587,63 @@ mod tests {
     #[test]
     fn maven_with_extension() {
         assert_eq!(
-            maven_relative_path("de.oceanlabs.mcp:mcp_config:1.20.1:mappings@txt"),
+            maven_relative_path("de.oceanlabs.mcp:mcp_config:1.20.1:mappings@txt").unwrap(),
             PathBuf::from("de/oceanlabs/mcp/mcp_config/1.20.1/mcp_config-1.20.1-mappings.txt")
         );
+    }
+
+    /// A library's place on disk comes from a document somebody else wrote —
+    /// as a path, or as a coordinate a path is built from — and neither may
+    /// leave the store.
+    ///
+    /// The coordinates are the three shapes that did. `PathBuf::push` drops
+    /// what it holds when it is handed something absolute, so a `/` at the
+    /// start of any one part was enough, and `..` needed nothing at all.
+    #[test]
+    fn a_library_named_by_a_manifest_stays_inside_the_store() {
+        let paths = Paths {
+            root: PathBuf::from("/home/somebody/.local/share/geode"),
+        };
+        for coord in [
+            "/etc/cron.d:evil:1",
+            "g:/etc/cron.d/evil:1",
+            "a:/../../../../tmp/pwn:1",
+            "a/../../../../../../tmp:evil:1",
+            "a:b:..",
+            "g:a:1:x/../../../../../evil",
+            "g:a:1@/../../../../../evil",
+        ] {
+            let refused = paths
+                .maven(coord)
+                .expect_err(&format!("{coord:?} resolved to a path"))
+                .to_string();
+            assert!(
+                refused.contains(coord) && refused.contains("is not a library"),
+                "the refusal should name what was refused: {refused}"
+            );
+        }
+        for path in ["/etc/cron.d/evil", "../evil.jar", "a/../../evil.jar"] {
+            assert!(paths.library(path).is_err(), "library accepted {path:?}");
+        }
+
+        // The names real manifests carry, odd ones included.
+        for (coord, at) in [
+            (
+                "net.fabricmc:sponge-mixin:0.15.4+mixin.0.8.7",
+                "net/fabricmc/sponge-mixin/0.15.4+mixin.0.8.7/sponge-mixin-0.15.4+mixin.0.8.7.jar",
+            ),
+            (
+                "net.md-5:SpecialSource:1.8.5",
+                "net/md-5/SpecialSource/1.8.5/SpecialSource-1.8.5.jar",
+            ),
+            (
+                "net.neoforged:neoform:1.21.1-20240808.144430:mappings-merged@txt",
+                "net/neoforged/neoform/1.21.1-20240808.144430/neoform-1.21.1-20240808.144430-mappings-merged.txt",
+            ),
+        ] {
+            assert_eq!(paths.maven(coord).unwrap(), paths.libraries().join(at));
+            assert_eq!(paths.library(at).unwrap(), paths.libraries().join(at));
+        }
     }
 
     #[test]
@@ -651,6 +770,27 @@ mod tests {
                 "version_jar accepted {id:?}"
             );
             assert!(paths.natives(id).is_err(), "natives accepted {id:?}");
+            // A loader version arrives the same way and is not a version id on
+            // its own, so the two paths built from it alone are held to this
+            // here. `loader_work` is the one that is deleted recursively.
+            assert!(
+                paths.loader_installer("neoforge", id).is_err(),
+                "loader_installer accepted {id:?}"
+            );
+            assert!(
+                paths.loader_work(id).is_err(),
+                "loader_work accepted {id:?}"
+            );
+            // And the ids a version manifest gives the files beside it.
+            assert!(
+                paths.asset_index(id).is_err(),
+                "asset_index accepted {id:?}"
+            );
+            assert!(
+                paths.virtual_assets(id).is_err(),
+                "virtual_assets accepted {id:?}"
+            );
+            assert!(paths.log_config(id).is_err(), "log_config accepted {id:?}");
         }
 
         // And the real ids every loader produces still resolve, under
@@ -680,5 +820,27 @@ mod tests {
                 paths.root.join("natives").join(id)
             );
         }
+
+        // The real names the other five are asked for.
+        assert_eq!(
+            paths.loader_installer("neoforge", "21.1.248").unwrap(),
+            paths.cache().join("installers/neoforge-21.1.248.jar")
+        );
+        assert_eq!(
+            paths.loader_work("1.20.1-47.2.0").unwrap(),
+            paths.cache().join("forge-work/1.20.1-47.2.0")
+        );
+        assert_eq!(
+            paths.asset_index("1.7.10").unwrap(),
+            paths.asset_indexes().join("1.7.10.json")
+        );
+        assert_eq!(
+            paths.virtual_assets("pre-1.6").unwrap(),
+            paths.assets().join("virtual/pre-1.6")
+        );
+        assert_eq!(
+            paths.log_config("client-1.21.2.xml").unwrap(),
+            paths.assets().join("log_configs/client-1.21.2.xml")
+        );
     }
 }

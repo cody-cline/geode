@@ -150,6 +150,13 @@ pub struct Library {
     /// `downloads` and expect the launcher to construct the URL itself.
     #[serde(default)]
     pub url: Option<String>,
+    /// The hash and size of the jar at `url`, which Fabric publishes beside
+    /// most of its libraries. Its own loader and intermediary jars carry
+    /// neither, and nothing of Quilt's does.
+    #[serde(default)]
+    pub sha1: Option<String>,
+    #[serde(default)]
+    pub size: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -287,10 +294,16 @@ fn rule_matches(rule: &Rule, features: &HashMap<String, bool>) -> bool {
                 return false;
             }
         }
-        // `os.version` is a regex against the kernel/OS version. It only ever
-        // appears to single out old Windows builds, so on other platforms we
-        // treat it as satisfied rather than pull in a regex engine.
-        if os.version.is_some() && current_os() == "windows" {
+        // `os.version` is a regex against the OS version, and Geode does not
+        // read it: a rule carrying one matches on no platform, whichever way
+        // it points. An `allow` is then not granted and a `disallow` not
+        // applied. Mojang publishes two, and that is the right answer to the
+        // first of them: up to 1.6.4, LWJGL is swapped for another build on
+        // macOS 10.5, by a `disallow` on the ordinary build and an `allow` on
+        // the other, so reading both as satisfied gave every Mac the 10.5 one.
+        // The second adds `-Dos.name=Windows 10` for `^10\.`, which is left
+        // out and changes only the name Java reports.
+        if os.version.is_some() {
             return false;
         }
     }
@@ -359,9 +372,19 @@ pub fn merge_inherited(child: VersionJson, parent: VersionJson) -> VersionJson {
         merged.downloads.insert(k, v);
     }
 
-    let mut libs = child.libraries;
-    libs.extend(merged.libraries);
-    merged.libraries = dedupe_libraries(libs);
+    // Mojang's list loses what the loader brings its own copy of and is
+    // otherwise left alone. It names one library several times on purpose —
+    // one version for macOS and one for everything else, and again for the
+    // natives — and the rules on each entry are what choose between them.
+    let mut libs = dedupe_libraries(child.libraries);
+    let theirs: std::collections::HashSet<String> = libs.iter().map(library_key).collect();
+    libs.extend(
+        merged
+            .libraries
+            .into_iter()
+            .filter(|lib| !theirs.contains(&library_key(lib))),
+    );
+    merged.libraries = libs;
 
     match (child.arguments, merged.arguments.take()) {
         (Some(c), Some(mut p)) => {
@@ -381,6 +404,16 @@ pub fn merge_inherited(child: VersionJson, parent: VersionJson) -> VersionJson {
     merged
 }
 
+/// `group:artifact[:classifier]`: a library whatever its version.
+fn library_key(lib: &Library) -> String {
+    let parts: Vec<&str> = lib.name.split(':').collect();
+    match parts.len() {
+        0 | 1 => lib.name.clone(),
+        2 | 3 => format!("{}:{}", parts[0], parts[1]),
+        _ => format!("{}:{}:{}", parts[0], parts[1], parts[3]),
+    }
+}
+
 /// Keep the first occurrence of each `group:artifact[:classifier]`, dropping
 /// later (lower-priority) versions. Without this a Forge instance ends up with
 /// two ASM versions on the classpath and crashes at startup.
@@ -388,13 +421,7 @@ fn dedupe_libraries(libs: Vec<Library>) -> Vec<Library> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::with_capacity(libs.len());
     for lib in libs {
-        let parts: Vec<&str> = lib.name.split(':').collect();
-        let key = match parts.len() {
-            0 | 1 => lib.name.clone(),
-            2 | 3 => format!("{}:{}", parts[0], parts[1]),
-            _ => format!("{}:{}:{}", parts[0], parts[1], parts[3]),
-        };
-        if seen.insert(key) {
+        if seen.insert(library_key(&lib)) {
             out.push(lib);
         }
     }
@@ -449,6 +476,57 @@ mod tests {
         assert!(!rules_allow(&rules, &feats()));
     }
 
+    /// The LWJGL pair every version up to 1.6.4 carries, in the shape Mojang
+    /// publishes it: the ordinary build for everybody except macOS 10.5, and
+    /// another build for macOS 10.5 alone.
+    ///
+    /// Written against whichever OS the test runs on, because the name is
+    /// compared first and `osx` would short-circuit everywhere but a Mac.
+    /// Reading the version as satisfied swapped the pair: the build for
+    /// everybody was denied and the one for 10.5 was installed.
+    #[test]
+    fn a_rule_about_one_os_version_is_not_applied_to_every_version() {
+        let one_version = |action: &str| Rule {
+            action: action.into(),
+            os: Some(OsRule {
+                name: Some(current_os().to_string()),
+                version: Some(r"^10\.5\.\d$".into()),
+                arch: None,
+            }),
+            features: HashMap::new(),
+        };
+        let everybody = Rule {
+            action: "allow".into(),
+            os: None,
+            features: HashMap::new(),
+        };
+
+        assert!(
+            rules_allow(&[everybody, one_version("disallow")], &feats()),
+            "a library excluded from one release of this OS was dropped from all of them"
+        );
+        assert!(
+            !rules_allow(&[one_version("allow")], &feats()),
+            "a library meant for one release of this OS was given to all of them"
+        );
+    }
+
+    /// Fabric publishes a hash beside a library that has no `downloads` block,
+    /// and a field left off this struct is one serde drops without a word.
+    #[test]
+    fn a_library_keeps_the_hash_fabric_publishes_for_it() {
+        let lib: Library = serde_json::from_str(
+            r#"{"name": "org.ow2.asm:asm:9.7.1", "url": "https://maven.fabricmc.net/",
+                "sha1": "f0ed132a49244b042cd0e15702ab9f2ce3cc8436", "size": 126093}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            lib.sha1.as_deref(),
+            Some("f0ed132a49244b042cd0e15702ab9f2ce3cc8436")
+        );
+        assert_eq!(lib.size, Some(126093));
+    }
+
     #[test]
     fn feature_gated_argument() {
         let mut features = HashMap::new();
@@ -472,6 +550,8 @@ mod tests {
                 natives: None,
                 extract: None,
                 url: None,
+                sha1: None,
+                size: None,
             },
             Library {
                 name: "org.ow2.asm:asm:9.3".into(),
@@ -480,10 +560,62 @@ mod tests {
                 natives: None,
                 extract: None,
                 url: None,
+                sha1: None,
+                size: None,
             },
         ];
         let out = dedupe_libraries(libs);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].name, "org.ow2.asm:asm:9.6");
+    }
+
+    /// Mojang names one library several times on purpose: the macOS version
+    /// and the version for everybody else, and once more for the natives. Kept
+    /// to the first of each, a loader on 1.14.4 to 1.18.2 was left with LWJGL
+    /// for macOS only, and the game died looking for it everywhere else.
+    ///
+    /// The list is cut from 1.16.5's, in its order.
+    #[test]
+    fn a_loader_leaves_mojangs_own_list_whole() {
+        let vanilla: VersionJson = serde_json::from_value(serde_json::json!({
+            "id": "1.16.5",
+            "libraries": [
+                {"name": "org.ow2.asm:asm:9.3"},
+                {"name": "org.lwjgl:lwjgl:3.2.1",
+                 "rules": [{"action": "allow", "os": {"name": "osx"}}]},
+                {"name": "org.lwjgl:lwjgl:3.2.2",
+                 "rules": [{"action": "allow"}, {"action": "disallow", "os": {"name": "osx"}}]},
+                {"name": "org.lwjgl:lwjgl:3.2.1",
+                 "rules": [{"action": "allow", "os": {"name": "osx"}}],
+                 "natives": {"osx": "natives-macos"}},
+                {"name": "org.lwjgl:lwjgl:3.2.2",
+                 "rules": [{"action": "allow"}, {"action": "disallow", "os": {"name": "osx"}}],
+                 "natives": {"linux": "natives-linux", "windows": "natives-windows"}},
+            ]
+        }))
+        .unwrap();
+        let loader: VersionJson = serde_json::from_value(serde_json::json!({
+            "id": "1.16.5-forge",
+            "libraries": [{"name": "org.ow2.asm:asm:9.6"}, {"name": "org.ow2.asm:asm:9.5"}]
+        }))
+        .unwrap();
+
+        let merged = merge_inherited(loader, vanilla);
+        let names: Vec<(&str, bool)> = merged
+            .libraries
+            .iter()
+            .map(|l| (l.name.as_str(), l.is_native_only()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                // The loader's, once, in place of Mojang's.
+                ("org.ow2.asm:asm:9.6", false),
+                ("org.lwjgl:lwjgl:3.2.1", false),
+                ("org.lwjgl:lwjgl:3.2.2", false),
+                ("org.lwjgl:lwjgl:3.2.1", true),
+                ("org.lwjgl:lwjgl:3.2.2", true),
+            ]
+        );
     }
 }

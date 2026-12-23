@@ -11,6 +11,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use sha1::{Digest, Sha1};
 
 use crate::error::{Error, Result};
 use crate::meta::piston::{Library, VersionJson};
@@ -55,28 +56,43 @@ pub async fn versions(
         }
         Flavor::Forge => {
             let xml = client.get(FORGE_METADATA).send().await?.text().await?;
-            let prefix = format!("{mc_version}-");
-            let mut matched: Vec<String> = xml
-                .split("<version>")
-                .skip(1)
-                .filter_map(|chunk| chunk.split("</version>").next())
-                .filter(|v| v.starts_with(&prefix))
-                .map(|s| s.to_string())
-                .collect();
-            matched.reverse();
-            Ok(matched)
+            Ok(forge_builds(&xml, mc_version))
         }
     }
 }
 
+/// Forge's builds for a Minecraft version, by number. The feed is in no one
+/// order: most versions run newest to oldest, and what has been built since
+/// is added after them oldest to newest.
+fn forge_builds(xml: &str, mc_version: &str) -> Vec<String> {
+    let prefix = format!("{mc_version}-");
+    let mut matched: Vec<String> = xml
+        .split("<version>")
+        .skip(1)
+        .filter_map(|chunk| chunk.split("</version>").next())
+        .filter(|v| v.starts_with(&prefix))
+        .map(|s| s.to_string())
+        .collect();
+    // `1.7.10-10.13.4.1614-1.7.10`: the build is the part in the middle.
+    matched.sort_by_key(|v| {
+        let build = v[prefix.len()..].split('-').next().unwrap_or_default();
+        let numbers: Vec<u32> = build.split('.').filter_map(|n| n.parse().ok()).collect();
+        std::cmp::Reverse(numbers)
+    });
+    matched
+}
+
 /// NeoForge drops the leading `1.` and encodes the patch as its minor:
-/// Minecraft `1.21.4` -> NeoForge `21.4.x`, and `1.21` -> `21.0.x`.
+/// Minecraft `1.21.4` -> NeoForge `21.4.x`, and `1.21` -> `21.0.x`. A version
+/// with no `1.` to drop is written out whole: `26.1` -> `26.1.0.x`.
 fn neo_prefix(mc_version: &str) -> String {
-    let rest = mc_version.strip_prefix("1.").unwrap_or(mc_version);
-    let mut it = rest.split('.');
-    let major = it.next().unwrap_or("0");
-    let minor = it.next().unwrap_or("0");
-    format!("{major}.{minor}.")
+    let (rest, parts) = match mc_version.strip_prefix("1.") {
+        Some(rest) => (rest, 2),
+        None => (mc_version, 3),
+    };
+    let mut numbers: Vec<&str> = rest.split('.').collect();
+    numbers.resize(parts, "0");
+    format!("{}.", numbers.join("."))
 }
 
 fn installer_url(flavor: Flavor, mc_version: &str, loader: &str) -> String {
@@ -151,6 +167,9 @@ struct Processor {
 
 /// Download the installer, run its client processors, and return the loader's
 /// version JSON (still carrying `inheritsFrom`).
+///
+/// `pinned` is what [`crate::meta::pinned_libraries`] found: the files in the
+/// shared store whose bytes are not this installer's to choose.
 #[allow(clippy::too_many_arguments)] // the installer genuinely needs all of it
 pub async fn install(
     client: &reqwest::Client,
@@ -159,16 +178,22 @@ pub async fn install(
     mc_version: &str,
     loader: &str,
     vanilla_jar: &Path,
+    pinned: HashMap<PathBuf, String>,
     java_exe: &Path,
     progress: &Progress,
 ) -> Result<VersionJson> {
+    let installer_path = paths.loader_installer(flavor_slug(flavor), loader)?;
+    let work_dir = paths.loader_work(loader)?;
+
     progress.stage("Fetching installer", 1).await;
 
+    // One loader install at a time, whichever loader. Two instances of one
+    // build share `work_dir`, which the first to finish deletes; two builds
+    // for one Minecraft version share the patched game jars their processors
+    // write into the library store.
+    let _turn = crate::net::turn(&paths.cache().join("forge-work")).await;
+
     let url = installer_url(flavor, mc_version, loader);
-    let installer_path = paths
-        .cache()
-        .join("installers")
-        .join(format!("{}-{loader}.jar", flavor_slug(flavor)));
     crate::net::fetch_one(client, &Download::new(url, installer_path.clone())).await?;
     progress.advance(1, "installer").await;
 
@@ -176,14 +201,20 @@ pub async fn install(
     // tens of megabytes.
     let installer_for_read = installer_path.clone();
     let libraries_dir = paths.libraries();
-    let work_dir = paths.cache().join("forge-work").join(loader);
     let work_for_extract = work_dir.clone();
 
     let unpacked = tokio::task::spawn_blocking(move || {
-        unpack_installer(&installer_for_read, &libraries_dir, &work_for_extract)
+        unpack_installer(&installer_for_read, &libraries_dir, &work_for_extract, &pinned)
     })
     .await
-    .map_err(|e| Error::msg(format!("installer unpack panicked: {e}")))??;
+    .map_err(|e| Error::msg(format!("installer unpack panicked: {e}")))?;
+    if unpacked.is_err() {
+        // There is no hash to know this jar by, so one that arrived damaged is
+        // only found out here — and being on disk is all the next attempt
+        // would ask of it. Fetching it again is the way out of that.
+        let _ = tokio::fs::remove_file(&installer_path).await;
+    }
+    let unpacked = unpacked?;
 
     let profile: InstallProfile = serde_json::from_slice(&unpacked.install_profile)
         .map_err(|e| Error::json("install_profile.json", e))?;
@@ -200,7 +231,7 @@ pub async fn install(
         .await;
     let mut downloads = Vec::new();
     for lib in &profile.libraries {
-        if let Some(d) = library_download(lib, paths) {
+        if let Some(d) = library_download(lib, paths)? {
             downloads.push(d);
         }
     }
@@ -215,7 +246,7 @@ pub async fn install(
     for (key, value) in &profile.data {
         tokens.insert(
             key.clone(),
-            resolve_data_value(&value.client, paths, &extracted),
+            resolve_data_value(&value.client, paths, &extracted)?,
         );
     }
     tokens.insert("SIDE".into(), "client".into());
@@ -239,7 +270,7 @@ pub async fn install(
 
     for (i, proc) in client_processors.iter().enumerate() {
         progress.check_cancelled()?;
-        if outputs_valid(&proc.outputs, &tokens, paths).await {
+        if outputs_valid(&proc.outputs, &tokens, paths).await? {
             progress.advance(1, "already patched").await;
             continue;
         }
@@ -252,7 +283,7 @@ pub async fn install(
     // `path` names the loader jar itself, which some installers only ship
     // inside the installer's embedded maven tree (already extracted above).
     if let Some(p) = &profile.path {
-        let jar = paths.maven(p);
+        let jar = paths.maven(p)?;
         if !jar.exists() {
             return Err(Error::msg(format!(
                 "loader jar {p} missing after install — the installer may have changed format"
@@ -290,6 +321,7 @@ fn unpack_installer(
     installer: &Path,
     libraries_dir: &Path,
     work_dir: &Path,
+    pinned: &HashMap<PathBuf, String>,
 ) -> Result<UnpackedInstaller> {
     let file = std::fs::File::open(installer)?;
     let mut zip = zip::ZipArchive::new(file)?;
@@ -352,8 +384,27 @@ fn unpack_installer(
             if let Some(parent) = dest.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            let mut out = std::fs::File::create(&dest)?;
-            std::io::copy(&mut entry, &mut out)?;
+            // Beside its place first, because the store is shared and every
+            // launch comes through here: writing straight onto `dest` empties
+            // a jar that another running game has open.
+            let part = dest.with_extension("from-installer");
+            std::io::copy(&mut entry, &mut std::fs::File::create(&part)?)?;
+            let theirs = sha1_of(&part)?;
+
+            // Where Mojang pins this path, only the bytes it pins may be here.
+            // An installer arrives with nothing to check it against, and that
+            // must not be a way around a hash that was checked. Real ones have
+            // no use for it: 186 were looked at, across every Minecraft
+            // version from 1.12 on, and they carry the loader's own jars and
+            // nothing Mojang lists anywhere.
+            let not_theirs = pinned
+                .get(&dest)
+                .is_some_and(|sha1| !sha1.eq_ignore_ascii_case(&theirs));
+            if not_theirs || sha1_of(&dest).is_ok_and(|there| there == theirs) {
+                std::fs::remove_file(&part)?;
+            } else {
+                std::fs::rename(&part, &dest)?;
+            }
         }
     }
 
@@ -372,24 +423,34 @@ fn unpack_installer(
     })
 }
 
+fn sha1_of(path: &Path) -> Result<String> {
+    let mut hash = Sha1::new();
+    std::io::copy(&mut std::fs::File::open(path)?, &mut hash)?;
+    Ok(hex::encode(hash.finalize()))
+}
+
 /// A `data` entry is one of: a maven coordinate in brackets, a path into the
 /// installer jar, or a literal string.
-fn resolve_data_value(raw: &str, paths: &Paths, extracted: &HashMap<String, PathBuf>) -> String {
+fn resolve_data_value(
+    raw: &str,
+    paths: &Paths,
+    extracted: &HashMap<String, PathBuf>,
+) -> Result<String> {
     if let Some(coord) = raw.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-        return path_str(&paths.maven(coord));
+        return Ok(path_str(&paths.maven(coord)?));
     }
     if raw.starts_with('/') {
         if let Some(p) = extracted.get(raw) {
-            return path_str(p);
+            return Ok(path_str(p));
         }
     }
-    raw.to_string()
+    Ok(raw.to_string())
 }
 
 /// Expand `{TOKEN}` and `[maven:coord]` in a processor argument.
-fn expand_arg(raw: &str, tokens: &HashMap<String, String>, paths: &Paths) -> String {
+fn expand_arg(raw: &str, tokens: &HashMap<String, String>, paths: &Paths) -> Result<String> {
     if let Some(coord) = raw.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-        return path_str(&paths.maven(coord));
+        return Ok(path_str(&paths.maven(coord)?));
     }
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
@@ -397,7 +458,7 @@ fn expand_arg(raw: &str, tokens: &HashMap<String, String>, paths: &Paths) -> Str
         out.push_str(&rest[..start]);
         let Some(end) = rest[start..].find('}') else {
             out.push_str(&rest[start..]);
-            return out;
+            return Ok(out);
         };
         let key = &rest[start + 1..start + end];
         match tokens.get(key) {
@@ -409,29 +470,29 @@ fn expand_arg(raw: &str, tokens: &HashMap<String, String>, paths: &Paths) -> Str
         rest = &rest[start + end + 1..];
     }
     out.push_str(rest);
-    out
+    Ok(out)
 }
 
 async fn outputs_valid(
     outputs: &HashMap<String, String>,
     tokens: &HashMap<String, String>,
     paths: &Paths,
-) -> bool {
+) -> Result<bool> {
     if outputs.is_empty() {
-        return false;
+        return Ok(false);
     }
     for (path_tpl, sha_tpl) in outputs {
-        let path = PathBuf::from(expand_arg(path_tpl, tokens, paths));
-        let expected = expand_arg(sha_tpl, tokens, paths);
+        let path = PathBuf::from(expand_arg(path_tpl, tokens, paths)?);
+        let expected = expand_arg(sha_tpl, tokens, paths)?;
         if expected.is_empty() {
-            return false;
+            return Ok(false);
         }
         match sha1_file(&path).await {
             Ok(actual) if actual.eq_ignore_ascii_case(&expected) => {}
-            _ => return false,
+            _ => return Ok(false),
         }
     }
-    true
+    Ok(true)
 }
 
 async fn run_processor(
@@ -440,22 +501,22 @@ async fn run_processor(
     paths: &Paths,
     java_exe: &Path,
 ) -> Result<()> {
-    let jar_path = paths.maven(&proc.jar);
+    let jar_path = paths.maven(&proc.jar)?;
     let main_class = read_main_class(&jar_path).await?;
 
     let sep = if cfg!(windows) { ";" } else { ":" };
     let mut cp: Vec<String> = proc
         .classpath
         .iter()
-        .map(|c| path_str(&paths.maven(c)))
-        .collect();
+        .map(|c| Ok(path_str(&paths.maven(c)?)))
+        .collect::<Result<_>>()?;
     cp.push(path_str(&jar_path));
 
     let args: Vec<String> = proc
         .args
         .iter()
         .map(|a| expand_arg(a, tokens, paths))
-        .collect();
+        .collect::<Result<_>>()?;
 
     let mut command = tokio::process::Command::new(java_exe);
     // A Forge processor is a jar from Forge's own manifest, run here on this
@@ -507,34 +568,37 @@ async fn read_main_class(jar: &Path) -> Result<String> {
 
 /// Build a download for a library entry, preferring the explicit artifact URL
 /// and falling back to the manifest's maven base.
-fn library_download(lib: &Library, paths: &Paths) -> Option<Download> {
+fn library_download(lib: &Library, paths: &Paths) -> Result<Option<Download>> {
     if let Some(dl) = &lib.downloads {
         if let Some(art) = &dl.artifact {
-            let rel = art
-                .path
-                .clone()
-                .map(PathBuf::from)
-                .unwrap_or_else(|| maven_relative_path(&lib.name));
             if art.url.is_empty() {
                 // Supplied by the installer's embedded maven tree.
-                return None;
+                return Ok(None);
             }
-            return Some(
-                Download::new(art.url.clone(), paths.libraries().join(rel))
+            let dest = match &art.path {
+                Some(path) => paths.library(path)?,
+                None => paths.maven(&lib.name)?,
+            };
+            return Ok(Some(
+                Download::new(art.url.clone(), dest)
                     .sha1(art.sha1.clone())
                     .size(art.size)
                     .label(lib.name.clone()),
-            );
+            ));
         }
     }
-    let base = lib.url.clone()?;
-    let rel = maven_relative_path(&lib.name);
+    let Some(base) = lib.url.clone() else {
+        return Ok(None);
+    };
+    let rel = maven_relative_path(&lib.name)?;
     let url = format!(
         "{}/{}",
         base.trim_end_matches('/'),
         rel.to_string_lossy().replace('\\', "/")
     );
-    Some(Download::new(url, paths.libraries().join(rel)).label(lib.name.clone()))
+    Ok(Some(
+        Download::new(url, paths.libraries().join(rel)).label(lib.name.clone()),
+    ))
 }
 
 #[cfg(test)]
@@ -550,6 +614,61 @@ mod tests {
     #[test]
     fn neo_prefix_from_minor_version() {
         assert_eq!(neo_prefix("1.21"), "21.0.");
+    }
+
+    /// From 26.1 on NeoForge writes the whole Minecraft version, zero
+    /// included. Matched on its first two parts, 26.1 was offered the builds
+    /// for 26.1.1 and 26.1.2 as well, newest first, so theirs came top.
+    #[test]
+    fn neo_prefix_from_a_dated_version() {
+        assert_eq!(neo_prefix("26.1"), "26.1.0.");
+        assert_eq!(neo_prefix("26.1.2"), "26.1.2.");
+    }
+
+    /// The feed's own order, cut from each version's real entries: 1.16.5 runs
+    /// newest to oldest, and 1.20.1 does too until the builds made since are
+    /// added after them the other way round. The first of these is the one a
+    /// new instance is given.
+    #[test]
+    fn forge_builds_are_newest_first_whatever_order_they_arrive_in() {
+        let feed = |builds: &[&str]| -> String {
+            builds.iter().map(|b| format!("<version>{b}</version>")).collect()
+        };
+        let xml = feed(&[
+            "1.20.1-47.4.5",
+            "1.20.1-47.4.4",
+            "1.20.1-47.3.39",
+            "1.20.1-47.4.28",
+            "1.20.1-47.4.32",
+            "1.16.5-36.2.42",
+            "1.16.5-36.2.9",
+            "1.16.5-36.0.0",
+            "1.7.10-10.13.4.1614-1.7.10",
+            "1.7.10-10.13.4.1566-1.7.10",
+            "1.7.10-10.13.0.1150",
+        ]);
+        assert_eq!(
+            forge_builds(&xml, "1.16.5"),
+            ["1.16.5-36.2.42", "1.16.5-36.2.9", "1.16.5-36.0.0"]
+        );
+        assert_eq!(
+            forge_builds(&xml, "1.20.1"),
+            [
+                "1.20.1-47.4.32",
+                "1.20.1-47.4.28",
+                "1.20.1-47.4.5",
+                "1.20.1-47.4.4",
+                "1.20.1-47.3.39",
+            ]
+        );
+        assert_eq!(
+            forge_builds(&xml, "1.7.10"),
+            [
+                "1.7.10-10.13.4.1614-1.7.10",
+                "1.7.10-10.13.4.1566-1.7.10",
+                "1.7.10-10.13.0.1150",
+            ]
+        );
     }
 
     #[test]
@@ -572,7 +691,7 @@ mod tests {
         let mut tokens = HashMap::new();
         tokens.insert("SIDE".to_string(), "client".to_string());
         assert_eq!(
-            expand_arg("--side={SIDE}", &tokens, &paths),
+            expand_arg("--side={SIDE}", &tokens, &paths).unwrap(),
             "--side=client"
         );
     }
@@ -583,7 +702,7 @@ mod tests {
             root: PathBuf::from("/root"),
         };
         let tokens = HashMap::new();
-        assert_eq!(expand_arg("{NOPE}", &tokens, &paths), "{NOPE}");
+        assert_eq!(expand_arg("{NOPE}", &tokens, &paths).unwrap(), "{NOPE}");
     }
 
     #[test]
@@ -604,7 +723,7 @@ mod tests {
             .join("1.20.1")
             .join("client-1.20.1-slim.jar");
         assert_eq!(
-            expand_arg("[net.minecraft:client:1.20.1:slim]", &tokens, &paths),
+            expand_arg("[net.minecraft:client:1.20.1:slim]", &tokens, &paths).unwrap(),
             expected.to_string_lossy()
         );
     }
@@ -650,7 +769,7 @@ mod tests {
 
         let libraries = scratch.paths.libraries();
         let work = scratch.paths.cache().join("forge-work").join("47.2.0");
-        let unpacked = unpack_installer(&installer, &libraries, &work)
+        let unpacked = unpack_installer(&installer, &libraries, &work, &HashMap::new())
             .expect("an installer written with backslashes unpacks");
 
         assert_eq!(
@@ -673,5 +792,283 @@ mod tests {
                 && !scratch.paths.root.join("climbed.jar").exists(),
             "normalising a name let it climb out of libraries/"
         );
+    }
+
+    /// An installer jar holding exactly these entries, where a launch looks for
+    /// the one it already fetched. Nothing is downloaded when it is there.
+    fn cached_installer(paths: &Paths, loader: &str, entries: &[(&str, &[u8])]) -> PathBuf {
+        use std::io::Write;
+
+        let installer = paths.loader_installer("neoforge", loader).unwrap();
+        std::fs::create_dir_all(installer.parent().unwrap()).unwrap();
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&installer).unwrap());
+        let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+        for (name, body) in entries {
+            zip.start_file(*name, options).unwrap();
+            zip.write_all(body).unwrap();
+        }
+        zip.finish().unwrap();
+        installer
+    }
+
+    /// A client that can reach nothing, so a test about what happens before a
+    /// request cannot make one when it goes wrong.
+    fn offline() -> reqwest::Client {
+        reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all("http://127.0.0.1:9").unwrap())
+            .build()
+            .unwrap()
+    }
+
+    /// What Mojang pins at a path is what stays there, and everything a real
+    /// installer needs written is still written.
+    ///
+    /// The embedded tree went into the shared store with a truncating create,
+    /// from a jar nothing was checked against, so it could stand in for a
+    /// library whose hash had been checked — for every instance, not only the
+    /// one being installed.
+    #[test]
+    fn an_installer_does_not_replace_a_library_mojang_pins() {
+        let scratch = crate::paths::Scratch::new("forge-pinned");
+        let paths = &scratch.paths;
+        let sha1 = |bytes: &[u8]| hex::encode(Sha1::digest(bytes));
+        let at = |rel: &str| paths.library(rel).unwrap();
+        let put = |rel: &str, body: &[u8]| {
+            std::fs::create_dir_all(at(rel).parent().unwrap()).unwrap();
+            std::fs::write(at(rel), body).unwrap();
+        };
+
+        let pinned = HashMap::from([
+            (at("com/guava/guava.jar"), sha1(b"MOJANG'S GUAVA")),
+            (at("com/gson/gson.jar"), sha1(b"MOJANG'S GSON")),
+            (at("com/netty/netty.jar"), sha1(b"MOJANG'S NETTY")),
+        ]);
+        put("com/guava/guava.jar", b"MOJANG'S GUAVA");
+        // Left by a launch that was killed while it was writing this.
+        put("net/loader/loader-universal.jar", b"UNIV");
+
+        let installer = cached_installer(
+            paths,
+            "21.1.248",
+            &[
+                ("install_profile.json", b"{}"),
+                ("version.json", b"{}"),
+                // Pinned and on disk, pinned and not here yet, and the first
+                // again by a name that reaches the same file.
+                ("maven/com/guava/guava.jar", b"SOMETHING ELSE"),
+                ("maven/com/gson/gson.jar", b"SOMETHING ELSE"),
+                ("maven/./com/guava/guava.jar", b"SOMETHING ELSE"),
+                // Pinned, and the very bytes the pin names.
+                ("maven/com/netty/netty.jar", b"MOJANG'S NETTY"),
+                ("maven/net/loader/loader-universal.jar", b"UNIVERSAL"),
+                ("maven/net/loader/loader-shim.jar", b"SHIM"),
+            ],
+        );
+        unpack_installer(
+            &installer,
+            &paths.libraries(),
+            &paths.loader_work("21.1.248").unwrap(),
+            &pinned,
+        )
+        .expect("the installer unpacks");
+
+        let read = |rel: &str| std::fs::read(at(rel)).ok();
+        assert_eq!(
+            read("com/guava/guava.jar").as_deref(),
+            Some(&b"MOJANG'S GUAVA"[..]),
+            "an installer replaced a library Mojang pins"
+        );
+        assert_eq!(
+            read("com/gson/gson.jar"),
+            None,
+            "an installer put its own bytes where Mojang pins others"
+        );
+        for (rel, body) in [
+            ("com/netty/netty.jar", &b"MOJANG'S NETTY"[..]),
+            ("net/loader/loader-universal.jar", b"UNIVERSAL"),
+            ("net/loader/loader-shim.jar", b"SHIM"),
+        ] {
+            assert_eq!(read(rel).as_deref(), Some(body), "{rel} did not arrive");
+        }
+        let left: Vec<_> = ["com/guava", "com/gson", "com/netty", "net/loader"]
+            .iter()
+            .flat_map(|dir| std::fs::read_dir(at(dir)).unwrap())
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_none_or(|e| e != "jar"))
+            .collect();
+        assert!(left.is_empty(), "left behind: {left:?}");
+    }
+
+    /// The installer is unpacked on every launch, so a jar already in place is
+    /// left alone: an instance of the same loader may be running from it, and
+    /// this used to empty the file under that game and fill it again.
+    #[cfg(unix)]
+    #[test]
+    fn a_loader_jar_already_in_place_is_not_written_again() {
+        use std::os::unix::fs::MetadataExt;
+
+        let scratch = crate::paths::Scratch::new("forge-again");
+        let paths = &scratch.paths;
+        let jar = paths.library("net/loader/loader.jar").unwrap();
+        let installer = cached_installer(
+            paths,
+            "21.1.248",
+            &[
+                ("install_profile.json", b"{}"),
+                ("version.json", b"{}"),
+                ("maven/net/loader/loader.jar", b"UNIVERSAL"),
+            ],
+        );
+        let unpack = || {
+            unpack_installer(
+                &installer,
+                &paths.libraries(),
+                &paths.loader_work("21.1.248").unwrap(),
+                &HashMap::new(),
+            )
+            .expect("the installer unpacks");
+            let meta = std::fs::metadata(&jar).unwrap();
+            (meta.ino(), meta.mtime(), meta.mtime_nsec())
+        };
+        let first = unpack();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert_eq!(first, unpack(), "the jar was written again");
+    }
+
+    /// A loader version a pack made up is refused before it is a path.
+    ///
+    /// It names the installer in the cache and the directory the installer is
+    /// unpacked into, and that directory is deleted whole at the end. Fetching
+    /// made the first one's parents before it asked for anything, so a version
+    /// that no server would ever answer for still made directories.
+    #[tokio::test]
+    async fn a_loader_version_that_is_a_path_is_refused_before_anything_is_made() {
+        let scratch = crate::paths::Scratch::new("forge-loader-path");
+        let paths = Paths {
+            root: scratch.paths.root.join("geode"),
+        };
+        for loader in ["../../../escaped/x", "..", "/tmp/x", "."] {
+            let refused = install(
+                &offline(),
+                &paths,
+                Flavor::NeoForge,
+                "1.21.1",
+                loader,
+                Path::new("client.jar"),
+                HashMap::new(),
+                Path::new("java"),
+                &Progress::silent("forge"),
+            )
+            .await
+            .expect_err("a loader version that is a path was installed");
+            assert!(
+                refused.to_string().contains("is not a version name"),
+                "refused {loader:?} for some other reason: {refused}"
+            );
+        }
+        assert!(
+            !scratch.paths.root.exists(),
+            "a refused loader version still made directories"
+        );
+    }
+
+    /// An installer that will not unpack is not kept.
+    ///
+    /// There is no hash to know it by, so being on disk is all a later launch
+    /// asks of it, and a damaged one failed the same way for good.
+    #[tokio::test]
+    async fn an_installer_that_will_not_unpack_is_fetched_again_next_time() {
+        let scratch = crate::paths::Scratch::new("forge-damaged");
+        let paths = &scratch.paths;
+        let installer = paths.loader_installer("neoforge", "21.1.248").unwrap();
+        std::fs::create_dir_all(installer.parent().unwrap()).unwrap();
+        std::fs::write(&installer, b"PK, and then the connection went").unwrap();
+
+        install(
+            &offline(),
+            paths,
+            Flavor::NeoForge,
+            "1.21.1",
+            "21.1.248",
+            Path::new("client.jar"),
+            HashMap::new(),
+            Path::new("java"),
+            &Progress::silent("forge"),
+        )
+        .await
+        .expect_err("half an installer was installed");
+        assert!(!installer.exists(), "the damaged installer is still in the cache");
+    }
+
+    /// Two instances of one loader launched together both get it.
+    ///
+    /// They unpack into one directory and the first to finish deletes it, so
+    /// the second one's processors were handed files that had just gone. The
+    /// `java` here takes a moment and then looks for the file it was given,
+    /// which is all a processor has to do to be caught by it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn two_installs_of_one_loader_do_not_pull_the_files_from_under_each_other() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let scratch = crate::paths::Scratch::new("forge-together");
+        let paths = &scratch.paths;
+        let mut tool = std::io::Cursor::new(Vec::new());
+        {
+            use std::io::Write;
+            let mut zip = zip::ZipWriter::new(&mut tool);
+            let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+            zip.start_file("META-INF/MANIFEST.MF", options).unwrap();
+            zip.write_all(b"Main-Class: tool.Main\n").unwrap();
+            zip.finish().unwrap();
+        }
+        cached_installer(
+            paths,
+            "21.1.248",
+            &[
+                (
+                    "install_profile.json",
+                    br#"{"data": {"BINPATCH": {"client": "/data/client.lzma"}},
+                         "processors": [{"jar": "net.loader:tool:1", "args": ["{BINPATCH}"]}]}"#,
+                ),
+                ("version.json", br#"{"id": "neoforge-21.1.248"}"#),
+                ("data/client.lzma", b"PATCH"),
+                ("maven/net/loader/tool/1/tool-1.jar", tool.get_ref()),
+            ],
+        );
+
+        // Called as `java -cp <classpath> <main class> <the file>`.
+        let java = paths.root.join("java.sh");
+        std::fs::write(&java, "#!/bin/sh\nsleep 0.3\ntest \"$#\" = 0 || test -f \"$4\"\n").unwrap();
+        std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // A process another test is starting right now may hold a copy of the
+        // handle that wrote this, and a file open for writing cannot be run.
+        let mut tried = tokio::process::Command::new(&java);
+        crate::childenv::keep_geodes_own_out(&mut tried);
+        while tried.status().await.is_err() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+
+        let one = |after: u64| {
+            let java = &java;
+            async move {
+                tokio::time::sleep(std::time::Duration::from_millis(after)).await;
+                install(
+                    &offline(),
+                    paths,
+                    Flavor::NeoForge,
+                    "1.21.1",
+                    "21.1.248",
+                    Path::new("client.jar"),
+                    HashMap::new(),
+                    java,
+                    &Progress::silent("forge"),
+                )
+                .await
+            }
+        };
+        let (first, second) = tokio::join!(one(0), one(150));
+        first.expect("the first instance gets its loader");
+        second.expect("the second instance gets it too");
     }
 }

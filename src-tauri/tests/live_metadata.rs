@@ -155,7 +155,8 @@ async fn merges_a_fabric_profile_onto_vanilla() {
 
     // And the classpath must actually contain the game plus the loader.
     let client_jar = paths.version_jar(&game_version).expect("a real version id");
-    let paths_on_cp = geode_lib::install::classpath(&paths, &merged, &client_jar, &features);
+    let paths_on_cp = geode_lib::install::classpath(&paths, &merged, &client_jar, &features)
+        .expect("every library stays inside the store");
     assert!(
         paths_on_cp
             .iter()
@@ -416,6 +417,17 @@ async fn adoptium_publishes_a_checksum_and_the_runtime_verifies_against_it() {
         installed.path.starts_with(paths.java()),
         "the runtime landed outside the Java directory: {}",
         installed.path.display()
+    );
+
+    // And it is there to be found, which is what stops the next launch from
+    // deleting it and downloading it again. Temurin's own top directory is
+    // what used to hide it.
+    assert!(
+        geode_lib::java::detect(&paths)
+            .await
+            .iter()
+            .any(|j| j.path.starts_with(paths.java()) && j.major == 21),
+        "the runtime Geode just installed is not one it can find"
     );
 
     println!("{} {}", installed.vendor, installed.version);

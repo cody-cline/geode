@@ -91,6 +91,7 @@ pub async fn install_version(
             } else {
                 meta::forge::Flavor::Forge
             };
+            let pinned = meta::pinned_libraries(paths, &manifest).await?;
             let profile = meta::forge::install(
                 client,
                 paths,
@@ -98,6 +99,7 @@ pub async fn install_version(
                 mc_version,
                 loader_version,
                 &client_jar,
+                pinned,
                 &java_path,
                 progress,
             )
@@ -188,21 +190,18 @@ pub fn launch_features() -> HashMap<String, bool> {
 }
 
 /// Where a library's jar lives in the shared store, and where to get it.
-fn library_download(lib: &piston::Library, paths: &Paths) -> Option<Download> {
+fn library_download(lib: &piston::Library, paths: &Paths) -> Result<Download> {
     if let Some(downloads) = &lib.downloads {
         if let Some(art) = &downloads.artifact {
             if !art.url.is_empty() {
-                let rel = art
-                    .path
-                    .clone()
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| maven_relative_path(&lib.name));
-                return Some(
-                    Download::new(art.url.clone(), paths.libraries().join(rel))
-                        .sha1(art.sha1.clone())
-                        .size(art.size)
-                        .label(lib.name.clone()),
-                );
+                let dest = match &art.path {
+                    Some(path) => paths.library(path)?,
+                    None => paths.maven(&lib.name)?,
+                };
+                return Ok(Download::new(art.url.clone(), dest)
+                    .sha1(art.sha1.clone())
+                    .size(art.size)
+                    .label(lib.name.clone()));
             }
         }
     }
@@ -211,38 +210,50 @@ fn library_download(lib: &piston::Library, paths: &Paths) -> Option<Download> {
         .url
         .clone()
         .unwrap_or_else(|| "https://libraries.minecraft.net/".to_string());
-    let rel = maven_relative_path(&lib.name);
+    let rel = maven_relative_path(&lib.name)?;
     let url = format!(
         "{}/{}",
         base.trim_end_matches('/'),
         rel.to_string_lossy().replace('\\', "/")
     );
-    Some(Download::new(url, paths.libraries().join(rel)).label(lib.name.clone()))
+    Ok(Download::new(url, paths.libraries().join(rel))
+        .sha1(lib.sha1.clone())
+        .size(lib.size)
+        .label(lib.name.clone()))
 }
 
 /// The native payload for a library on this OS, for manifests that still use
 /// the legacy `natives` + `classifiers` layout.
-fn native_download(lib: &piston::Library, paths: &Paths) -> Option<(Download, Vec<String>)> {
-    let classifier = lib.native_classifier()?;
-    let downloads = lib.downloads.as_ref()?;
-    let art = downloads.classifiers.get(&classifier)?;
-    let rel = art
-        .path
-        .clone()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| maven_relative_path(&format!("{}:{}", lib.name, classifier)));
+fn native_download(
+    lib: &piston::Library,
+    paths: &Paths,
+) -> Result<Option<(Download, Vec<String>)>> {
+    let Some(classifier) = lib.native_classifier() else {
+        return Ok(None);
+    };
+    let Some(art) = lib
+        .downloads
+        .as_ref()
+        .and_then(|d| d.classifiers.get(&classifier))
+    else {
+        return Ok(None);
+    };
+    let dest = match &art.path {
+        Some(path) => paths.library(path)?,
+        None => paths.maven(&format!("{}:{}", lib.name, classifier))?,
+    };
     let exclude = lib
         .extract
         .as_ref()
         .map(|e| e.exclude.clone())
         .unwrap_or_default();
-    Some((
-        Download::new(art.url.clone(), paths.libraries().join(rel))
+    Ok(Some((
+        Download::new(art.url.clone(), dest)
             .sha1(art.sha1.clone())
             .size(art.size)
             .label(format!("{} ({classifier})", lib.name)),
         exclude,
-    ))
+    )))
 }
 
 async fn download_libraries(
@@ -257,13 +268,11 @@ async fn download_libraries(
         if !lib.is_allowed(features) {
             continue;
         }
-        if let Some((native, _)) = native_download(lib, paths) {
+        if let Some((native, _)) = native_download(lib, paths)? {
             downloads.push(native);
         }
         if !lib.is_native_only() {
-            if let Some(d) = library_download(lib, paths) {
-                downloads.push(d);
-            }
+            downloads.push(library_download(lib, paths)?);
         }
     }
 
@@ -289,13 +298,11 @@ async fn extract_natives(
         if !lib.is_allowed(features) {
             continue;
         }
-        if let Some((download, exclude)) = native_download(lib, paths) {
+        if let Some((download, exclude)) = native_download(lib, paths)? {
             jobs.push((download.dest, exclude));
         } else if lib.name.contains(":natives-") {
             // 1.19+ ships natives as ordinary rule-gated libraries.
-            if let Some(d) = library_download(lib, paths) {
-                jobs.push((d.dest, Vec::new()));
-            }
+            jobs.push((library_download(lib, paths)?.dest, Vec::new()));
         }
     }
 
@@ -405,6 +412,27 @@ struct AssetObject {
     size: u64,
 }
 
+impl AssetIndex {
+    /// Refuse an index holding a hash that is not one.
+    ///
+    /// An object's hash is its name on disk as well as what its bytes are
+    /// checked against: the first two characters are a directory and the whole
+    /// is the file in it. Held to the shape of a SHA-1 here, once, because the
+    /// two places that build that path slice the string to do it, and a slice
+    /// past the end of a short one ends the whole app in a release build.
+    fn check_hashes(&self) -> Result<()> {
+        for (name, obj) in &self.objects {
+            if obj.hash.len() != 40 || !obj.hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(Error::msg(format!(
+                    "the asset index gives '{name}' the hash '{}', which is not a SHA-1",
+                    obj.hash
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 async fn download_assets(
     client: &reqwest::Client,
     paths: &Paths,
@@ -416,7 +444,7 @@ async fn download_assets(
     };
 
     progress.stage("Fetching asset index", 1).await;
-    let index_path = paths.asset_indexes().join(format!("{}.json", index_ref.id));
+    let index_path = paths.asset_index(&index_ref.id)?;
     crate::net::fetch_one(
         client,
         &Download::new(index_ref.url.clone(), index_path.clone())
@@ -430,6 +458,7 @@ async fn download_assets(
     let raw = tokio::fs::read(&index_path).await?;
     let index: AssetIndex =
         serde_json::from_slice(&raw).map_err(|e| Error::json("asset index", e))?;
+    index.check_hashes()?;
 
     let downloads: Vec<Download> = index
         .objects
@@ -466,7 +495,7 @@ async fn materialize_virtual_assets(
     index_id: &str,
     progress: &Progress,
 ) -> Result<()> {
-    let root = paths.assets().join("virtual").join(index_id);
+    let root = paths.virtual_assets(index_id)?;
     progress
         .stage("Preparing legacy assets", index.objects.len() as u64)
         .await;
@@ -517,7 +546,7 @@ async fn download_log_config(
         return Ok(None);
     };
 
-    let dest = paths.assets().join("log_configs").join(&client_log.file.id);
+    let dest = paths.log_config(&client_log.file.id)?;
     crate::net::fetch_one(
         client,
         &Download::new(client_log.file.url.clone(), dest.clone())
@@ -535,25 +564,170 @@ pub fn classpath(
     version: &piston::VersionJson,
     client_jar: &Path,
     features: &HashMap<String, bool>,
-) -> Vec<PathBuf> {
+) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     for lib in &version.libraries {
         if !lib.is_allowed(features) || lib.is_native_only() {
             continue;
         }
-        if let Some(d) = library_download(lib, paths) {
-            out.push(d.dest);
-        }
+        out.push(library_download(lib, paths)?.dest);
     }
     // The client jar goes last so loader-patched classes shadow vanilla ones.
     out.push(client_jar.to_path_buf());
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::paths::Scratch;
+
+    fn version(json: serde_json::Value) -> piston::VersionJson {
+        serde_json::from_value(json).expect("a version manifest")
+    }
+
+    /// Every place a manifest can name for a library, tried with one that is
+    /// outside the store: the jar, the native beside it, the coordinate either
+    /// is worked out from when there is no path, and the classpath built from
+    /// the same list.
+    #[tokio::test]
+    async fn a_manifest_cannot_put_a_library_outside_the_store() {
+        let scratch = Scratch::new("install-escape");
+        let paths = &scratch.paths;
+        let client = reqwest::Client::new();
+        let features = launch_features();
+        let progress = Progress::silent("install");
+        let elsewhere = paths.root.join("elsewhere");
+        let at = |path: Option<&str>| {
+            serde_json::json!({"path": path, "sha1": "0", "url": "http://127.0.0.1:9/x"})
+        };
+        let absolute = elsewhere.join("evil.jar");
+        let absolute = absolute.to_str().unwrap();
+        let named = format!("g:{}:1", elsewhere.join("evil").display());
+
+        for library in [
+            serde_json::json!({"name": "g:a:1", "downloads": {"artifact": at(Some(absolute))}}),
+            serde_json::json!({"name": "g:a:1", "downloads": {"artifact": at(Some("../elsewhere/evil.jar"))}}),
+            serde_json::json!({"name": named, "downloads": {"artifact": at(None)}}),
+            serde_json::json!({"name": named, "url": "http://127.0.0.1:9/"}),
+            serde_json::json!({
+                "name": "g:a:1",
+                "natives": {piston::current_os(): "natives"},
+                "downloads": {"classifiers": {"natives": at(Some(absolute))}}
+            }),
+        ] {
+            let said = library.to_string();
+            let version = version(serde_json::json!({"id": "1.21.1", "libraries": [library]}));
+            let refused = download_libraries(&client, paths, &version, &features, &progress)
+                .await
+                .expect_err(&format!("accepted {said}"));
+            assert!(
+                refused.to_string().contains("is not a library"),
+                "{said} was refused for some other reason: {refused}"
+            );
+            assert!(!elsewhere.exists(), "{said} still made a directory");
+        }
+
+        // The two that read the same list again once it has been downloaded.
+        let jar = version(serde_json::json!({
+            "id": "1.21.1",
+            "libraries": [{"name": "g:a:1:natives-linux", "downloads": {"artifact": at(Some(absolute))}}]
+        }));
+        assert!(classpath(paths, &jar, Path::new("client.jar"), &features).is_err());
+        assert!(extract_natives(paths, &jar, &features, &progress).await.is_err());
+    }
+
+    /// The files beside the libraries are named by the same document, and one
+    /// of them is written under the whole of the name it is given.
+    #[tokio::test]
+    async fn a_manifest_cannot_name_an_index_or_a_log_config_out_of_its_folder() {
+        let scratch = Scratch::new("install-names");
+        let paths = &scratch.paths;
+        let client = reqwest::Client::new();
+        let version = version(serde_json::json!({
+            "id": "1.21.1",
+            "assetIndex": {
+                "id": "../../elsewhere/index", "sha1": "0", "size": 1, "url": "http://127.0.0.1:9/x"
+            },
+            "logging": {"client": {
+                "argument": "", "type": "log4j2-xml",
+                "file": {"id": "../../elsewhere/.profile", "sha1": "0", "size": 1, "url": "http://127.0.0.1:9/x"}
+            }}
+        }));
+        let index = download_assets(&client, paths, &version, &Progress::silent("install"))
+            .await
+            .expect_err("an asset index was accepted under a path");
+        assert!(index.to_string().contains("is not an asset index name"), "{index}");
+        let log = download_log_config(&client, paths, &version)
+            .await
+            .expect_err("a log config was accepted under a path");
+        assert!(log.to_string().contains("is not a log configuration name"), "{log}");
+        assert!(!paths.root.exists(), "a refused name still made directories");
+    }
+
+    /// A hash that is not one is refused when the index is read.
+    ///
+    /// It is sliced to its first two characters and joined onto the object
+    /// store, so an empty one was a panic — the whole app gone, in a release
+    /// build — and one with a `/` in it was a path. The index is planted with
+    /// the hash its manifest states, so nothing is fetched to get this far.
+    #[tokio::test]
+    async fn an_asset_whose_hash_is_not_a_hash_is_refused() {
+        let scratch = Scratch::new("install-asset-hash");
+        let paths = &scratch.paths;
+        let good = "a".repeat(40);
+        for hash in ["", "a", "\u{20ac}x", "/etc/cron.d/evil", "../../../elsewhere/x"] {
+            let index = serde_json::json!({"objects": {
+                "minecraft/lang/en_us.json": {"hash": hash, "size": 1},
+                "minecraft/lang/en_gb.json": {"hash": good, "size": 1}
+            }})
+            .to_string();
+            let at = paths.asset_index("17").unwrap();
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(&at, &index).unwrap();
+            let version = version(serde_json::json!({
+                "id": "1.21.1",
+                "assetIndex": {
+                    "id": "17", "size": index.len(), "url": "http://127.0.0.1:9/x",
+                    "sha1": crate::net::sha1_file(&at).await.unwrap()
+                }
+            }));
+            let refused = download_assets(
+                &reqwest::Client::new(),
+                paths,
+                &version,
+                &Progress::silent("install"),
+            )
+            .await
+            .expect_err(&format!("the hash {hash:?} was accepted"));
+            assert!(
+                refused.to_string().contains("which is not a SHA-1"),
+                "{hash:?} was refused for some other reason: {refused}"
+            );
+        }
+        assert!(!paths.asset_objects().exists(), "a refused hash still made directories");
+    }
+
+    /// Fabric's own hash reaches the download, which is the only thing that
+    /// can tell a library that arrived damaged from one that arrived.
+    #[test]
+    fn a_library_with_no_downloads_block_is_still_checked_against_its_hash() {
+        let lib: piston::Library = serde_json::from_value(serde_json::json!({
+            "name": "org.ow2.asm:asm:9.7.1",
+            "url": "https://maven.fabricmc.net/",
+            "sha1": "f0ed132a49244b042cd0e15702ab9f2ce3cc8436",
+            "size": 126093
+        }))
+        .unwrap();
+        let scratch = Scratch::new("install-fabric-hash");
+        let download = library_download(&lib, &scratch.paths).unwrap();
+        assert_eq!(download.sha1, lib.sha1);
+        assert_eq!(download.size, lib.size);
+        assert_eq!(
+            download.url,
+            "https://maven.fabricmc.net/org/ow2/asm/asm/9.7.1/asm-9.7.1.jar"
+        );
+    }
 
     /// A native payload is read against a ceiling, not into whatever the jar
     /// asks for.
