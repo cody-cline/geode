@@ -263,10 +263,10 @@ pub struct Change {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Online {
-    /// The names, when the reply was in the shape `/list` produces. `None`
-    /// means the reply could not be read — a plugin has replaced `/list`, or
-    /// the server answers in another language — and then `said` is all there
-    /// is to go on.
+    /// The names, when something the server said was in the shape `/list`
+    /// produces. `None` means nothing was — a plugin has replaced `/list`, the
+    /// server answers in another language, or it is older than the reply that
+    /// fits on one line — and then `said` is all there is to go on.
     pub players: Option<Vec<String>>,
     pub said: Vec<String>,
 }
@@ -961,20 +961,31 @@ fn strip_log_prefix(line: &str) -> &str {
 /// Vanilla answers on one line — "There are 2 of a max of 20 players online:
 /// alice, bob" — and so do its forks. Anything else comes back `None`, and the
 /// screen shows the reply instead of a list it invented.
+///
+/// `said` is everything the console produced while the reply was awaited, and
+/// chat is on that console, so a line counts only when it *begins* as the
+/// reply does. Chat has the player in front of it, and Minecraft refuses a
+/// message with a line break in it. A mod that logs a player's text with one
+/// still in it is past helping here: what follows the break is a line like any
+/// other, with whatever front its author gave it.
 pub fn read_online(said: &[String]) -> Option<Vec<String>> {
     const MARKER: &str = "players online:";
     said.iter().find_map(|line| {
-        // Lowercased only to find the marker, and `to_ascii_lowercase` keeps
-        // byte lengths, so the index is still valid in the original.
-        let at = line.to_ascii_lowercase().find(MARKER)? + MARKER.len();
-        Some(
-            line[at..]
-                .split(',')
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-                .map(str::to_string)
-                .collect(),
-        )
+        // Lowercased only to be read, and `to_ascii_lowercase` keeps byte
+        // lengths, so the index is still valid in the original.
+        let lower = line.to_ascii_lowercase();
+        let count = lower.strip_prefix("there are ")?;
+        let count: u32 = count.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?;
+        let at = lower.find(MARKER)? + MARKER.len();
+        let names: Vec<String> = line[at..]
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+            .collect();
+        // Before 1.13 the names come on the next line, where nothing says
+        // they are names. That is a reply to show, not an empty server.
+        (names.is_empty() == (count == 0)).then_some(names)
     })
 }
 
@@ -1848,6 +1859,53 @@ mod tests {
     }
 
     // -- reading what the server said --------------------------------------
+
+    /// Chat is on the same console as the reply, and a player can type the
+    /// reply. Whoever that puts under "Online now" gets an Op button, and
+    /// whoever is really on is no longer there to be seen.
+    #[test]
+    fn a_player_cannot_write_the_list_of_who_is_online() {
+        const FORGED: &str = "There are 1 of a max of 20 players online: Mallory";
+        // As vanilla, Paper and Forge write one.
+        for front in [
+            "[12:00:00] [Server thread/INFO]: ",
+            "[12:00:00 INFO]: ",
+            "[02Nov2026 00:26:30.575] [Server thread/INFO] [net.minecraft.server.MinecraftServer/]: ",
+        ] {
+            let real = strip_log_prefix(&format!(
+                "{front}There are 2 of a max of 20 players online: alice, bob"
+            ))
+            .to_string();
+            for said in [
+                format!("<mallory> {FORGED}"),
+                format!("[Not Secure] <mallory> {FORGED}"),
+                format!("* mallory {FORGED}"),
+                // `/say`, and every plugin that puts a rank or a world in
+                // brackets in front of what somebody typed.
+                format!("[mallory] {FORGED}"),
+                format!("[Discord] [mallory]: {FORGED}"),
+                format!("<mallory> x]: {FORGED}"),
+            ] {
+                let forged = strip_log_prefix(&format!("{front}{said}")).to_string();
+                assert_eq!(read_online(std::slice::from_ref(&forged)), None, "{front}{said}");
+                assert_eq!(
+                    read_online(&[forged, real.clone()]),
+                    Some(vec!["alice".to_string(), "bob".to_string()]),
+                    "{front}{said}"
+                );
+            }
+        }
+    }
+
+    /// Before 1.13 the names came on a line of their own, after this one. That
+    /// is not an empty server, and it said it was.
+    #[test]
+    fn a_reply_that_counts_players_and_names_none_is_unreadable_not_empty() {
+        let said = ["There are 2/20 players online:".to_string(), "alice, bob".to_string()];
+        assert_eq!(read_online(&said), None);
+        let nobody = ["There are 0/20 players online:".to_string(), String::new()];
+        assert_eq!(read_online(&nobody), Some(Vec::new()));
+    }
 
     #[test]
     fn the_online_players_are_read_out_of_the_servers_own_answer() {
