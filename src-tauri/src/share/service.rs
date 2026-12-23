@@ -1894,6 +1894,45 @@ mod tests {
         );
     }
 
+    /// The address a router reports is the one share address nobody typed, so
+    /// nothing but its classification stands between it and a link. What a
+    /// typed address or a link is turned away for is not public either, by
+    /// either way a router is asked.
+    #[test]
+    fn a_reported_address_no_player_could_type_is_not_put_in_a_link() {
+        let port = 25590;
+        for text in ["0.0.0.0", "224.0.0.1", "239.255.255.250", "255.255.255.255"] {
+            assert!(
+                Address::parse(text, port).unwrap().unreachable_ip().is_some(),
+                "{text} is one the settings refuse"
+            );
+            let ip: IpAddr = text.parse().unwrap();
+            let reachability = portmap::classify(ip);
+            let setup = |mapping| ShareConfig {
+                port,
+                mapping,
+                public_address: None,
+            };
+
+            let mapped = portmap::Status::Mapped {
+                external_ip: ip,
+                port,
+                reachability,
+            };
+            assert_eq!(
+                reachable_address(&setup(PortMapping::Auto), &mapped, None),
+                None,
+                "{text}, from the mapping"
+            );
+            let detected = Some(Detected { ip, reachability });
+            assert_eq!(
+                reachable_address(&setup(PortMapping::Manual), &portmap::Status::Off, detected),
+                None,
+                "{text}, from the ask"
+            );
+        }
+    }
+
     /// Manual setup still gets a link without the admin typing their address:
     /// the router is asked, and a public answer is used on the forwarded port.
     /// A private or shared answer is not.

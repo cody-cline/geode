@@ -382,7 +382,9 @@ async fn read_external_ip_from(finder: &Finder, t: Timings) -> Result<Answer, Fa
 /// Loopback and link-local count as no IPv4 as well. A router reports a
 /// `169.254.x.x` WAN address when its ISP never gave it one, and loopback only
 /// when its firmware is confused; either way there is no address anyone
-/// outside could use.
+/// outside could use. Nor is there in the ranges no machine is ever given, and
+/// what is reported here goes into a link without anybody typing it, so
+/// nothing else would turn one away.
 pub fn classify(ip: IpAddr) -> Reachability {
     let IpAddr::V4(ip) = ip else {
         return Reachability::NoIpv4;
@@ -392,7 +394,9 @@ pub fn classify(ip: IpAddr) -> Reachability {
         Reachability::Cgnat
     } else if ip.is_private() {
         Reachability::DoubleNat
-    } else if ip.is_unspecified()
+    } else if a == 0
+        // Multicast, reserved, and broadcast at the very end.
+        || a >= 224
         // 192.0.0.0/29, where DS-Lite puts a home router's own IPv4 side.
         || ((a, b, c) == (192, 0, 0) && d < 8)
         || ip.is_loopback()
@@ -1192,6 +1196,16 @@ pub(super) mod tests {
             ("169.254.10.20", NoIpv4),
             ("::", NoIpv4),
             ("2001:db8::1", NoIpv4),
+            // "This network", multicast, reserved and broadcast: each one an
+            // address no machine has, edges included.
+            ("0.0.0.1", NoIpv4),
+            ("0.255.255.255", NoIpv4),
+            ("1.0.0.0", Public),
+            ("223.255.255.255", Public),
+            ("224.0.0.1", NoIpv4),
+            ("239.255.255.255", NoIpv4),
+            ("240.0.0.0", NoIpv4),
+            ("255.255.255.255", NoIpv4),
             // Public.
             ("81.2.69.160", Public),
             ("8.8.8.8", Public),
