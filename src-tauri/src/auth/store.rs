@@ -378,7 +378,7 @@ pub async fn session_for(
 
     let msa = match super::refresh_msa(client, client_id, &refresh).await {
         Ok(msa) => msa,
-        Err(e) => return Err(renewal_failed(paths, &account.id, e).await),
+        Err(e) => return Err(renewal_failed(paths, &account.id, &refresh, e).await),
     };
     let (token, expires_at, profile) = super::minecraft_session(client, &msa.access_token).await?;
 
@@ -431,11 +431,19 @@ async fn amend(paths: &Paths, id: &str, change: impl FnOnce(&mut Account)) -> Re
 /// leave the account exactly as it was, token and all. Marking a good account
 /// because somebody's wifi blipped would sign them out until they noticed,
 /// which is a worse bug than the one that brought us here.
-async fn renewal_failed(paths: &Paths, id: &str, e: Error) -> Error {
+///
+/// It is also a refusal of `refresh` and of no other token, so an account that
+/// has been signed in to again since is not marked by it.
+async fn renewal_failed(paths: &Paths, id: &str, refresh: &str, e: Error) -> Error {
     if matches!(e, Error::AuthExpired) {
         // If this cannot be written the player still has to read about the
         // sign-in, which is the problem they can do something about.
-        let _ = amend(paths, id, |stored| stored.msa_rejected = true).await;
+        let _ = amend(paths, id, |stored| {
+            if stored.msa_refresh_token.as_deref() == Some(refresh) {
+                stored.msa_rejected = true;
+            }
+        })
+        .await;
     }
     e
 }
@@ -671,7 +679,7 @@ mod tests {
         let id = file.accounts[0].id.clone();
         assert!(!file.views()[0].needs_reauth, "healthy before the refusal");
 
-        let back = renewal_failed(&scratch.paths, &id, Error::AuthExpired).await;
+        let back = renewal_failed(&scratch.paths, &id, "refresh", Error::AuthExpired).await;
         assert!(matches!(back, Error::AuthExpired), "the error is passed on");
 
         let reread = AccountsFile::load(&scratch.paths).await.unwrap();
@@ -702,7 +710,7 @@ mod tests {
         let transport = Error::msg(
             "could not reach Microsoft to renew this sign-in: error sending request for url",
         );
-        renewal_failed(&scratch.paths, &id, transport).await;
+        renewal_failed(&scratch.paths, &id, "refresh", transport).await;
 
         let reread = AccountsFile::load(&scratch.paths).await.unwrap();
         assert!(
@@ -776,6 +784,35 @@ mod tests {
             let names: Vec<&str> = now.accounts.iter().map(|a| a.username.as_str()).collect();
             assert_eq!(names, ["Jeb"], "refused: {refused}");
         }
+    }
+
+    /// Microsoft refuses a token, not a player. Somebody who signed in again
+    /// while a launch was still renewing the old sign-in holds a new token by
+    /// the time the answer about the old one arrives, and it is not about them.
+    #[tokio::test]
+    async fn a_refusal_of_the_old_token_says_nothing_about_a_newer_sign_in() {
+        let scratch = crate::paths::Scratch::new("accounts-renew-newer");
+        let notch = "069a79f4-44e9-4726-a5be-fca90e38aaf5";
+        let mut before = AccountsFile::default();
+        before.upsert(signed_in("Notch", notch));
+        before.save(&scratch.paths).await.unwrap();
+
+        let mut again = before.clone();
+        again.accounts[0].msa_refresh_token = Some("brand-new".into());
+        let again = serde_json::to_vec(&again).unwrap();
+        let path = scratch.paths.accounts_file();
+        let client = upstream::client(&scratch.paths, move |_| {
+            std::fs::write(&path, &again).unwrap();
+            (400, r#"{"error":"invalid_grant"}"#.to_string())
+        })
+        .await;
+
+        let session = session_for(&client, &scratch.paths, Some("geode"), Some(notch)).await;
+        assert!(matches!(session, Err(Error::AuthExpired)), "{session:?}");
+
+        let now = AccountsFile::load(&scratch.paths).await.unwrap();
+        assert_eq!(now.accounts[0].msa_refresh_token.as_deref(), Some("brand-new"));
+        assert!(!now.views()[0].needs_reauth, "asked to sign in again, having just done it");
     }
 
     /// Who could be offered a choice, and who could not. Read off the
