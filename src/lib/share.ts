@@ -363,7 +363,7 @@ function policyAction(policy: ConfigPolicy): string {
 }
 
 /**
- * One path the admin picked that will never travel, with the reason.
+ * One path that will never travel, picked or not, with the reason.
  *
  * A reason and not a disappearance: a row that silently does nothing is how
  * an admin concludes sharing is broken, and two of these are worth knowing

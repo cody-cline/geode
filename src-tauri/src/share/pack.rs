@@ -2922,8 +2922,8 @@ pub(super) fn default_policy(rel: &Path) -> Policy {
     }
 }
 
-/// One path the admin picked that no pack of this server's will carry, and
-/// what to tell them about it.
+/// One path no pack of this server's will carry, and what to tell the admin
+/// about it: a pick, or a file sitting where no pick can reach.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Refused {
@@ -2931,7 +2931,7 @@ pub struct Refused {
     pub why: String,
 }
 
-/// Every settings file a server has, and every pick that will never be one.
+/// Every settings file a server has, and every path that will never be one.
 pub(crate) struct Sends {
     pub files: Vec<Sent>,
     /// Shown to the admin beside their picks, so only the app reads it.
@@ -2946,8 +2946,8 @@ pub(crate) struct Sends {
     pub whole_config: bool,
 }
 
-/// Which of a server's own settings files its pack carries, and which of the
-/// admin's picks it will not.
+/// Which of a server's own settings files its pack carries, and what it will
+/// not carry whoever picks it.
 ///
 /// One function because four things count on this set and must never disagree.
 /// [`server_revision`] describes these files, so they are what a player's
@@ -2974,9 +2974,20 @@ pub(crate) async fn settings_sent(paths: &Paths, id: &str) -> Result<Sends> {
     let run = paths.server_run(id);
 
     let mut files = Vec::new();
+    let mut refused: Vec<Refused> = Vec::new();
     for (rel, size) in settings_candidates(&run).await? {
+        // Not a row the admin could tick: it would tell them where a player
+        // gets the file, and ticking it would fail the whole save. The reason
+        // stands in its place, picked or not.
+        if let Some(why) = never_nameable(&rel) {
+            refused.push(Refused {
+                path: shown(&rel),
+                why,
+            });
+            continue;
+        }
         files.push(Sent {
-            sent: picked_out(&picked, &rel) && never_nameable(&rel).is_none(),
+            sent: picked_out(&picked, &rel),
             policy: settings
                 .covering(&rel)
                 .map_or_else(|| default_policy(&rel), |named| named.policy),
@@ -2986,8 +2997,10 @@ pub(crate) async fn settings_sent(paths: &Paths, id: &str) -> Result<Sends> {
         });
     }
 
-    let mut refused = Vec::new();
     for path in &picked {
+        if refused.iter().any(|row| row.path == *path) {
+            continue;
+        }
         if let Some(why) = refusal(&run, Path::new(path)).await {
             refused.push(Refused {
                 path: path.clone(),
@@ -3173,7 +3186,7 @@ pub struct SettingsChoice {
 }
 
 /// What the admin picks from: every settings file this server has, and every
-/// pick it will not carry.
+/// path it will not carry.
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsPicker {
@@ -6687,8 +6700,9 @@ mod tests {
     /// their keybinds among them, with the player told the pack was at fault
     /// and the admin told nothing.
     ///
-    /// Refused in front of the admin, and again where the pack is built for a
-    /// share that already holds the pick.
+    /// Refused in front of the admin, who is shown why instead of a row to
+    /// tick, and again where the pack is built for a share that already holds
+    /// the pick.
     #[tokio::test]
     async fn a_client_file_that_lands_among_mods_never_costs_players_their_settings() {
         let (scratch, server) = small_server(
@@ -6728,6 +6742,27 @@ mod tests {
         // The folder itself is still one the admin may name whole.
         assert_eq!(never_nameable(Path::new("client-files")), None);
 
+        // Nor is one offered: a row to tick would say a player gets it, and
+        // ticking it would fail the whole save. The reason is there before
+        // anybody has picked anything.
+        let shown = |picker: SettingsPicker| {
+            (
+                picker.files.into_iter().map(|row| row.path).collect::<Vec<_>>(),
+                picker.refused.into_iter().map(|row| row.path).collect::<Vec<_>>(),
+            )
+        };
+        let offered = (
+            vec!["client-files/options.txt".to_string()],
+            vec![
+                "client-files/client-mods/bar.toml".to_string(),
+                "client-files/mods/foo.toml".to_string(),
+            ],
+        );
+        assert_eq!(
+            shown(settings_picker(&paths, &server.id).await.unwrap()),
+            offered
+        );
+
         // What a Geode from before this wrote down.
         share.picked = vec![
             "client-files/options.txt".into(),
@@ -6749,14 +6784,10 @@ mod tests {
             server_pack_info(&paths, &server).await.unwrap().config_files,
             Some(1)
         );
-        let picker = settings_picker(&paths, &server.id).await.unwrap();
         assert_eq!(
-            picker
-                .refused
-                .iter()
-                .map(|row| row.path.as_str())
-                .collect::<Vec<_>>(),
-            vec!["client-files/mods/foo.toml"],
+            shown(settings_picker(&paths, &server.id).await.unwrap()),
+            offered,
+            "a pick already held is the same reason, said once"
         );
 
         // And what it cost: the player's own options, on the next update.

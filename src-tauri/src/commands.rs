@@ -5170,7 +5170,7 @@ pub async fn set_server_share_config(
 }
 
 /// Every settings file this server has, what each one would do, and every
-/// pick that will never travel — the listing the admin picks from.
+/// path that will never travel — the listing the admin picks from.
 ///
 /// Reads each file, because a format is what a file holds and never what it is
 /// called, so saying whether a row can be kept in sync means looking inside

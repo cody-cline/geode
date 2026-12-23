@@ -1167,7 +1167,10 @@ export interface SettingsChoice {
   canSync: boolean;
 }
 
-/** A path the admin picked that no pack of this server's will carry. */
+/**
+ * A path no pack of this server's will carry: one the admin picked, or a file
+ * sitting where no pick can reach.
+ */
 export interface RefusedSetting {
   path: string;
   /** What to tell the admin about it, in a sentence. */

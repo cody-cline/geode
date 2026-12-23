@@ -825,7 +825,7 @@ export const api = {
     policy: ConfigPolicy | null,
   ) =>
     invoke<ServerShareView>("set_server_share_config", { id, include, policy }),
-  /** Every settings file this server has, what each one would do, and every pick that will never travel. */
+  /** Every settings file this server has, what each one would do, and every path that will never travel. */
   getServerSettingsPicker: (id: string) =>
     invoke<SettingsPicker>("get_server_settings_picker", { id }),
   /** Which of this server's settings files travel, and what each one does: the whole list, replacing what was there. An empty list sends the config folder whole. */
