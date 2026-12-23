@@ -55,28 +55,43 @@ pub async fn versions(
         }
         Flavor::Forge => {
             let xml = client.get(FORGE_METADATA).send().await?.text().await?;
-            let prefix = format!("{mc_version}-");
-            let mut matched: Vec<String> = xml
-                .split("<version>")
-                .skip(1)
-                .filter_map(|chunk| chunk.split("</version>").next())
-                .filter(|v| v.starts_with(&prefix))
-                .map(|s| s.to_string())
-                .collect();
-            matched.reverse();
-            Ok(matched)
+            Ok(forge_builds(&xml, mc_version))
         }
     }
 }
 
+/// Forge's builds for a Minecraft version, by number. The feed is in no one
+/// order: most versions run newest to oldest, and what has been built since
+/// is added after them oldest to newest.
+fn forge_builds(xml: &str, mc_version: &str) -> Vec<String> {
+    let prefix = format!("{mc_version}-");
+    let mut matched: Vec<String> = xml
+        .split("<version>")
+        .skip(1)
+        .filter_map(|chunk| chunk.split("</version>").next())
+        .filter(|v| v.starts_with(&prefix))
+        .map(|s| s.to_string())
+        .collect();
+    // `1.7.10-10.13.4.1614-1.7.10`: the build is the part in the middle.
+    matched.sort_by_key(|v| {
+        let build = v[prefix.len()..].split('-').next().unwrap_or_default();
+        let numbers: Vec<u32> = build.split('.').filter_map(|n| n.parse().ok()).collect();
+        std::cmp::Reverse(numbers)
+    });
+    matched
+}
+
 /// NeoForge drops the leading `1.` and encodes the patch as its minor:
-/// Minecraft `1.21.4` -> NeoForge `21.4.x`, and `1.21` -> `21.0.x`.
+/// Minecraft `1.21.4` -> NeoForge `21.4.x`, and `1.21` -> `21.0.x`. A version
+/// with no `1.` to drop is written out whole: `26.1` -> `26.1.0.x`.
 fn neo_prefix(mc_version: &str) -> String {
-    let rest = mc_version.strip_prefix("1.").unwrap_or(mc_version);
-    let mut it = rest.split('.');
-    let major = it.next().unwrap_or("0");
-    let minor = it.next().unwrap_or("0");
-    format!("{major}.{minor}.")
+    let (rest, parts) = match mc_version.strip_prefix("1.") {
+        Some(rest) => (rest, 2),
+        None => (mc_version, 3),
+    };
+    let mut numbers: Vec<&str> = rest.split('.').collect();
+    numbers.resize(parts, "0");
+    format!("{}.", numbers.join("."))
 }
 
 fn installer_url(flavor: Flavor, mc_version: &str, loader: &str) -> String {
@@ -550,6 +565,61 @@ mod tests {
     #[test]
     fn neo_prefix_from_minor_version() {
         assert_eq!(neo_prefix("1.21"), "21.0.");
+    }
+
+    /// From 26.1 on NeoForge writes the whole Minecraft version, zero
+    /// included. Matched on its first two parts, 26.1 was offered the builds
+    /// for 26.1.1 and 26.1.2 as well, newest first, so theirs came top.
+    #[test]
+    fn neo_prefix_from_a_dated_version() {
+        assert_eq!(neo_prefix("26.1"), "26.1.0.");
+        assert_eq!(neo_prefix("26.1.2"), "26.1.2.");
+    }
+
+    /// The feed's own order, cut from each version's real entries: 1.16.5 runs
+    /// newest to oldest, and 1.20.1 does too until the builds made since are
+    /// added after them the other way round. The first of these is the one a
+    /// new instance is given.
+    #[test]
+    fn forge_builds_are_newest_first_whatever_order_they_arrive_in() {
+        let feed = |builds: &[&str]| -> String {
+            builds.iter().map(|b| format!("<version>{b}</version>")).collect()
+        };
+        let xml = feed(&[
+            "1.20.1-47.4.5",
+            "1.20.1-47.4.4",
+            "1.20.1-47.3.39",
+            "1.20.1-47.4.28",
+            "1.20.1-47.4.32",
+            "1.16.5-36.2.42",
+            "1.16.5-36.2.9",
+            "1.16.5-36.0.0",
+            "1.7.10-10.13.4.1614-1.7.10",
+            "1.7.10-10.13.4.1566-1.7.10",
+            "1.7.10-10.13.0.1150",
+        ]);
+        assert_eq!(
+            forge_builds(&xml, "1.16.5"),
+            ["1.16.5-36.2.42", "1.16.5-36.2.9", "1.16.5-36.0.0"]
+        );
+        assert_eq!(
+            forge_builds(&xml, "1.20.1"),
+            [
+                "1.20.1-47.4.32",
+                "1.20.1-47.4.28",
+                "1.20.1-47.4.5",
+                "1.20.1-47.4.4",
+                "1.20.1-47.3.39",
+            ]
+        );
+        assert_eq!(
+            forge_builds(&xml, "1.7.10"),
+            [
+                "1.7.10-10.13.4.1614-1.7.10",
+                "1.7.10-10.13.4.1566-1.7.10",
+                "1.7.10-10.13.0.1150",
+            ]
+        );
     }
 
     #[test]
