@@ -450,9 +450,10 @@ pub struct McProfile {
     pub skins: Vec<serde_json::Value>,
 }
 
+/// `items` has no default, on purpose: an answer without it is not one this
+/// can read, and an empty list here is a statement that somebody owns nothing.
 #[derive(Debug, Deserialize)]
 struct Entitlements {
-    #[serde(default)]
     items: Vec<serde_json::Value>,
 }
 
@@ -490,15 +491,20 @@ pub async fn minecraft_session(
     let expires_at = chrono::Utc::now().timestamp() + login.expires_in.unwrap_or(86_400);
 
     // A valid session does not imply a licence — demo and Bedrock-only
-    // accounts authenticate fine but have no Java Edition profile.
-    let ent: Entitlements = client
+    // accounts authenticate fine but have no Java Edition profile. Two things
+    // are asked, and either one saying no is a no. An outage, a rate limit or a
+    // page of HTML is neither: `refresh_refusal` above draws the same line, and
+    // for the same reason. The profile below then decides on its own.
+    let ent = client
         .get(MC_ENTITLEMENTS_URL)
         .bearer_auth(&login.access_token)
         .send()
-        .await?
-        .json()
-        .await
-        .unwrap_or(Entitlements { items: vec![] });
+        .await?;
+    let ent: Option<Entitlements> = if ent.status().is_success() {
+        ent.json().await.ok()
+    } else {
+        None
+    };
 
     let profile_resp = client
         .get(MC_PROFILE_URL)
@@ -506,7 +512,9 @@ pub async fn minecraft_session(
         .send()
         .await?;
 
-    if profile_resp.status() == reqwest::StatusCode::NOT_FOUND || ent.items.is_empty() {
+    if profile_resp.status() == reqwest::StatusCode::NOT_FOUND
+        || ent.is_some_and(|e| e.items.is_empty())
+    {
         return Err(Error::NoEntitlement);
     }
     if !profile_resp.status().is_success() {
@@ -592,9 +600,166 @@ fn md5_digest(input: &[u8]) -> [u8; 16] {
     out
 }
 
+/// Microsoft, Xbox and Minecraft, as whatever a test says they are.
+///
+/// Every address in this file is a constant and https, so what a test can
+/// change is the client: this one goes through a proxy, and the proxy keeps
+/// each connection and answers it instead of passing it on.
+#[cfg(test)]
+pub(crate) mod upstream {
+    use std::sync::Arc;
+
+    use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+    use tokio_rustls::TlsAcceptor;
+
+    /// A client whose every request is answered by `answer`, from the path it
+    /// asked for.
+    pub(crate) async fn client(
+        paths: &crate::paths::Paths,
+        answer: impl Fn(&str) -> (u16, String) + Send + Sync + 'static,
+    ) -> reqwest::Client {
+        let identity = crate::share::identity::Identity::load_or_create(paths)
+            .await
+            .unwrap();
+        let tls = TlsAcceptor::from(identity.server_config().unwrap());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = format!("http://{}", listener.local_addr().unwrap());
+        let answer = Arc::new(answer);
+        tokio::spawn(async move {
+            while let Ok((mut tcp, _)) = listener.accept().await {
+                let (tls, answer) = (tls.clone(), answer.clone());
+                tokio::spawn(async move {
+                    request(&mut tcp).await;
+                    tcp.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
+                    let mut stream = tls.accept(tcp).await.unwrap();
+                    let path = request(&mut stream).await;
+                    let (status, body) = answer(&path);
+                    let reply = format!(
+                        "HTTP/1.1 {status} Said\r\ncontent-length: {}\r\n\
+                         connection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    stream.write_all(reply.as_bytes()).await.unwrap();
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+        reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all(proxy).unwrap())
+            .danger_accept_invalid_certs(true)
+            .build()
+            .unwrap()
+    }
+
+    /// Read one request, body and all, and hand back what it asked for.
+    async fn request(stream: &mut (impl AsyncRead + Unpin)) -> String {
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(stream.read_u8().await.unwrap());
+        }
+        let head = String::from_utf8(head).unwrap().to_lowercase();
+        let length = head
+            .lines()
+            .find_map(|l| l.strip_prefix("content-length: "))
+            .map_or(0, |n| n.parse().unwrap());
+        stream.read_exact(&mut vec![0; length]).await.unwrap();
+        head.split(' ').nth(1).unwrap().to_string()
+    }
+
+    /// What all of them say about an account with nothing wrong with it.
+    pub(crate) fn healthy(path: &str) -> (u16, String) {
+        let body = match path {
+            "/consumers/oauth2/v2.0/token" => {
+                r#"{"access_token":"msa","refresh_token":"renewed","expires_in":3600}"#
+            }
+            "/user/authenticate" | "/xsts/authorize" => {
+                r#"{"Token":"xbox","DisplayClaims":{"xui":[{"uhs":"hash"}]}}"#
+            }
+            "/authentication/login_with_xbox" => {
+                r#"{"access_token":"minecraft","expires_in":86400}"#
+            }
+            "/entitlements/mcstore" => r#"{"items":[{"name":"product_minecraft"}]}"#,
+            "/minecraft/profile" => {
+                r#"{"id":"069a79f444e94726a5befca90e38aaf5","name":"Notch"}"#
+            }
+            other => panic!("nothing in the sign-in chain asks for {other}"),
+        };
+        (200, body.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Minecraft failing to say what an account owns is not Minecraft saying it
+    /// owns nothing. All of these used to be read as an empty list of licences,
+    /// so a bad minute at Mojang told somebody who had paid for the game that
+    /// they did not own it — over the top of the Java profile that had just
+    /// come back beside it.
+    #[tokio::test]
+    async fn an_ownership_check_nobody_answered_is_not_a_refusal() {
+        let scratch = crate::paths::Scratch::new("entitlements-unread");
+        let cases: [(u16, &str); 5] = [
+            (503, "<html><body>Service Unavailable</body></html>"),
+            (429, ""),
+            // A maintenance page that calls itself a success.
+            (200, "<html><body>Back soon</body></html>"),
+            // The list under a name this build does not know.
+            (200, r#"{"licences":[{"name":"product_minecraft"}]}"#),
+            // Right shape, but an error's body rather than an answer.
+            (500, r#"{"items":[]}"#),
+        ];
+        for (status, body) in cases {
+            let client = upstream::client(&scratch.paths, move |path| match path {
+                "/entitlements/mcstore" => (status, body.to_string()),
+                _ => upstream::healthy(path),
+            })
+            .await;
+            match minecraft_session(&client, "msa").await {
+                Ok((_, _, profile)) => assert_eq!(profile.name, "Notch"),
+                Err(e) => panic!("HTTP {status} with {body:?} was read as: {e}"),
+            }
+        }
+    }
+
+    /// And the two answers that do mean it, either one on its own.
+    #[tokio::test]
+    async fn an_account_without_java_edition_is_still_refused() {
+        let scratch = crate::paths::Scratch::new("entitlements-none");
+        for (path_answered, status, body) in [
+            ("/entitlements/mcstore", 200, r#"{"items":[]}"#),
+            ("/minecraft/profile", 404, r#"{"error":"NOT_FOUND"}"#),
+        ] {
+            let client = upstream::client(&scratch.paths, move |path| {
+                if path == path_answered {
+                    (status, body.to_string())
+                } else {
+                    upstream::healthy(path)
+                }
+            })
+            .await;
+            let said = minecraft_session(&client, "msa").await;
+            assert!(
+                matches!(said, Err(Error::NoEntitlement)),
+                "{path_answered} saying {status} {body} gave {said:?}"
+            );
+        }
+    }
+
+    /// Neither question answered is an outage, and reads as one.
+    #[tokio::test]
+    async fn minecraft_services_being_down_does_not_accuse_anybody() {
+        let scratch = crate::paths::Scratch::new("entitlements-down");
+        let client = upstream::client(&scratch.paths, |path| match path {
+            "/entitlements/mcstore" | "/minecraft/profile" => (503, String::new()),
+            _ => upstream::healthy(path),
+        })
+        .await;
+        let said = minecraft_session(&client, "msa").await.unwrap_err();
+        assert!(!matches!(said, Error::NoEntitlement), "{said}");
+        assert!(said.to_string().contains("503"), "{said}");
+    }
 
     #[test]
     fn md5_matches_known_vectors() {
