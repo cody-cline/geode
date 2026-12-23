@@ -30,7 +30,8 @@ pub(super) const MAX_PACK_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// not get to make a player's Geode hold gigabytes to find out it is junk.
 const MAX_REPLY_BYTES: usize = 64 * 1024;
 
-/// The most of its own words a server gets to put on a player's screen.
+/// The most of its own words a server gets to put on a player's screen. A
+/// router's reasons are held to it too, on the admin's; see `share::portmap`.
 ///
 /// Its refusals and the strings in its pack description are the server's text,
 /// shown in Geode's own dialog, and a desktop app has no address bar to say
@@ -462,7 +463,7 @@ fn refusal(status: reqwest::StatusCode, body: &[u8]) -> Error {
 /// What a server said, as a line of copy: its first line, trimmed, and no more
 /// of it than a sentence. `None` for a field with nothing in it, which is a
 /// server saying nothing rather than a server saying "".
-fn one_line_of(said: &str) -> Option<String> {
+pub(super) fn one_line_of(said: &str) -> Option<String> {
     let line: String = said.lines().next()?.trim().chars().take(MAX_SAID).collect();
     (!line.is_empty()).then_some(line)
 }

@@ -18,7 +18,10 @@
 //!   router SOAP endpoint blocks forever;
 //! - discovery sends one search with a three-second response window, so the
 //!   search timeout must be at least five seconds, with one retry;
-//! - the mapping description is not XML-escaped: plain ASCII only.
+//! - the mapping description is not XML-escaped: plain ASCII only;
+//! - a reply is read whole whatever its length, and an error can carry all of
+//!   it. Nothing here bounds the reading but the timeout round each call; what
+//!   gets out of this module is bounded in [`Held::request_failed`].
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
@@ -30,6 +33,8 @@ use igd_next::{
 use serde::Serialize;
 use tokio::sync::{oneshot, watch};
 use tokio::time::timeout;
+
+use super::join::one_line_of;
 
 /// How long a mapping is leased for. Renewed at half this.
 pub const LEASE: Duration = Duration::from_secs(60 * 60);
@@ -98,7 +103,8 @@ pub enum Failure {
     /// good, with no lease to close it and no record for a later launch to
     /// find. The router is left as it was.
     PermanentOnly,
-    /// Anything else, with the router's own words.
+    /// Anything else, with a line of the router's own words if it gave a
+    /// reason.
     Other { detail: String },
 }
 
@@ -748,6 +754,11 @@ impl Held {
     /// A request that never reached the router, or never came back, means the
     /// router may have moved; one it answered with an error means it is still
     /// where it was.
+    ///
+    /// The words are the other end's, and what is there is whatever answered a
+    /// search of the network first. A reason it gave is passed on as a line of
+    /// copy; a reply that was no answer at all is not, because igd-next puts
+    /// the whole body in that error.
     fn request_failed(&mut self, e: RequestError) -> Failure {
         if matches!(
             e,
@@ -758,7 +769,13 @@ impl Held {
             self.lost = true;
         }
         Failure::Other {
-            detail: e.to_string(),
+            detail: match e {
+                // Shown after "It said:".
+                RequestError::InvalidResponse(_) => {
+                    "something Geode could not make sense of".into()
+                }
+                e => one_line_of(&e.to_string()).unwrap_or_default(),
+            },
         }
     }
 
@@ -815,6 +832,7 @@ pub(super) mod tests {
     use std::time::Instant;
 
     use mock_igd::matcher::{AddPortMappingRequest, DeletePortMappingRequest, SoapRequestBody};
+    use mock_igd::responder::ResponseBody;
     use mock_igd::{Action, MockIgdServer, Responder};
     use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
@@ -1776,6 +1794,61 @@ pub(super) mod tests {
         );
 
         mapper.stop().await;
+    }
+
+    /// What is on the other end is whatever answered a search of the network
+    /// first. It gets a line of the Share tab for the reason it gives, and
+    /// nothing at all when what it sent was not an answer: that is somebody's
+    /// web page, or as many megabytes of anything as they like.
+    #[tokio::test]
+    async fn a_router_that_goes_on_gets_a_line_and_one_that_makes_no_sense_gets_none() {
+        let page = "<html>Sign in to your router</html>".repeat(1000);
+        let nonsense = Responder::custom(move |_| ResponseBody::Raw {
+            content_type: "text/html".into(),
+            body: page.clone(),
+        });
+        let rambling = Responder::error(402, format!("Invalid Args\n{}", "PADDING ".repeat(1000)));
+        let endless = Responder::error(402, "PADDING ".repeat(1000));
+
+        for (responder, said) in [
+            (rambling, Some("Invalid Args")),
+            (endless, Some("PADDING")),
+            (nonsense, None),
+        ] {
+            let router = router().await;
+            // Both requests a router is asked, so neither way in is missed.
+            for action in [
+                Action::add_port_mapping().into(),
+                Action::GetExternalIPAddress,
+            ] {
+                router.mock(action, responder.clone()).await;
+            }
+
+            let mapper = mapper_at(&[router.http_addr()], quick(LEASE));
+            let mapped = settle(&mapper, |s| *s != Status::Searching).await;
+            mapper.stop().await;
+            let Status::Failed(mapped) = mapped else {
+                panic!("expected a failure, got {mapped:?}");
+            };
+            let read = read_external_ip_from(&known(router.http_addr()), quick(LEASE))
+                .await
+                .expect_err("an address was read out of a refusal");
+
+            for failure in [mapped, read] {
+                let Failure::Other { detail } = failure else {
+                    panic!("expected Other, got {failure:?}");
+                };
+                assert!(
+                    detail.chars().count() <= 300 && detail.lines().count() == 1,
+                    "{} characters of a router's reply reached the Share tab",
+                    detail.chars().count()
+                );
+                match said {
+                    Some(said) => assert!(detail.contains(said), "{detail}"),
+                    None => assert!(!detail.contains("Sign in"), "{detail}"),
+                }
+            }
+        }
     }
 
     /// igd-next has no timeout of its own, so each request that can hang is
