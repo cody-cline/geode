@@ -172,9 +172,9 @@ impl AccountsFile {
     ///
     /// One kind qualifies, and it was checked against Minecraft itself rather
     /// than taken on trust: a Microsoft sign-in is refused with
-    /// [`crate::error::Error::NoEntitlement`] when the store holds no Java
-    /// licence and no Java profile. Borrowed sessions used to count too; with
-    /// those gone this is simply "somebody signed in here".
+    /// [`crate::error::Error::NoEntitlement`] when Minecraft lists nothing the
+    /// account owns or has no Java profile for it. Borrowed sessions used to
+    /// count too; with those gone this is simply "somebody signed in here".
     ///
     /// This is what an offline account is allowed behind. An offline account
     /// exists to play a copy you already own — single-player, or a LAN or
@@ -184,6 +184,11 @@ impl AccountsFile {
     /// configuration", so the check cannot live in the server's settings; it
     /// has to be here. Asked once per install, which is the shape Prism
     /// Launcher settled on for the same reason.
+    ///
+    /// Asked when an offline account is *added*, and at no other time. Taking
+    /// the last Microsoft account away stops another offline one being added;
+    /// the ones already here go on launching, because [`session_for`] does not
+    /// come back to ask.
     pub fn owns_the_game(&self) -> bool {
         self.accounts
             .iter()
@@ -558,10 +563,12 @@ mod tests {
         );
     }
 
-    /// Removing the owner closes the gate again, rather than leaving an
-    /// install permanently unlocked by an account that is no longer there.
+    /// The answer is read off the accounts that are here now and never
+    /// remembered, so once the owner is removed no further offline account can
+    /// be added on the strength of it. It says nothing about the ones added
+    /// before that, which still launch.
     #[test]
-    fn taking_the_owning_account_away_closes_it_again() {
+    fn taking_the_owning_account_away_takes_the_proof_with_it() {
         let mut file = with(&[AccountKind::Microsoft, AccountKind::Offline]);
         let owner = file
             .accounts
