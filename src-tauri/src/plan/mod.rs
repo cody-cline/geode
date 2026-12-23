@@ -99,8 +99,7 @@ impl Plan {
         crate::instance::one_name(&self.id)?;
         let dir = paths.plans();
         tokio::fs::create_dir_all(&dir).await?;
-        tokio::fs::write(paths.plan(&self.id), serde_json::to_vec_pretty(self)?).await?;
-        Ok(())
+        crate::server::write_atomic(&paths.plan(&self.id), &serde_json::to_vec_pretty(self)?).await
     }
 }
 
@@ -227,6 +226,26 @@ mod tests {
             plan_mod("Modrinth", "AAA").key(),
             plan_mod("modrinth", "AAA").key()
         );
+    }
+
+    /// A plan is saved on every change to it, and one that stops half-way does
+    /// not read and so is not listed. A save puts a whole file in the old one's
+    /// place, which a second name for the old file can see.
+    #[tokio::test]
+    async fn a_save_puts_a_whole_file_in_the_old_ones_place() {
+        let scratch = crate::paths::Scratch::new("plan-save-whole");
+        let paths = scratch.paths.clone();
+        let mut plan = create(&paths, "My Pack".into()).await.unwrap();
+        let old = paths.root.join("the-old-file");
+        std::fs::hard_link(paths.plan(&plan.id), &old).unwrap();
+
+        plan.notes = "changed".into();
+        let plan = save(&paths, plan).await.unwrap();
+        let old: Plan = serde_json::from_slice(&std::fs::read(old).unwrap()).unwrap();
+        assert_eq!(old.notes, "", "the file was written over in place");
+        assert_eq!(load(&paths, &plan.id).await.unwrap().notes, "changed");
+        // And what it was written to first is not left to be listed as another.
+        assert_eq!(std::fs::read_dir(paths.plans()).unwrap().count(), 1);
     }
 
     /// A whole plan arrives from the webview, its id included, and

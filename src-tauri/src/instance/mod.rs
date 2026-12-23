@@ -357,8 +357,8 @@ impl Instance {
     pub async fn save(&self, paths: &Paths) -> Result<()> {
         let dir = paths.instance(&self.id);
         tokio::fs::create_dir_all(&dir).await?;
-        tokio::fs::write(dir.join("instance.json"), serde_json::to_vec_pretty(self)?).await?;
-        Ok(())
+        let bytes = serde_json::to_vec_pretty(self)?;
+        crate::server::write_atomic(&dir.join("instance.json"), &bytes).await
     }
 }
 
@@ -587,6 +587,30 @@ mod tests {
     #[test]
     fn slugify_collapses_runs() {
         assert_eq!(slugify("a///b"), "a-b");
+    }
+
+    /// An `instance.json` that stops half-way does not read, and an instance
+    /// that does not read is not in the Library. So a save puts a whole file in
+    /// the old one's place rather than writing over it, and a crash or a full
+    /// disk part-way costs the save and not the instance.
+    ///
+    /// A second name for the old file is what tells the two apart: it still
+    /// holds what it did.
+    #[tokio::test]
+    async fn a_save_puts_a_whole_file_in_the_old_ones_place() {
+        let scratch = Scratch::new("instance-save-whole");
+        let paths = scratch.paths.clone();
+        let mut instance =
+            Instance::new("Survival".into(), "1.21.1".into(), Loader::Fabric, String::new());
+        instance.save(&paths).await.unwrap();
+        let old = paths.root.join("the-old-file");
+        std::fs::hard_link(paths.instance("survival").join("instance.json"), &old).unwrap();
+
+        instance.notes = "changed".into();
+        instance.save(&paths).await.unwrap();
+        let old: Instance = serde_json::from_slice(&std::fs::read(old).unwrap()).unwrap();
+        assert_eq!(old.notes, "", "the file was written over in place");
+        assert_eq!(load(&paths, "survival").await.unwrap().notes, "changed");
     }
 
     /// The id the webview sends is what a delete is held to, because the path

@@ -371,13 +371,76 @@ pub async fn write(paths: &Paths, id: &str, changes: &[Property]) -> Result<()> 
         // was in the file was one byte each, and what `apply` adds is ASCII.
         Encoding::Latin1 => text.chars().map(|c| c as u8).collect(),
     };
-    tokio::fs::write(&path, bytes).await?;
+    // Whole or not at all, and otherwise as writing into the file would have
+    // left it. It is the admin's as much as Geode's: they may have made it
+    // read-only to keep a setting, narrowed it because RCON's password is in
+    // it, or linked to one kept somewhere else.
+    let path = tokio::fs::canonicalize(&path).await.unwrap_or(path);
+    let had = tokio::fs::metadata(&path).await.ok().map(|meta| meta.permissions());
+    if had.as_ref().is_some_and(|had| had.readonly()) {
+        return Err(Error::msg("server.properties is read-only, so nothing in it was changed"));
+    }
+    super::write_atomic(&path, &bytes).await?;
+    if let Some(had) = had {
+        tokio::fs::set_permissions(&path, had).await?;
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server that finds half of this file reads the rest as its defaults,
+    /// and writes them back: another port, another world, cheats on or off. So
+    /// a save puts a whole file in the old one's place, which a second name for
+    /// the old file can see.
+    #[tokio::test]
+    async fn a_save_puts_a_whole_file_in_the_old_ones_place() {
+        let scratch = crate::paths::Scratch::new("properties-save-whole");
+        let paths = scratch.paths.clone();
+        let path = file(&paths, "survival");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "server-port=25565\n").unwrap();
+        let old = paths.root.join("the-old-file");
+        std::fs::hard_link(&path, &old).unwrap();
+
+        let port = Property { key: "server-port".into(), value: "25570".into() };
+        write(&paths, "survival", &[port]).await.unwrap();
+        assert_eq!(std::fs::read_to_string(old).unwrap(), "server-port=25565\n");
+        assert_eq!(game_port(&paths, "survival").await, Some(25570));
+    }
+
+    /// The file is the server's and the admin's, and it holds a password when
+    /// RCON is on. One they narrowed stays narrow, one they keep somewhere else
+    /// and link to from here is changed where it is, and one they made
+    /// read-only is not changed at all.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_save_leaves_the_files_mode_and_a_link_to_it_alone() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let scratch = crate::paths::Scratch::new("properties-save-link");
+        let paths = scratch.paths.clone();
+        let path = file(&paths, "survival");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let kept = paths.root.join("shared.properties");
+        std::fs::write(&kept, "server-port=25565\n").unwrap();
+        std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&kept, &path).unwrap();
+
+        let port = Property { key: "server-port".into(), value: "25570".into() };
+        write(&paths, "survival", &[port]).await.unwrap();
+        assert!(path.is_symlink(), "the link was replaced with a copy");
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "server-port=25570\n");
+        assert_eq!(std::fs::metadata(&kept).unwrap().permissions().mode() & 0o777, 0o600);
+
+        std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o400)).unwrap();
+        let port = Property { key: "server-port".into(), value: "25580".into() };
+        let said = write(&paths, "survival", &[port]).await.expect_err("read-only").to_string();
+        assert!(said.contains("read-only"), "{said}");
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "server-port=25570\n");
+    }
 
     /// A value with a line break in it used to be written as two lines, so the
     /// server read back the tail as an extra key of its own — and the value
