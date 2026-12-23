@@ -172,6 +172,11 @@ fn children_of(node: &serde_json::Value, depth: usize) -> Vec<CommandNode> {
         if child.get("type").and_then(|t| t.as_str()) == Some("argument") {
             continue;
         }
+        // Completing a command types its name into the console, and a line
+        // break in one would be a second command nobody read.
+        if name.contains(char::is_control) {
+            continue;
+        }
         out.push(CommandNode {
             name: name.clone(),
             children: children_of(child, depth + 1),
@@ -445,6 +450,29 @@ mod tests {
         tree.resize(crate::server::SERVER_FILE_LIMIT as usize + 1, b' ');
         std::fs::write(&file, &tree).unwrap();
         assert!(read(&paths, "survival").await.is_empty(), "all of it was read");
+    }
+
+    /// A name is spliced into a console line when somebody completes it, and
+    /// a line break in one is a second command. Brigadier takes any name a mod
+    /// gives it, and the agent passes on what Brigadier has.
+    #[test]
+    fn a_command_whose_name_would_end_the_line_is_not_offered() {
+        let roots = parse(
+            r#"{"type":"root","children":{
+                 "spark":{"type":"literal","children":{
+                    "tps":{"type":"literal"},
+                    "tps\nop mallory":{"type":"literal"}}},
+                 "spark\rop mallory":{"type":"literal"},
+                 "spark\nop mallory":{"type":"literal"}}}"#,
+        );
+        assert_eq!(
+            roots.iter().map(|n| &n.name).collect::<Vec<_>>(),
+            vec!["spark"]
+        );
+        assert_eq!(
+            roots[0].children.iter().map(|n| &n.name).collect::<Vec<_>>(),
+            vec!["tps"]
+        );
     }
 
     /// Two servers starting at once, on the first run after an update, both
