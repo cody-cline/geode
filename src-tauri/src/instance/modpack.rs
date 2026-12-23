@@ -548,24 +548,40 @@ pub(crate) fn read_index(archive: &Path) -> Result<Option<MrIndex>> {
 /// not one of them; see [`import_into_at`].
 const MRPACK_CLIENT_TREES: [&str; 2] = ["overrides", "client-overrides"];
 
-/// The trees inside a pack whose files a client import writes into the
-/// instance, as prefixes of the archive's own entry names.
+/// Every file a client import writes out of a pack's own bytes, by where each
+/// one lands in the game directory.
 ///
-/// Read off the pack rather than assumed. A `.mrpack`'s two client trees are
-/// fixed by that format, but a CurseForge manifest *names* its tree, and while
-/// `overrides` is both the convention and this reader's default, the field is
-/// the pack's to set and [`import_into_at`] extracts whatever it says. Anything
-/// working out what a pack carries has to look where the import will write, or
-/// it decides a file the pack still ships has departed.
-pub(crate) fn carried_trees(archive: &Path) -> Result<Vec<String>> {
-    Ok(match read_pack(archive)? {
+/// The trees are read off the pack rather than assumed. A `.mrpack`'s two
+/// client trees are fixed by that format, but a CurseForge manifest *names* its
+/// tree, and while `overrides` is both the convention and this reader's
+/// default, the field is the pack's to set and [`import_into_at`] extracts
+/// whatever it says. Anything working out what a pack carries has to look where
+/// the import will write, or it decides a file the pack still ships has
+/// departed.
+///
+/// And each entry is read the way [`extract_trees`] reads it, so what is said
+/// to have arrived is what arrived: separators put right first, and a folder's
+/// own entry left out. A folder can be called `x.jar/`, and counted as a file
+/// it is a mod the pack claims without carrying a byte of it.
+pub(crate) fn carried_files(archive: &Path) -> Result<Vec<String>> {
+    let trees: Vec<String> = match read_pack(archive)? {
         PackKind::Modrinth(_) => MRPACK_CLIENT_TREES.iter().map(|t| t.to_string()).collect(),
         PackKind::CurseForge(manifest) => vec![manifest.overrides],
         // Not a pack at all: an instance carries its whole game directory
         // rather than a tree to write into one, and nothing brings an instance
         // up to a newer published version of itself.
         PackKind::Prism(_) => Vec::new(),
-    })
+    };
+    Ok(open_pack(archive)?
+        .file_names()
+        .map(|name| name.replace('\\', "/"))
+        .filter(|name| !name.ends_with('/'))
+        .filter_map(|name| {
+            trees
+                .iter()
+                .find_map(|tree| name.strip_prefix(&format!("{tree}/")).map(str::to_string))
+        })
+        .collect())
 }
 
 pub async fn preview(archive: PathBuf) -> Result<PackPreview> {

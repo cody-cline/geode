@@ -258,16 +258,8 @@ async fn brings(archive: &Path, format: &str) -> Result<Brings> {
         // The jars and packs a pack carries itself rather than naming, out of
         // the trees the import extracts — which a CurseForge pack names for
         // itself, so they are read off the pack and never assumed.
-        let trees = modpack::carried_trees(&probe)?;
-        let zip = modpack::open_pack(&probe)?;
-        for name in zip.file_names() {
-            let Some(rel) = trees
-                .iter()
-                .find_map(|root| name.strip_prefix(&format!("{root}/")))
-            else {
-                continue;
-            };
-            if let Some((kind, base, off)) = pack::content_file(rel) {
+        for rel in modpack::carried_files(&probe)? {
+            if let Some((kind, base, off)) = pack::content_file(&rel) {
                 out.named.entry((kind, base)).or_insert(Arrival {
                     off,
                     side: None,
@@ -1754,6 +1746,33 @@ mod tests {
              that looks in overrides/ decides this jar departed and deletes the \
              copy the import just wrote: {:?}",
             brings.named.keys()
+        );
+    }
+
+    /// A folder called `mine.jar/` carries no bytes, so it is not a file this
+    /// version ships — and calling it one hands the update the player's own
+    /// `mine.jar` to take over now and delete with the version after.
+    #[tokio::test]
+    async fn a_folder_entry_is_not_a_file_a_pack_brings() {
+        let scratch = Scratch::new("pu-folder-entry");
+        let archive = scratch.paths.cache().join("packs").join("folder.mrpack");
+        write_mrpack(
+            &archive,
+            "2.0",
+            "1.21.1",
+            "0.16.14",
+            &[],
+            &[
+                ("overrides/mods/mine.jar/", b""),
+                ("overrides/mods/real.jar", b"real"),
+            ],
+        );
+
+        let brings = brings(&archive, "mrpack").await.unwrap();
+
+        assert_eq!(
+            brings.named.keys().cloned().collect::<Vec<_>>(),
+            vec![(ContentKind::Mod, "real.jar".to_string())]
         );
     }
 

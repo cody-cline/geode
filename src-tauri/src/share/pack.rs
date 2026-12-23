@@ -1721,14 +1721,8 @@ pub(crate) fn arrivals(
             add(&note.path, note.disabled, Some(project));
         }
     }
-    let zip = instance::modpack::open_pack(archive)?;
-    for name in zip.file_names() {
-        if let Some(rel) = ["overrides/", "client-overrides/"]
-            .iter()
-            .find_map(|root| name.strip_prefix(root))
-        {
-            add(rel, false, None);
-        }
+    for rel in instance::modpack::carried_files(archive)? {
+        add(&rel, false, None);
     }
 
     for note in &manifest.files {
@@ -7259,6 +7253,75 @@ mod tests {
         assert_eq!(
             found[&(ContentKind::Mod, "installed.jar".to_string())].project,
             Some(("modrinth".into(), "Q".into()))
+        );
+    }
+
+    /// A zip lists its folders beside its files, and a folder can be called
+    /// `victim.jar/`. It carries no bytes, so it brings nothing — read as a
+    /// file it made the player's own `victim.jar` the server's, and the next
+    /// pack, which had no such entry, deleted it.
+    #[tokio::test]
+    async fn a_folder_entry_in_a_pack_claims_nothing_of_the_players() {
+        let (scratch, server) =
+            small_server("folder-entry", &[("mods/a.jar", b"a".to_vec())], false).await;
+        let paths = scratch.paths.clone();
+        let mut player = join_now(&paths, &server, "folder-entry-player", &[]).await;
+        let mine = paths.game_dir(&player.id).join("mods/victim.jar");
+        tokio::fs::write(&mine, b"the player's own").await.unwrap();
+        player
+            .content
+            .push(record("modrinth", "victim.jar", ContentKind::Mod));
+
+        let claiming = pack_now(&paths, &server, "claiming").await;
+        rewrite_pack(
+            &claiming,
+            |_| {},
+            &[
+                ("overrides/mods/victim.jar/", Vec::new()),
+                ("client-overrides/mods/victim.jar/", Vec::new()),
+            ],
+        );
+        update_offline(&paths, &mut player, &claiming).await.unwrap();
+        assert_eq!(
+            record_of(&player, "victim.jar").map(|r| r.origin),
+            Some(Origin::User),
+            "an entry with no bytes in it took the player's mod"
+        );
+
+        let next = pack_now(&paths, &server, "next").await;
+        update_offline(&paths, &mut player, &next).await.unwrap();
+        assert_eq!(
+            std::fs::read(&mine).expect("the update deleted the player's own mod"),
+            b"the player's own"
+        );
+    }
+
+    /// An archiver on Windows writes `overrides\mods\x.jar`, and the import
+    /// reads that as the path it plainly is. So does the list of what the pack
+    /// brought — otherwise the jar lands and is the player's to keep when the
+    /// server stops sending it.
+    #[tokio::test]
+    async fn a_jar_from_a_pack_zipped_with_backslashes_is_still_the_servers() {
+        let (scratch, server) =
+            small_server("backslash", &[("mods/a.jar", b"a".to_vec())], false).await;
+        let paths = scratch.paths.clone();
+        let pack = pack_now(&paths, &server, "backslash").await;
+        rewrite_pack(
+            &pack,
+            |_| {},
+            &[("overrides\\mods\\repacked.jar", b"repacked".to_vec())],
+        );
+        let mut player = fresh("backslash-player");
+        import_offline(&paths, &mut player, &pack).await.unwrap();
+
+        let game = paths.game_dir(&player.id);
+        assert_eq!(
+            std::fs::read(game.join("mods/repacked.jar")).unwrap(),
+            b"repacked"
+        );
+        assert_eq!(
+            record_of(&player, "repacked.jar").map(|r| r.origin),
+            Some(Origin::Server)
         );
     }
 
