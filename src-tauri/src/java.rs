@@ -439,18 +439,19 @@ async fn download_runtime(
 }
 
 /// Archives nest everything under a single top-level directory whose name we
-/// do not know ahead of time, so walk for the binary instead of guessing.
+/// do not know ahead of time, so walk for the binary instead of guessing. A
+/// level at a time, because a Java 8 JDK has a runtime of its own further in.
 fn find_java_binary(root: &Path) -> Option<PathBuf> {
     let bin = java_binary_name();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
+    let mut dirs = std::collections::VecDeque::from([root.to_path_buf()]);
+    while let Some(dir) = dirs.pop_front() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
         for entry in entries.flatten() {
             let path = entry.path();
             if path.is_dir() {
-                stack.push(path);
+                dirs.push_back(path);
             } else if path.file_name().and_then(|n| n.to_str()) == Some(bin)
                 && path.parent().and_then(|p| p.file_name()) == Some(std::ffi::OsStr::new("bin"))
             {
@@ -638,6 +639,26 @@ mod tests {
     fn mode_of(path: &Path) -> u32 {
         use std::os::unix::fs::PermissionsExt;
         std::fs::metadata(path).unwrap().permissions().mode() & 0o7777
+    }
+
+    /// A Java 8 JDK carries a whole runtime inside it, and that one's `bin` has
+    /// no compiler beside its `java`. BuildTools was handed whichever of the two
+    /// the folder listing happened to give last.
+    #[test]
+    fn a_jdk_is_found_by_its_own_java_and_not_the_runtime_inside_it() {
+        // Both ways round, since a listing comes in no promised order.
+        for order in [["bin", "jre/bin"], ["jre/bin", "bin"]] {
+            let scratch = crate::paths::Scratch::new("java-jdk8");
+            let jdk = scratch.paths.root.join("jdk8u462-b08");
+            for bin in order {
+                std::fs::create_dir_all(jdk.join(bin)).unwrap();
+                std::fs::write(jdk.join(bin).join(java_binary_name()), b"").unwrap();
+            }
+            assert_eq!(
+                find_java_binary(&scratch.paths.root),
+                Some(jdk.join("bin").join(java_binary_name()))
+            );
+        }
     }
 
     /// The whole reason `unpack_in` is used rather than `unpack`.
