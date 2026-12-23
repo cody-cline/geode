@@ -581,9 +581,10 @@ mod tests {
         );
 
         let locked = include_str!("../Cargo.lock")
-            .split_once("name = \"tauri-plugin-updater\"\nversion = \"")
-            .and_then(|(_, rest)| rest.split_once('"'))
-            .map(|(version, _)| Version::parse(version).expect("a semver version"))
+            .split_once("name = \"tauri-plugin-updater\"")
+            // By line, because Windows checks the file out with its own endings.
+            .and_then(|(_, rest)| rest.lines().nth(1)?.strip_prefix("version = "))
+            .map(|v| Version::parse(v.trim_matches('"')).expect("a semver version"))
             .expect("the lockfile pins tauri-plugin-updater");
         let reads_the_flag = Version::parse("2.12.0").unwrap();
         assert!(
