@@ -1912,6 +1912,23 @@ mod tests {
         }
     }
 
+    /// Arclight colours its console into a pipe as well as a terminal, and ends
+    /// a line's colour at the start of the next one. The `[0m` of that stood in
+    /// front of the log's own front, so the reply no longer began as one.
+    #[tokio::test]
+    async fn a_reply_printed_in_colour_is_still_read() {
+        // As its console configuration prints them, with one name in a colour
+        // of its own.
+        let mut printed: &[u8] = b"\x1b[0m[00:08:10 INFO]: <mallory> hello\n\
+            \x1b[m\x1b[0m[00:08:10 INFO]: There are 2 of a max of 20 players online: alice, \x1b[0;92mbob\x1b[m\n";
+        let mut said = Vec::new();
+        while let Some(line) = crate::server::run::next_line(&mut printed).await {
+            said.push(strip_log_prefix(&line).to_string());
+        }
+        assert_eq!(said[0], "<mallory> hello");
+        assert_eq!(read_online(&said), Some(vec!["alice".to_string(), "bob".to_string()]));
+    }
+
     /// Before 1.13 the names came on a line of their own, after this one. That
     /// is not an empty server, and it said it was.
     #[test]

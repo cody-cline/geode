@@ -1279,7 +1279,8 @@ enum Pipe {
 /// [`LINE_LIMIT`] of it and says how much it left out. And a byte that is not
 /// UTF-8 is an error to it, which ends the loop reading them — so one plugin
 /// printing Latin-1 silenced a server's console until its next start. Here
-/// that byte is a `\u{fffd}` in a line that is otherwise as it was printed.
+/// that byte is a `\u{fffd}` in a line that is otherwise as it was printed,
+/// less its colours.
 pub(super) async fn next_line<R>(reader: &mut R) -> Option<String>
 where
     R: AsyncBufRead + Unpin,
@@ -1305,7 +1306,7 @@ where
             break;
         }
     }
-    let line = String::from_utf8_lossy(&kept);
+    let line = without_colours(&String::from_utf8_lossy(&kept));
     if left_out > 0 {
         return Some(format!(
             "{line}… [Geode] the other {} KB of this line are not shown",
@@ -1313,6 +1314,23 @@ where
         ));
     }
     Some(line.strip_suffix('\r').unwrap_or(&line).to_string())
+}
+
+/// `line` without the escape sequences that colour it in a terminal.
+///
+/// Most servers leave those out when they are not writing to one. Arclight
+/// puts them in front of every line regardless, and nothing that reads a line
+/// here is a terminal.
+fn without_colours(line: &str) -> String {
+    let mut parts = line.split("\x1b[");
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        // Numbers and punctuation, up to the one character that ends it.
+        if let Some(end) = part.find(|c| matches!(c, '@'..='~')) {
+            out.push_str(&part[end + 1..]);
+        }
+    }
+    out
 }
 
 async fn emit_lines<R>(
@@ -2205,6 +2223,18 @@ mod tests {
             shown(b"before\r\nCaf\xe9\n\nafter\nunfinished").await,
             ["before", "Caf\u{fffd}", "", "after", "unfinished"]
         );
+    }
+
+    /// Nothing Geode shows a line in is a terminal, so the codes that colour
+    /// one there arrive on screen as `[33m` in front of the words.
+    #[tokio::test]
+    async fn a_line_is_shown_without_the_codes_that_colour_it_in_a_terminal() {
+        assert_eq!(
+            shown(b"\x1b[33m[00:08:10 WARN]: Can't keep up!\n\x1b[m\x1b[38;5;9m[Rank]\x1b[0m a [b] c\n\x1b[m").await,
+            ["[00:08:10 WARN]: Can't keep up!", "[Rank] a [b] c", ""]
+        );
+        // One cut off before the letter that ends it takes nothing else along.
+        assert_eq!(shown(b"done\x1b[3").await, ["done"]);
     }
 
     /// The console keeps so many lines, which is no limit at all on one that
