@@ -103,3 +103,53 @@ test("the JVM default the Reset button restores is the one Rust ships", async ()
       "config.rs, so Reset to default now restores a tuning Geode does not ship",
   );
 });
+
+// Three more fields where `undefined` reads as good news: a certificate that
+// has not changed, a token that does not travel in the clear, an account that
+// does not need signing in again. Each one takes a warning off the screen and
+// leaves what it warned about still on offer.
+//
+// `tsc` holds the TypeScript half, since each is read off a typed object. What
+// it cannot see is the Rust half being renamed, so that is read here: the
+// struct is still sent in camelCase, and the field is still in it under a name
+// that comes out as the one `types.ts` declares.
+for (const [file, struct, field, mirror] of [
+  ["share/join.rs", "ExistingInstance", "certificate_changed", "ExistingInstance"],
+  ["remote.rs", "HostView", "plain_http", "RemoteHost"],
+  ["auth/store.rs", "AccountView", "needs_reauth", "Account"],
+]) {
+  test(`${struct}.${field} is sent under the name the screens read`, async () => {
+    const rust = await readFile(
+      new URL(`../../src-tauri/src/${file}`, import.meta.url),
+      "utf8",
+    );
+    const at = rust.indexOf(`pub struct ${struct} {`);
+    assert.ok(at > 0, `${file} no longer has a ${struct}`);
+    const attributes = rust.slice(rust.lastIndexOf("\n\n", at), at);
+    assert.ok(
+      attributes.includes('#[serde(rename_all = "camelCase")]'),
+      `${struct} is not sent in camelCase, so every field of it reads undefined`,
+    );
+    const body = rust.slice(at, rust.indexOf("\n}", at));
+    assert.match(
+      body,
+      new RegExp(`^    pub ${field}: bool,$`, "m"),
+      `${struct} no longer sends ${field}, so the warning it carries is never shown`,
+    );
+    assert.doesNotMatch(
+      body,
+      new RegExp(`#\\[serde\\(.*\\n(    ///.*\\n)*    pub ${field}:`),
+      `${struct} gives ${field} a serde rule of its own, so it may not arrive under its own name`,
+    );
+
+    const types = await readFile(new URL("./types.ts", import.meta.url), "utf8");
+    const from = types.indexOf(`export interface ${mirror} {`);
+    assert.ok(from > 0, `types.ts no longer has a ${mirror}`);
+    const camel = field.replace(/_(.)/g, (_, letter) => letter.toUpperCase());
+    assert.match(
+      types.slice(from, types.indexOf("\n}", from)),
+      new RegExp(`^  ${camel}: boolean;$`, "m"),
+      `${mirror} in types.ts does not declare ${camel}`,
+    );
+  });
+}
