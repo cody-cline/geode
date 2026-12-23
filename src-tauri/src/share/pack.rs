@@ -495,8 +495,8 @@ pub fn apply(manifest: &Manifest, instance: &mut Instance) {
     if personal && p.fullscreen.is_some() {
         instance.overrides.fullscreen = p.fullscreen;
     }
-    if manifest.source.is_some() {
-        instance.pack = manifest.source.clone();
+    if let Some(source) = &manifest.source {
+        instance.pack = Some(source.clone().with_its_providers_links());
     }
     // Not a launcher setting and not the player's to choose: it is how far
     // this instance has caught up with the sender's settings pushes, and the
@@ -3680,6 +3680,79 @@ mod tests {
         assert_eq!(got.overrides.width, Some(1600));
         assert_eq!(got.overrides.height, Some(900));
         assert_eq!(got.overrides.fullscreen, Some(true));
+    }
+
+    /// The badge on an instance's page reads "Open … on Modrinth" and opens the
+    /// address the pack gave for it, and the icon is loaded again on every
+    /// launch — so an address is only kept when it is that provider's own.
+    /// Everything else the pack says about where it came from is text, and
+    /// stays.
+    #[test]
+    fn a_pack_keeps_only_the_links_its_named_provider_could_have_given() {
+        let came_from = |provider: Option<&str>, page: &str, icon: &str, banner: &str| {
+            let mut m = manifest();
+            m.source = Some(crate::instance::PackSource {
+                name: "Awesome SMP".into(),
+                version: "1.0".into(),
+                provider: provider.map(str::to_string),
+                project_id: Some("AANobbMI".into()),
+                slug: Some("awesome".into()),
+                icon_url: Some(icon.into()),
+                banner_url: Some(banner.into()),
+                summary: Some("a pack".into()),
+                page_url: Some(page.into()),
+                version_id: Some("v1".into()),
+            });
+            let mut got = instance();
+            apply(&m, &mut got);
+            let pack = got.pack.expect("where it came from is still recorded");
+            assert_eq!(pack.name, "Awesome SMP");
+            assert_eq!(pack.version_id.as_deref(), Some("v1"));
+            (pack.page_url, pack.icon_url, pack.banner_url)
+        };
+
+        // What each provider really hands out arrives as it was sent.
+        for (provider, page, picture) in [
+            (
+                "modrinth",
+                "https://modrinth.com/modpack/awesome",
+                "https://cdn.modrinth.com/data/AANobbMI/icon.png",
+            ),
+            (
+                "curseforge",
+                "https://www.curseforge.com/minecraft/modpacks/awesome",
+                "https://media.forgecdn.net/avatars/1/2/awesome.png",
+            ),
+        ] {
+            assert_eq!(
+                came_from(Some(provider), page, picture, picture),
+                (Some(page.into()), Some(picture.into()), Some(picture.into())),
+                "{provider}"
+            );
+        }
+
+        // And none of these is Modrinth's, whatever the pack calls itself.
+        for elsewhere in [
+            "https://evil.example/modpack/awesome",
+            "https://notmodrinth.com/modpack/awesome",
+            "https://modrinth.com.evil.example/modpack/awesome",
+            "https://modrinth.com@evil.example/modpack/awesome",
+            "http://modrinth.com/modpack/awesome",
+            "https://www.curseforge.com/minecraft/modpacks/awesome",
+            "not a link",
+        ] {
+            assert_eq!(
+                came_from(Some("modrinth"), elsewhere, elsewhere, elsewhere),
+                (None, None, None),
+                "{elsewhere}"
+            );
+        }
+        let page = "https://modrinth.com/modpack/awesome";
+        assert_eq!(
+            came_from(None, page, page, page),
+            (None, None, None),
+            "a pack naming no provider has no links to vouch for"
+        );
     }
 
     /// A Java path is the author's machine, not the pack's. It is never
