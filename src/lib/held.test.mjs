@@ -142,3 +142,26 @@ test("a button for what the core would refuse is off while it would", async () =
     "Update stays on while the game runs",
   );
 });
+
+// Backing up a world takes minutes and the next one's button is right below,
+// so two at once is ordinary. One value for "what is busy" forgot the first as
+// the second began, and whichever finished first turned both back on.
+test("one world's backup says nothing about another's", async () => {
+  const worlds = await source("../views/instance/WorldsTab.tsx");
+  // Every change is made to what is there, and nothing puts it to one key.
+  assert.deepEqual(worlds.match(/setBusy\(.*/g), [
+    "setBusy((now) => [...now, key]);",
+    "setBusy((now) => now.filter((other) => other !== key));",
+    "setBusy((now) => [...now, backup.name]);",
+    "setBusy((now) => now.filter((other) => other !== backup.name));",
+  ]);
+  assert.doesNotMatch(worlds, /busy [!=]==/);
+  assert.ok(whatTurnsOff(worlds, "api.backUpWorld(").includes("busy.includes(world.folder)"));
+
+  // Nor about a dialog opened while it ran: a name half typed for one world
+  // was thrown away when the backup of another finished.
+  const from = worlds.indexOf("async function run<T>(");
+  const run = worlds.slice(from, worlds.indexOf("\n  }\n", from));
+  assert.match(run, /setAsking\(\(now\) => \(now === asked \? null : now\)\);/);
+  assert.doesNotMatch(run, /close\(\)/);
+});

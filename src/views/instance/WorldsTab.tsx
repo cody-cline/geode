@@ -86,7 +86,8 @@ export default function WorldsTab({ instance }: { instance: Instance }) {
   });
   const [asking, setAsking] = useState<Asking>(null);
   const [typed, setTyped] = useState("");
-  const [busy, setBusy] = useState<string | null>(null);
+  /** What is under way, by key. Backing up one world does not stop another. */
+  const [busy, setBusy] = useState<string[]>([]);
 
   const load = useCallback(async () => {
     try {
@@ -186,24 +187,27 @@ export default function WorldsTab({ instance }: { instance: Instance }) {
     job: () => Promise<T>,
     said?: (result: T) => { title: string; body?: string },
   ) {
-    setBusy(key);
+    // The dialog this was asked from, or none for a button on a row. Only that
+    // one is closed: another can have been opened by the time a backup ends.
+    const asked = asking;
+    setBusy((now) => [...now, key]);
     try {
       const result = await job();
       await load();
-      close();
+      setAsking((now) => (now === asked ? null : now));
       if (said) toast({ kind: "success", ...said(result) });
     } catch (e) {
       reportError(whenItFails, e);
     } finally {
-      setBusy(null);
+      setBusy((now) => now.filter((other) => other !== key));
     }
   }
 
   /**
    * Delete one backup, and come back to the list rather than closing it.
    *
-   * Every other operation here ends in `close()`, which is right when the
-   * dialog was about the thing that just changed. This one is about one row of
+   * Every other operation closes the dialog it came from, which is right when
+   * that was about the thing that just changed. This one is about one row of
    * several: closing would take away the only place the rest can be read, so
    * the single visible consequence of the delete would be the whole dialog
    * disappearing. It closes only when that was the last backup, because an
@@ -212,7 +216,7 @@ export default function WorldsTab({ instance }: { instance: Instance }) {
    */
   async function deleteBackup(world: World, backup: WorldBackup) {
     const last = backupsFor(world.folder).length <= 1;
-    setBusy(backup.name);
+    setBusy((now) => [...now, backup.name]);
     try {
       await api.deleteWorldBackup(instance.id, world.folder, backup.name);
       await load();
@@ -227,7 +231,7 @@ export default function WorldsTab({ instance }: { instance: Instance }) {
     } catch (e) {
       reportError(`Could not delete ${backup.name}`, e);
     } finally {
-      setBusy(null);
+      setBusy((now) => now.filter((other) => other !== backup.name));
     }
   }
 
@@ -272,7 +276,7 @@ export default function WorldsTab({ instance }: { instance: Instance }) {
 
   const running = instance.running;
   /** One import at a time, whichever of the two buttons started it. */
-  const importing = busy === "importZip" || busy === "importFolder";
+  const importing = busy.includes("importZip") || busy.includes("importFolder");
   // The backups dialog's delete button, said twice down there — once in the
   // bubble, once in a `title` for the states where the button is off — so the
   // two cannot drift, the same way `renameSays` is.
@@ -315,7 +319,7 @@ export default function WorldsTab({ instance }: { instance: Instance }) {
             disabled={running || importing}
             title="Bring in a world that is already a folder on this machine — another launcher's saves, or one copied off a server"
           >
-            {busy === "importFolder" ? (
+            {busy.includes("importFolder") ? (
               <Loader2 size={14} className="spin" />
             ) : (
               <FolderInput size={14} />
@@ -328,7 +332,7 @@ export default function WorldsTab({ instance }: { instance: Instance }) {
             disabled={running || importing}
             title="Bring in a world that arrived as a .zip, the way a downloaded one does"
           >
-            {busy === "importZip" ? (
+            {busy.includes("importZip") ? (
               <Loader2 size={14} className="spin" />
             ) : (
               <FileArchive size={14} />
@@ -566,10 +570,10 @@ export default function WorldsTab({ instance }: { instance: Instance }) {
                       }),
                     )
                   }
-                  disabled={running || busy === world.folder}
+                  disabled={running || busy.includes(world.folder)}
                   title="Zip the whole world and keep it beside the instance"
                 >
-                  {busy === world.folder ? (
+                  {busy.includes(world.folder) ? (
                     <Loader2 size={13} className="spin" />
                   ) : (
                     <Archive size={13} />
@@ -652,7 +656,7 @@ export default function WorldsTab({ instance }: { instance: Instance }) {
               </div>
               <button
                 className="btn btn-sm"
-                disabled={running || busy === folder}
+                disabled={running || busy.includes(folder)}
                 // What it does, not why it is off: the banner above says that
                 // once for the whole screen, and the six buttons on the row
                 // above keep their ordinary titles while disabled.
@@ -666,7 +670,7 @@ export default function WorldsTab({ instance }: { instance: Instance }) {
                   )
                 }
               >
-                {busy === folder ? (
+                {busy.includes(folder) ? (
                   <Loader2 size={14} className="spin" />
                 ) : (
                   <ArchiveRestore size={14} />
@@ -699,9 +703,9 @@ export default function WorldsTab({ instance }: { instance: Instance }) {
                     (world) => ({ title: `Renamed to ${world.name}` }),
                   )
                 }
-                disabled={!typed.trim() || busy === "rename"}
+                disabled={!typed.trim() || busy.includes("rename")}
               >
-                {busy === "rename" && <Loader2 size={14} className="spin" />}
+                {busy.includes("rename") && <Loader2 size={14} className="spin" />}
                 Rename
               </button>
             </>
@@ -748,9 +752,9 @@ export default function WorldsTab({ instance }: { instance: Instance }) {
                     }),
                   )
                 }
-                disabled={!typed.trim() || busy === "copy"}
+                disabled={!typed.trim() || busy.includes("copy")}
               >
-                {busy === "copy" && <Loader2 size={14} className="spin" />}
+                {busy.includes("copy") && <Loader2 size={14} className="spin" />}
                 Make a copy
               </button>
             </>
@@ -797,9 +801,9 @@ export default function WorldsTab({ instance }: { instance: Instance }) {
                     }),
                   )
                 }
-                disabled={busy === "delete"}
+                disabled={busy.includes("delete")}
               >
-                {busy === "delete" && <Loader2 size={14} className="spin" />}
+                {busy.includes("delete") && <Loader2 size={14} className="spin" />}
                 Back up and delete
               </button>
             </>
@@ -847,9 +851,9 @@ export default function WorldsTab({ instance }: { instance: Instance }) {
                       (world) => ({ title: `Restored ${world.name}` }),
                     )
                   }
-                  disabled={running || busy === backup.name}
+                  disabled={running || busy.includes(backup.name)}
                 >
-                  {busy === backup.name ? (
+                  {busy.includes(backup.name) ? (
                     <Loader2 size={13} className="spin" />
                   ) : (
                     <ArchiveRestore size={13} />
@@ -870,9 +874,9 @@ export default function WorldsTab({ instance }: { instance: Instance }) {
                     onClick={() =>
                       setAsking({ kind: "deleteBackup", world: asking.world, backup })
                     }
-                    disabled={running || busy === backup.name}
+                    disabled={running || busy.includes(backup.name)}
                     title={
-                      running || busy === backup.name ? deleteBackupSays : undefined
+                      running || busy.includes(backup.name) ? deleteBackupSays : undefined
                     }
                     aria-label={`Delete backup ${backup.name}`}
                   >
@@ -906,9 +910,9 @@ export default function WorldsTab({ instance }: { instance: Instance }) {
               <button
                 className="btn btn-danger"
                 onClick={() => void deleteBackup(asking.world, asking.backup)}
-                disabled={busy === asking.backup.name}
+                disabled={busy.includes(asking.backup.name)}
               >
-                {busy === asking.backup.name && (
+                {busy.includes(asking.backup.name) && (
                   <Loader2 size={14} className="spin" />
                 )}
                 Delete the backup
