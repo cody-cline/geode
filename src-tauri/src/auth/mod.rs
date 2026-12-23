@@ -146,9 +146,13 @@ pub async fn poll_device_code(
     client_id: &str,
     start: &DeviceCodeStart,
 ) -> Result<MsaTokens> {
-    let deadline =
-        std::time::Instant::now() + std::time::Duration::from_secs(start.expires_in.max(60));
-    let mut interval = std::time::Duration::from_secs(start.interval);
+    // Bounded here rather than where Microsoft's answer is read, because this
+    // arrives by way of the webview. A clock cannot hold every `u64` of seconds
+    // and adding one it cannot hold is a panic, which ends a release build.
+    // Real codes last minutes and ask for a few seconds between polls.
+    let deadline = std::time::Instant::now()
+        + std::time::Duration::from_secs(start.expires_in.clamp(60, 86_400));
+    let mut interval = std::time::Duration::from_secs(start.interval.clamp(1, 60));
 
     loop {
         if std::time::Instant::now() >= deadline {
@@ -266,7 +270,7 @@ fn refresh_refusal(status: reqwest::StatusCode, body: &str) -> Error {
 
 fn to_msa_tokens(t: TokenResponse) -> MsaTokens {
     MsaTokens {
-        expires_at: chrono::Utc::now().timestamp() + t.expires_in.unwrap_or(3600),
+        expires_at: chrono::Utc::now().timestamp().saturating_add(t.expires_in.unwrap_or(3600)),
         access_token: t.access_token,
         refresh_token: t.refresh_token,
     }
@@ -488,7 +492,8 @@ pub async fn minecraft_session(
         )));
     }
     let login: McLoginResponse = resp.json().await?;
-    let expires_at = chrono::Utc::now().timestamp() + login.expires_in.unwrap_or(86_400);
+    let expires_at =
+        chrono::Utc::now().timestamp().saturating_add(login.expires_in.unwrap_or(86_400));
 
     // A valid session does not imply a licence — demo and Bedrock-only
     // accounts authenticate fine but have no Java Edition profile. Two things
@@ -759,6 +764,46 @@ mod tests {
         let said = minecraft_session(&client, "msa").await.unwrap_err();
         assert!(!matches!(said, Error::NoEntitlement), "{said}");
         assert!(said.to_string().contains("503"), "{said}");
+    }
+
+    /// Both numbers come back from the webview with the rest of the sign-in
+    /// code, and adding one of these to a clock panics - which in a release
+    /// build is the whole app gone, with nothing said. Too long a wait between
+    /// polls is quieter and no better: a sign-in that never finishes.
+    #[tokio::test(start_paused = true)]
+    async fn a_sign_in_code_with_absurd_numbers_still_signs_in() {
+        let scratch = crate::paths::Scratch::new("device-code");
+        let client = upstream::client(&scratch.paths, upstream::healthy).await;
+        for (expires_in, interval) in [(u64::MAX, 5), (900, u64::MAX), (0, 0)] {
+            let start = DeviceCodeStart {
+                device_code: "device".into(),
+                user_code: "USER".into(),
+                verification_uri: "https://example.invalid".into(),
+                expires_in,
+                interval,
+                message: String::new(),
+            };
+            let began = tokio::time::Instant::now();
+            let tokens = poll_device_code(&client, "geode", &start).await.unwrap();
+            assert_eq!(tokens.access_token, "msa");
+            let waited = began.elapsed().as_secs();
+            assert!(
+                (1..=60).contains(&waited),
+                "polled after {waited}s when told {interval}"
+            );
+        }
+    }
+
+    /// The same sum on the token's own lifetime, which is a panic in the build
+    /// people develop against and a date in the past in the one they run.
+    #[test]
+    fn a_token_that_claims_to_last_for_ever_is_not_already_expired() {
+        let tokens = to_msa_tokens(TokenResponse {
+            access_token: "msa".into(),
+            refresh_token: None,
+            expires_in: Some(i64::MAX),
+        });
+        assert!(tokens.expires_at > chrono::Utc::now().timestamp());
     }
 
     #[test]
