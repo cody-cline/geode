@@ -503,7 +503,11 @@ pub fn apply(manifest: &Manifest, instance: &mut Instance) {
     // files this pack just wrote whole are the ones it names. Without it they
     // would be written whole again on the next update, over whatever the
     // player had changed in the meantime.
-    if let Some(settings) = &manifest.settings {
+    //
+    // Off the checked half, as everything else that acts on one is: a half
+    // refused for what it holds has no number worth keeping either, and one
+    // too high to be real would read as caught up with every push to come.
+    if let (Some(settings), _) = settings_half(Some(manifest)) {
         instance.settings_at = Some(settings.at);
     }
     // A Java path is never carried, so there is nothing to apply and nothing
@@ -1128,9 +1132,10 @@ pub async fn update(
     //
     // Nothing of it moves while the player keeps the server's settings off:
     // none of it was written, so a number saying it had been would lose the
-    // whole backlog the moment they turned it back on.
+    // whole backlog the moment they turned it back on. Nor for a half that was
+    // refused: nothing it says was used, and that number is part of it.
     if allowed {
-        if let Some(settings) = &manifest.settings {
+        if let Some(settings) = half {
             instance.settings_at = Some(settings.at);
         }
         // And the paths this run could not write, which that number cannot
@@ -8694,6 +8699,8 @@ mod tests {
         let paths = scratch.paths.clone();
         keep_in_sync(&paths, &server.id).await;
         let mut player = join_now(&paths, &server, "push-hostile-player", &[]).await;
+        let caught_up = player.settings_at;
+        assert!(caught_up.is_some(), "a joined instance records where it is");
         let mine = paths.game_dir(&player.id).join("config/a.properties");
         tokio::fs::write(&mine, b"a=99\n").await.unwrap();
 
@@ -8729,6 +8736,16 @@ mod tests {
             "a pack with no usable settings half should write each file whole"
         );
         assert_eq!(std::fs::read(paths.game_dir(&player.id).join("mods/a.jar")).unwrap(), b"a");
+        assert_eq!(
+            player.settings_at, caught_up,
+            "how far the server's pushes had got was taken from a half that was refused"
+        );
+
+        // Nor on the way in, where there is nothing yet to leave alone.
+        let mut newcomer = fresh("push-hostile-newcomer");
+        let missing = import_offline(&paths, &mut newcomer, &pack).await.unwrap();
+        assert!(missing.iter().any(|line| line.contains("mods/a.jar")), "{missing:?}");
+        assert_eq!(newcomer.settings_at, None);
     }
 
     /// A push is what players are told about: the revision moves for a setting
