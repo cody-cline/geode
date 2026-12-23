@@ -110,8 +110,7 @@ pub async fn check(
     // look like a check that answered "nothing new".
     if provider == Provider::CurseForge && curseforge_key.is_none() {
         return Err(Error::msg(
-            "looking for a newer version of a CurseForge pack needs your CurseForge API key — \
-             add one in Settings",
+            "CurseForge is off in this build, so it cannot be asked for a newer version of this pack",
         ));
     }
 
@@ -1048,7 +1047,7 @@ async fn remove_departed(
         // A record names one file in its own folder. One naming anything else
         // was not written by Geode, and nothing is deleted on its word.
         let one_file = Path::new(&file.file_name);
-        if crate::paths::is_safe_relative(one_file) && one_file.components().count() == 1 {
+        if crate::paths::is_one_name(one_file) {
             let dir = content::content_dir(paths, &instance.id, file.kind);
             for name in [
                 file.file_name.clone(),
@@ -1246,7 +1245,7 @@ async fn ready(
         .primary_file()
         .ok_or_else(|| Error::msg("that pack version has no downloadable file"))?;
 
-    let archive = paths.cache().join("packs").join(&file.filename);
+    let archive = paths.pack_archive(&file.filename)?;
     progress.stage("Downloading pack", 1).await;
     crate::net::fetch_one(
         client,
@@ -1262,8 +1261,7 @@ async fn ready(
     let described = modpack::preview(archive.clone()).await?;
     if described.needs_curseforge_key && curseforge_key.is_none() {
         return Err(Error::msg(
-            "this CurseForge pack needs your CurseForge API key to resolve its contents — add \
-             one in Settings",
+            "CurseForge is off in this build, so what this pack holds cannot be looked up",
         ));
     }
     let brings = brings(&archive, &described.format).await?;
@@ -2117,7 +2115,7 @@ mod tests {
     /// The mistake this repo has now fixed three times elsewhere: a lookup
     /// that cannot answer reading as "nothing new". `Ok(None)` is what the
     /// Pack tab shows as up to date and offers no update from, so the one
-    /// check that can never answer — a CurseForge pack with no key in Settings
+    /// check that can never answer — a CurseForge pack in a build with no key
     /// — has to be an error with a sentence in it instead.
     ///
     /// Beside the two answers that really are nothing to offer, so the error
@@ -2130,7 +2128,7 @@ mod tests {
 
         let err = check(&offline(), &inst, None).await.unwrap_err();
         assert!(
-            err.to_string().contains("CurseForge API key"),
+            err.to_string().contains("CurseForge is off in this build"),
             "a check with no key has to say what is missing: {err}"
         );
 

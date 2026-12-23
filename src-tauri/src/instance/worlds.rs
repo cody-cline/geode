@@ -156,8 +156,7 @@ fn resolve(paths: &Paths, id: &str, folder: &str) -> Result<PathBuf> {
 fn one_component(folder: &str) -> Result<&Path> {
     let rel = Path::new(folder);
     if folder.trim().is_empty()
-        || !crate::paths::is_safe_relative(rel)
-        || rel.components().count() != 1
+        || !crate::paths::is_one_name(rel)
     {
         return Err(Error::msg(format!("'{folder}' is not a world folder name")));
     }

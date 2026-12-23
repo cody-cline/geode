@@ -142,10 +142,7 @@ fn claim(dir: &Path) -> Result<(String, PathBuf, std::fs::File)> {
 /// Reject anything that is not a plain backup file name.
 fn resolve(paths: &Paths, id: &str, name: &str) -> Result<PathBuf> {
     let rel = Path::new(name);
-    if !crate::paths::is_safe_relative(rel)
-        || rel.components().count() != 1
-        || !name.ends_with(".zip")
-    {
+    if !crate::paths::is_one_name(rel) || !name.ends_with(".zip") {
         return Err(Error::msg("invalid backup name"));
     }
     Ok(paths.server_backups(id).join(rel))

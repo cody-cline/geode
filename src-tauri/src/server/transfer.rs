@@ -971,6 +971,13 @@ fn unpack<R: Read>(input: R, mode: Mode, dest: &Path) -> Result<Landed> {
             Some(long) => long,
             None => entry.path().map_err(cut_short)?.to_path_buf(),
         };
+        // Held to the same as a long one: two names that differ only in a byte
+        // that is not text are two files under one name in the list.
+        if path.to_str().is_none() {
+            return Err(Error::msg(
+                "this transfer holds a file whose name is not text, so it was not kept",
+            ));
+        }
         let name = manifest_name(&path);
 
         if landed.manifest.is_some() {
@@ -1320,13 +1327,18 @@ mod tests {
     /// `..` — and a bundle arriving off another machine was not necessarily
     /// written by `tar`. What is being proved by these is this module's own
     /// reading, not that crate's writing.
-    fn append_named(out: &mut tar::Builder<Vec<u8>>, kind: u8, name: &str, body: &[u8]) {
+    fn append_named(
+        out: &mut tar::Builder<Vec<u8>>,
+        kind: u8,
+        name: impl AsRef<[u8]>,
+        body: &[u8],
+    ) {
         let mut header = tar::Header::new_gnu();
         header.set_entry_type(tar::EntryType::new(kind));
         header.set_mode(0o644);
         header.set_mtime(0);
         header.set_size(body.len() as u64);
-        let bytes = name.as_bytes();
+        let bytes = name.as_ref();
         header.as_gnu_mut().unwrap().name[..bytes.len()].copy_from_slice(bytes);
         header.set_cksum();
         out.append(&header, body).unwrap();
@@ -1392,6 +1404,7 @@ mod tests {
             "../servers/survival/x/..",
             "a/b",
             "",
+            ".",
         ] {
             let refused = received(&there.paths, id, bundle.clone())
                 .await
@@ -1718,6 +1731,43 @@ mod tests {
             "it should name the file nothing vouched for: {refused}"
         );
         assert!(!there.paths.server("survival").exists(), "a world short of a world");
+    }
+
+    /// Two names that differ only in a byte that is not text read as the same
+    /// name once they are made into text, so the second file's digest took the
+    /// first one's place in the list and nothing vouched for the first at all.
+    /// Geode sends no such name — `walk` refuses one — and a long name was
+    /// already held to that on the way in.
+    #[tokio::test]
+    async fn a_file_whose_name_is_not_text_is_refused_however_short_it_is() {
+        let there = Scratch::new("transfer-not-text");
+        tokio::fs::create_dir_all(there.paths.servers()).await.unwrap();
+
+        let record = a_record("survival");
+        let mut out = tar::Builder::new(Vec::new());
+        append_named(&mut out, b'0', "server.json", &record);
+        append_named(&mut out, b'0', b"run/world/a\xfe", b"nobody vouched for this");
+        append_named(&mut out, b'0', b"run/world/a\xff", b"a world");
+        let listed = [("server.json", &record[..]), ("run/world/a\u{fffd}", b"a world")];
+        let manifest = serde_json::to_vec(&Manifest {
+            version: FORMAT,
+            id: "survival".into(),
+            files: listed
+                .iter()
+                .map(|(path, body)| Entry {
+                    path: path.to_string(),
+                    size: body.len() as u64,
+                    sha256: hex::encode(Sha256::digest(body)),
+                })
+                .collect(),
+        })
+        .unwrap();
+        append_named(&mut out, b'0', MANIFEST_NAME, &manifest);
+
+        received(&there.paths, "survival", out.into_inner().unwrap())
+            .await
+            .expect_err("two files under one name in the list");
+        assert!(!there.paths.server("survival").exists());
     }
 
     /// Two transfers of one server at once, which is an Escape key and a

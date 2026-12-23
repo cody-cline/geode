@@ -612,7 +612,7 @@ pub async fn resolve(
             .any(|m| m.provider.eq_ignore_ascii_case("curseforge"))
     {
         warnings.push(
-            "CurseForge mods cannot be checked without your own API key — add one in Settings."
+            "CurseForge is off in this build, so mods from there cannot be checked."
                 .into(),
         );
     }

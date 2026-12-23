@@ -87,7 +87,7 @@ pub async fn detailed(
         .ok_or_else(|| Error::msg(format!("{} has no downloadable file", project.name)))?;
 
     progress.stage("Downloading pack", 1).await;
-    let archive = paths.cache().join("packs").join(&file.filename);
+    let archive = paths.pack_archive(&file.filename)?;
     crate::net::fetch_one(
         client,
         &Download::new(file.url.clone(), archive.clone())
@@ -117,8 +117,7 @@ pub async fn detailed(
                 .filter(|k| !k.trim().is_empty())
                 .ok_or_else(|| {
                     Error::msg(
-                        "reading a CurseForge pack needs your CurseForge API key — \
-                         add one in Settings",
+                        "CurseForge is off in this build, so a CurseForge pack cannot be read",
                     )
                 })?;
             let projects = providers::curseforge::projects_by_ids(client, &ids, key).await?;

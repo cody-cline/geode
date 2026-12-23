@@ -883,7 +883,7 @@ pub async fn import_into_at(
         PackKind::CurseForge(manifest) => {
             let key = curseforge_key.filter(|k| !k.trim().is_empty()).ok_or_else(|| {
                 Error::msg(
-                    "importing a CurseForge pack needs your CurseForge API key — add one in Settings",
+                    "CurseForge is off in this build, so a CurseForge pack cannot be imported",
                 )
             })?;
 

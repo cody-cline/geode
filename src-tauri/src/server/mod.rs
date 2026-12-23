@@ -957,10 +957,7 @@ pub async fn move_mod(
     use crate::instance::content::{disabled_name, is_content_file, strip_disabled, ContentKind};
 
     let rel = std::path::Path::new(file);
-    if !crate::paths::is_safe_relative(rel)
-        || rel.components().count() != 1
-        || !is_content_file(file, ContentKind::Mod)
-    {
+    if !crate::paths::is_one_name(rel) || !is_content_file(file, ContentKind::Mod) {
         return Err(Error::msg("invalid filename"));
     }
     let (from, to) = if to_client {
@@ -1131,10 +1128,7 @@ async fn a_mod_to_choose_about(
     use crate::instance::content::{disabled_name, is_content_file, strip_disabled};
 
     let rel = std::path::Path::new(file);
-    if !crate::paths::is_safe_relative(rel)
-        || rel.components().count() != 1
-        || !is_content_file(file, kind)
-    {
+    if !crate::paths::is_one_name(rel) || !is_content_file(file, kind) {
         return Err(Error::msg("invalid filename"));
     }
     // Keyed on the enabled name, as every record is, while the file itself may
@@ -1933,6 +1927,25 @@ mod tests {
             Some(None),
             "the install still saved its own work"
         );
+    }
+
+    /// The id a webview sends is what is deleted, so one naming the folder the
+    /// servers are kept in would take all of them, with their backups.
+    #[tokio::test]
+    async fn a_delete_cannot_be_pointed_at_the_servers_folder_itself() {
+        let scratch = Scratch::new("server-delete-escape");
+        let paths = scratch.paths.clone();
+        let world = paths.server_run("survival").join("world");
+        tokio::fs::create_dir_all(&world).await.unwrap();
+
+        for id in [".", "./", "..", "survival/..", ""] {
+            let refused = delete(&paths, id).await.expect_err("an id that is not one name");
+            assert!(
+                refused.to_string().contains("not a name Geode can keep files under"),
+                "{id}: {refused}"
+            );
+        }
+        assert!(world.exists(), "every server went with it");
     }
 
     /// Deleted while the job ran. Writing the copy back would bring the
