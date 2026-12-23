@@ -720,8 +720,17 @@ pub async fn copy(
 /// colons are fine on Linux and forbidden on Windows. The same name
 /// `server/backup.rs` gives one, for the same reasons.
 fn new_name() -> String {
-    format!("{}.zip", chrono::Utc::now().format("%Y-%m-%dT%H-%M-%S"))
+    format!("{}.zip", chrono::Utc::now().format("%Y-%m-%dT%H-%M-%S-%3f"))
 }
+
+/// What an archive is called until it is whole.
+///
+/// Not a `.zip`, which is all [`list_backups`] asks: Geode can stop existing
+/// part-way through one, and no cleanup of ours runs when it does. One name
+/// and not one per attempt, so what a dead attempt left is written over by the
+/// next backup of the same world rather than kept for good where nothing shows
+/// it. A world is only ever held once, so no two attempts share it.
+const UNFINISHED: &str = "unfinished.part";
 
 /// Where this world's copies live: one directory per world, under the
 /// instance's `world-backups/`.
@@ -781,13 +790,21 @@ async fn archive(
 
     let dir = backup_dir(paths, id, folder)?;
     tokio::fs::create_dir_all(&dir).await?;
-    let name = new_name();
+    // The rename at the end replaces whatever has the name it is given, so it
+    // is given one nothing has. Looking is enough: this world is held, and
+    // nothing else writes here.
+    let mut name = new_name();
+    while tokio::fs::metadata(dir.join(&name)).await.is_ok() {
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        name = new_name();
+    }
     let dest = dir.join(&name);
+    let part = dir.join(UNFINISHED);
 
     progress.stage("Backing up the world", 1).await;
-    let dest_for_write = dest.clone();
+    let (part_for_write, dest_for_write) = (part.clone(), dest.clone());
     tokio::task::spawn_blocking(move || -> Result<()> {
-        let file = std::fs::File::create(&dest_for_write)?;
+        let file = std::fs::File::create(&part_for_write)?;
         let mut zip = zip::ZipWriter::new(file);
         let options: zip::write::FileOptions<'_, ()> =
             zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
@@ -823,17 +840,19 @@ async fn archive(
                 std::io::copy(&mut source, &mut zip)?;
             }
         }
-        zip.finish()?;
+        // Only now is it a backup, so only now is it called one. On the disk
+        // before the rename, because a delete removes the world next.
+        zip.finish()?.sync_all()?;
+        std::fs::rename(&part_for_write, &dest_for_write)?;
         Ok(())
     })
     .await
-    .map_err(|e| Error::msg(format!("backing up this world panicked: {e}")))?
-    // A half-written archive is not a backup, and leaving one in the list
-    // would offer it as though it were.
+    .map_err(|e| Error::msg(format!("backing up this world panicked: {e}")))
+    .and_then(|written| written.ctx("backing up this world"))
+    // Nothing lists what is left, but it can be the size of a world.
     .inspect_err(|_| {
-        let _ = std::fs::remove_file(&dest);
-    })
-    .ctx("backing up this world")?;
+        let _ = std::fs::remove_file(&part);
+    })?;
 
     progress.advance(1, &name).await;
     let size = tokio::fs::metadata(&dest)
@@ -1726,6 +1745,134 @@ mod tests {
             !paths.instance_world_backups("survival").exists(),
             "a copy was left where nothing lists it"
         );
+    }
+
+    /// A pipe standing where a file of this world should be, so whatever opens
+    /// it to read waits there until [`open_once_read`] lets it go.
+    #[cfg(unix)]
+    fn pipe_in(world: &Path) -> PathBuf {
+        use std::os::unix::ffi::OsStrExt;
+
+        let pipe = world.join("region/r.9.9.mca");
+        let name = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
+        // SAFETY: a valid, NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "no pipe was made");
+        pipe
+    }
+
+    /// Open the write end once something is reading, without blocking forever
+    /// if nothing ever does.
+    #[cfg(unix)]
+    async fn open_once_read(pipe: &Path) -> std::fs::File {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        for _ in 0..2000 {
+            // Refused with ENXIO while nobody has the pipe open to read.
+            if let Ok(file) = std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(pipe)
+            {
+                return file;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        panic!("nothing ever opened {}", pipe.display());
+    }
+
+    /// An archive still being written is not offered as a backup.
+    ///
+    /// Geode can stop existing part-way through one — closed, killed, out of
+    /// power — and no code of ours runs then to tidy up, so the half that got
+    /// written stays on the disk under whatever name it was being written to.
+    /// That name must not be one the list shows: a restore would fail on the
+    /// day it was needed, beside real copies nothing tells it apart from.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_backup_still_being_written_is_not_listed_as_one() {
+        let scratch = Scratch::new("worlds-half-written");
+        let paths = scratch.paths.clone();
+        world(&paths, "survival", "world", "Home", 1_700_000_000_000).await;
+        let pipe = pipe_in(&paths.instance_saves("survival").join("world"));
+
+        let job = tokio::spawn({
+            let paths = paths.clone();
+            async move { back_up(&paths, &stopped(), "survival", "world", &quiet()).await }
+        });
+        // It is reading the world now, so the archive is open and has no end.
+        let writer = open_once_read(&pipe).await;
+        let on_disk = std::fs::read_dir(paths.instance_world_backups("survival").join("world"))
+            .unwrap()
+            .count();
+        assert_eq!(on_disk, 1, "no archive was being written, so this proves nothing");
+        assert_eq!(list_backups(&paths, "survival").await.unwrap(), vec![]);
+
+        drop(writer);
+        let info = job.await.unwrap().unwrap();
+        assert_eq!(list_backups(&paths, "survival").await.unwrap(), vec![info]);
+
+        // And what a dead attempt left behind is gone after the next one,
+        // rather than a world's worth of disk nobody is ever shown.
+        let dir = paths.instance_world_backups("survival").join("world");
+        std::fs::remove_file(&pipe).unwrap();
+        std::fs::write(dir.join(UNFINISHED), b"half an archive").unwrap();
+        let next = back_up(&paths, &stopped(), "survival", "world", &quiet()).await.unwrap();
+        assert!(!dir.join(UNFINISHED).exists());
+        let mut zip =
+            zip::ZipArchive::new(std::fs::File::open(dir.join(&next.name)).unwrap()).unwrap();
+        assert!(zip.by_name(LEVEL_DAT).is_ok());
+    }
+
+    /// A backup that fails leaves nothing behind, listed or not.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_backup_that_fails_leaves_nothing_on_the_disk() {
+        let scratch = Scratch::new("worlds-failed-backup");
+        let paths = scratch.paths.clone();
+        world(&paths, "survival", "world", "Home", 1_700_000_000_000).await;
+        // A file that cannot be opened, whoever is running this.
+        std::os::unix::fs::symlink(
+            "nowhere",
+            paths.instance_saves("survival").join("world/region/r.9.9.mca"),
+        )
+        .unwrap();
+
+        back_up(&paths, &stopped(), "survival", "world", &quiet())
+            .await
+            .expect_err("a world with a file missing");
+        let left = std::fs::read_dir(paths.instance_world_backups("survival").join("world"))
+            .unwrap()
+            .count();
+        assert_eq!(left, 0, "half an archive was left behind");
+    }
+
+    /// Two backups of one world are two backups, however close together.
+    ///
+    /// A name that only counts seconds hands both the same one, and the second
+    /// takes the first's place while saying it is new.
+    #[tokio::test]
+    async fn two_backups_in_one_second_are_both_kept() {
+        let scratch = Scratch::new("worlds-same-second");
+        let paths = scratch.paths.clone();
+        world(&paths, "survival", "world", "Home", 1_700_000_000_000).await;
+
+        let mut taken = Vec::new();
+        for _ in 0..3 {
+            taken.push(
+                back_up(&paths, &stopped(), "survival", "world", &quiet())
+                    .await
+                    .unwrap()
+                    .name,
+            );
+        }
+        let kept: Vec<String> = list_backups(&paths, "survival")
+            .await
+            .unwrap()
+            .into_iter()
+            .rev()
+            .map(|b| b.name)
+            .collect();
+        assert_eq!(kept, taken);
     }
 
     /// Importing a zip: the world lands under its own folder, and `LevelName`
