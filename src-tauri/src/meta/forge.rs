@@ -11,6 +11,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use sha1::{Digest, Sha1};
 
 use crate::error::{Error, Result};
 use crate::meta::piston::{Library, VersionJson};
@@ -166,6 +167,9 @@ struct Processor {
 
 /// Download the installer, run its client processors, and return the loader's
 /// version JSON (still carrying `inheritsFrom`).
+///
+/// `pinned` is what [`crate::meta::pinned_libraries`] found: the files in the
+/// shared store whose bytes are not this installer's to choose.
 #[allow(clippy::too_many_arguments)] // the installer genuinely needs all of it
 pub async fn install(
     client: &reqwest::Client,
@@ -174,6 +178,7 @@ pub async fn install(
     mc_version: &str,
     loader: &str,
     vanilla_jar: &Path,
+    pinned: HashMap<PathBuf, String>,
     java_exe: &Path,
     progress: &Progress,
 ) -> Result<VersionJson> {
@@ -181,6 +186,12 @@ pub async fn install(
     let work_dir = paths.loader_work(loader)?;
 
     progress.stage("Fetching installer", 1).await;
+
+    // One loader install at a time, whichever loader. Two instances of one
+    // build share `work_dir`, which the first to finish deletes; two builds
+    // for one Minecraft version share the patched game jars their processors
+    // write into the library store.
+    let _turn = crate::net::turn(&paths.cache().join("forge-work")).await;
 
     let url = installer_url(flavor, mc_version, loader);
     crate::net::fetch_one(client, &Download::new(url, installer_path.clone())).await?;
@@ -193,10 +204,17 @@ pub async fn install(
     let work_for_extract = work_dir.clone();
 
     let unpacked = tokio::task::spawn_blocking(move || {
-        unpack_installer(&installer_for_read, &libraries_dir, &work_for_extract)
+        unpack_installer(&installer_for_read, &libraries_dir, &work_for_extract, &pinned)
     })
     .await
-    .map_err(|e| Error::msg(format!("installer unpack panicked: {e}")))??;
+    .map_err(|e| Error::msg(format!("installer unpack panicked: {e}")))?;
+    if unpacked.is_err() {
+        // There is no hash to know this jar by, so one that arrived damaged is
+        // only found out here — and being on disk is all the next attempt
+        // would ask of it. Fetching it again is the way out of that.
+        let _ = tokio::fs::remove_file(&installer_path).await;
+    }
+    let unpacked = unpacked?;
 
     let profile: InstallProfile = serde_json::from_slice(&unpacked.install_profile)
         .map_err(|e| Error::json("install_profile.json", e))?;
@@ -303,6 +321,7 @@ fn unpack_installer(
     installer: &Path,
     libraries_dir: &Path,
     work_dir: &Path,
+    pinned: &HashMap<PathBuf, String>,
 ) -> Result<UnpackedInstaller> {
     let file = std::fs::File::open(installer)?;
     let mut zip = zip::ZipArchive::new(file)?;
@@ -365,8 +384,27 @@ fn unpack_installer(
             if let Some(parent) = dest.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            let mut out = std::fs::File::create(&dest)?;
-            std::io::copy(&mut entry, &mut out)?;
+            // Beside its place first, because the store is shared and every
+            // launch comes through here: writing straight onto `dest` empties
+            // a jar that another running game has open.
+            let part = dest.with_extension("from-installer");
+            std::io::copy(&mut entry, &mut std::fs::File::create(&part)?)?;
+            let theirs = sha1_of(&part)?;
+
+            // Where Mojang pins this path, only the bytes it pins may be here.
+            // An installer arrives with nothing to check it against, and that
+            // must not be a way around a hash that was checked. Real ones have
+            // no use for it: 186 were looked at, across every Minecraft
+            // version from 1.12 on, and they carry the loader's own jars and
+            // nothing Mojang lists anywhere.
+            let not_theirs = pinned
+                .get(&dest)
+                .is_some_and(|sha1| !sha1.eq_ignore_ascii_case(&theirs));
+            if not_theirs || sha1_of(&dest).is_ok_and(|there| there == theirs) {
+                std::fs::remove_file(&part)?;
+            } else {
+                std::fs::rename(&part, &dest)?;
+            }
         }
     }
 
@@ -383,6 +421,12 @@ fn unpack_installer(
         version_json: version_raw,
         extracted,
     })
+}
+
+fn sha1_of(path: &Path) -> Result<String> {
+    let mut hash = Sha1::new();
+    std::io::copy(&mut std::fs::File::open(path)?, &mut hash)?;
+    Ok(hex::encode(hash.finalize()))
 }
 
 /// A `data` entry is one of: a maven coordinate in brackets, a path into the
@@ -725,7 +769,7 @@ mod tests {
 
         let libraries = scratch.paths.libraries();
         let work = scratch.paths.cache().join("forge-work").join("47.2.0");
-        let unpacked = unpack_installer(&installer, &libraries, &work)
+        let unpacked = unpack_installer(&installer, &libraries, &work, &HashMap::new())
             .expect("an installer written with backslashes unpacks");
 
         assert_eq!(
@@ -750,6 +794,23 @@ mod tests {
         );
     }
 
+    /// An installer jar holding exactly these entries, where a launch looks for
+    /// the one it already fetched. Nothing is downloaded when it is there.
+    fn cached_installer(paths: &Paths, loader: &str, entries: &[(&str, &[u8])]) -> PathBuf {
+        use std::io::Write;
+
+        let installer = paths.loader_installer("neoforge", loader).unwrap();
+        std::fs::create_dir_all(installer.parent().unwrap()).unwrap();
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&installer).unwrap());
+        let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+        for (name, body) in entries {
+            zip.start_file(*name, options).unwrap();
+            zip.write_all(body).unwrap();
+        }
+        zip.finish().unwrap();
+        installer
+    }
+
     /// A client that can reach nothing, so a test about what happens before a
     /// request cannot make one when it goes wrong.
     fn offline() -> reqwest::Client {
@@ -757,6 +818,121 @@ mod tests {
             .proxy(reqwest::Proxy::all("http://127.0.0.1:9").unwrap())
             .build()
             .unwrap()
+    }
+
+    /// What Mojang pins at a path is what stays there, and everything a real
+    /// installer needs written is still written.
+    ///
+    /// The embedded tree went into the shared store with a truncating create,
+    /// from a jar nothing was checked against, so it could stand in for a
+    /// library whose hash had been checked — for every instance, not only the
+    /// one being installed.
+    #[test]
+    fn an_installer_does_not_replace_a_library_mojang_pins() {
+        let scratch = crate::paths::Scratch::new("forge-pinned");
+        let paths = &scratch.paths;
+        let sha1 = |bytes: &[u8]| hex::encode(Sha1::digest(bytes));
+        let at = |rel: &str| paths.library(rel).unwrap();
+        let put = |rel: &str, body: &[u8]| {
+            std::fs::create_dir_all(at(rel).parent().unwrap()).unwrap();
+            std::fs::write(at(rel), body).unwrap();
+        };
+
+        let pinned = HashMap::from([
+            (at("com/guava/guava.jar"), sha1(b"MOJANG'S GUAVA")),
+            (at("com/gson/gson.jar"), sha1(b"MOJANG'S GSON")),
+            (at("com/netty/netty.jar"), sha1(b"MOJANG'S NETTY")),
+        ]);
+        put("com/guava/guava.jar", b"MOJANG'S GUAVA");
+        // Left by a launch that was killed while it was writing this.
+        put("net/loader/loader-universal.jar", b"UNIV");
+
+        let installer = cached_installer(
+            paths,
+            "21.1.248",
+            &[
+                ("install_profile.json", b"{}"),
+                ("version.json", b"{}"),
+                // Pinned and on disk, pinned and not here yet, and the first
+                // again by a name that reaches the same file.
+                ("maven/com/guava/guava.jar", b"SOMETHING ELSE"),
+                ("maven/com/gson/gson.jar", b"SOMETHING ELSE"),
+                ("maven/./com/guava/guava.jar", b"SOMETHING ELSE"),
+                // Pinned, and the very bytes the pin names.
+                ("maven/com/netty/netty.jar", b"MOJANG'S NETTY"),
+                ("maven/net/loader/loader-universal.jar", b"UNIVERSAL"),
+                ("maven/net/loader/loader-shim.jar", b"SHIM"),
+            ],
+        );
+        unpack_installer(
+            &installer,
+            &paths.libraries(),
+            &paths.loader_work("21.1.248").unwrap(),
+            &pinned,
+        )
+        .expect("the installer unpacks");
+
+        let read = |rel: &str| std::fs::read(at(rel)).ok();
+        assert_eq!(
+            read("com/guava/guava.jar").as_deref(),
+            Some(&b"MOJANG'S GUAVA"[..]),
+            "an installer replaced a library Mojang pins"
+        );
+        assert_eq!(
+            read("com/gson/gson.jar"),
+            None,
+            "an installer put its own bytes where Mojang pins others"
+        );
+        for (rel, body) in [
+            ("com/netty/netty.jar", &b"MOJANG'S NETTY"[..]),
+            ("net/loader/loader-universal.jar", b"UNIVERSAL"),
+            ("net/loader/loader-shim.jar", b"SHIM"),
+        ] {
+            assert_eq!(read(rel).as_deref(), Some(body), "{rel} did not arrive");
+        }
+        let left: Vec<_> = ["com/guava", "com/gson", "com/netty", "net/loader"]
+            .iter()
+            .flat_map(|dir| std::fs::read_dir(at(dir)).unwrap())
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_none_or(|e| e != "jar"))
+            .collect();
+        assert!(left.is_empty(), "left behind: {left:?}");
+    }
+
+    /// The installer is unpacked on every launch, so a jar already in place is
+    /// left alone: an instance of the same loader may be running from it, and
+    /// this used to empty the file under that game and fill it again.
+    #[cfg(unix)]
+    #[test]
+    fn a_loader_jar_already_in_place_is_not_written_again() {
+        use std::os::unix::fs::MetadataExt;
+
+        let scratch = crate::paths::Scratch::new("forge-again");
+        let paths = &scratch.paths;
+        let jar = paths.library("net/loader/loader.jar").unwrap();
+        let installer = cached_installer(
+            paths,
+            "21.1.248",
+            &[
+                ("install_profile.json", b"{}"),
+                ("version.json", b"{}"),
+                ("maven/net/loader/loader.jar", b"UNIVERSAL"),
+            ],
+        );
+        let unpack = || {
+            unpack_installer(
+                &installer,
+                &paths.libraries(),
+                &paths.loader_work("21.1.248").unwrap(),
+                &HashMap::new(),
+            )
+            .expect("the installer unpacks");
+            let meta = std::fs::metadata(&jar).unwrap();
+            (meta.ino(), meta.mtime(), meta.mtime_nsec())
+        };
+        let first = unpack();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert_eq!(first, unpack(), "the jar was written again");
     }
 
     /// A loader version a pack made up is refused before it is a path.
@@ -779,6 +955,7 @@ mod tests {
                 "1.21.1",
                 loader,
                 Path::new("client.jar"),
+                HashMap::new(),
                 Path::new("java"),
                 &Progress::silent("forge"),
             )
@@ -793,5 +970,105 @@ mod tests {
             !scratch.paths.root.exists(),
             "a refused loader version still made directories"
         );
+    }
+
+    /// An installer that will not unpack is not kept.
+    ///
+    /// There is no hash to know it by, so being on disk is all a later launch
+    /// asks of it, and a damaged one failed the same way for good.
+    #[tokio::test]
+    async fn an_installer_that_will_not_unpack_is_fetched_again_next_time() {
+        let scratch = crate::paths::Scratch::new("forge-damaged");
+        let paths = &scratch.paths;
+        let installer = paths.loader_installer("neoforge", "21.1.248").unwrap();
+        std::fs::create_dir_all(installer.parent().unwrap()).unwrap();
+        std::fs::write(&installer, b"PK, and then the connection went").unwrap();
+
+        install(
+            &offline(),
+            paths,
+            Flavor::NeoForge,
+            "1.21.1",
+            "21.1.248",
+            Path::new("client.jar"),
+            HashMap::new(),
+            Path::new("java"),
+            &Progress::silent("forge"),
+        )
+        .await
+        .expect_err("half an installer was installed");
+        assert!(!installer.exists(), "the damaged installer is still in the cache");
+    }
+
+    /// Two instances of one loader launched together both get it.
+    ///
+    /// They unpack into one directory and the first to finish deletes it, so
+    /// the second one's processors were handed files that had just gone. The
+    /// `java` here takes a moment and then looks for the file it was given,
+    /// which is all a processor has to do to be caught by it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn two_installs_of_one_loader_do_not_pull_the_files_from_under_each_other() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let scratch = crate::paths::Scratch::new("forge-together");
+        let paths = &scratch.paths;
+        let mut tool = std::io::Cursor::new(Vec::new());
+        {
+            use std::io::Write;
+            let mut zip = zip::ZipWriter::new(&mut tool);
+            let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+            zip.start_file("META-INF/MANIFEST.MF", options).unwrap();
+            zip.write_all(b"Main-Class: tool.Main\n").unwrap();
+            zip.finish().unwrap();
+        }
+        cached_installer(
+            paths,
+            "21.1.248",
+            &[
+                (
+                    "install_profile.json",
+                    br#"{"data": {"BINPATCH": {"client": "/data/client.lzma"}},
+                         "processors": [{"jar": "net.loader:tool:1", "args": ["{BINPATCH}"]}]}"#,
+                ),
+                ("version.json", br#"{"id": "neoforge-21.1.248"}"#),
+                ("data/client.lzma", b"PATCH"),
+                ("maven/net/loader/tool/1/tool-1.jar", tool.get_ref()),
+            ],
+        );
+
+        // Called as `java -cp <classpath> <main class> <the file>`.
+        let java = paths.root.join("java.sh");
+        std::fs::write(&java, "#!/bin/sh\nsleep 0.3\ntest \"$#\" = 0 || test -f \"$4\"\n").unwrap();
+        std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // A process another test is starting right now may hold a copy of the
+        // handle that wrote this, and a file open for writing cannot be run.
+        let mut tried = tokio::process::Command::new(&java);
+        crate::childenv::keep_geodes_own_out(&mut tried);
+        while tried.status().await.is_err() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+
+        let one = |after: u64| {
+            let java = &java;
+            async move {
+                tokio::time::sleep(std::time::Duration::from_millis(after)).await;
+                install(
+                    &offline(),
+                    paths,
+                    Flavor::NeoForge,
+                    "1.21.1",
+                    "21.1.248",
+                    Path::new("client.jar"),
+                    HashMap::new(),
+                    java,
+                    &Progress::silent("forge"),
+                )
+                .await
+            }
+        };
+        let (first, second) = tokio::join!(one(0), one(150));
+        first.expect("the first instance gets its loader");
+        second.expect("the second instance gets it too");
     }
 }

@@ -91,6 +91,7 @@ pub async fn install_version(
             } else {
                 meta::forge::Flavor::Forge
             };
+            let pinned = meta::pinned_libraries(paths, &manifest).await?;
             let profile = meta::forge::install(
                 client,
                 paths,
@@ -98,6 +99,7 @@ pub async fn install_version(
                 mc_version,
                 loader_version,
                 &client_jar,
+                pinned,
                 &java_path,
                 progress,
             )
