@@ -789,6 +789,9 @@ mod tests {
             .await
             .expect_err(&format!("{arrives} bytes were accepted as {promised}"));
             assert!(refused.to_string().contains("should be 1000 bytes"), "{refused}");
+            // It says how much it took before giving up, which is the only
+            // bound there is on what a host can put on the disk.
+            assert!(!refused.to_string().contains("300000"), "it took all of it: {refused}");
             assert!(files_in(&scratch.paths.root).is_empty(), "something was left behind");
         }
     }
