@@ -233,10 +233,21 @@ impl AccountsFile {
 ///
 /// Through a link, though, and not over it. A rename replaces the link itself,
 /// and `config.json` is a file people keep in a dotfiles folder and link to
-/// from here.
+/// from here. Followed a link at a time rather than by asking for the real
+/// path, which there is none of until the file at the end exists.
 pub(crate) async fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
-    let target = tokio::fs::canonicalize(path).await;
-    crate::server::write_atomic_private(target.as_deref().unwrap_or(path), bytes).await
+    let mut target = path.to_path_buf();
+    // As many as Linux follows, so links that go round in a circle end too.
+    for _ in 0..40 {
+        let Ok(to) = tokio::fs::read_link(&target).await else {
+            break;
+        };
+        // Relative to the folder the link is in, unless it is absolute, which
+        // `push` replaces the whole path with.
+        target.pop();
+        target.push(to);
+    }
+    crate::server::write_atomic_private(&target, bytes).await
 }
 
 /// Create a file only the owning user can read, for a secret about to be
@@ -955,6 +966,39 @@ mod tests {
 
         assert_eq!(std::fs::read(kept.join("geode.json")).unwrap(), b"new");
         assert!(std::fs::symlink_metadata(&path).unwrap().is_symlink());
+    }
+
+    /// The same link, made before there was a file for it to point at, or with
+    /// the drive that holds the file not mounted. The first is a save that
+    /// makes the file. The second cannot be done and has to say so, because
+    /// saving over the link instead looks like it worked.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_to_a_file_that_is_not_there_yet_is_still_followed() {
+        let scratch = crate::paths::Scratch::new("config-dangling");
+        let root = &scratch.paths.root;
+        std::fs::create_dir_all(root.join("dotfiles")).unwrap();
+        let path = scratch.paths.config_file();
+        let is_link = || std::fs::symlink_metadata(&path).unwrap().is_symlink();
+
+        // Relative and absolute, which are both ordinary ways to make one, and
+        // one that goes by way of another in a different folder.
+        std::os::unix::fs::symlink("last.json", root.join("dotfiles/hop.json")).unwrap();
+        for (to, lands) in [
+            ("dotfiles/near.json".into(), "dotfiles/near.json"),
+            (root.join("dotfiles/far.json"), "dotfiles/far.json"),
+            ("dotfiles/hop.json".into(), "dotfiles/last.json"),
+        ] {
+            std::os::unix::fs::symlink(&to, &path).unwrap();
+            write_private(&path, b"new").await.unwrap();
+            assert!(is_link(), "the link to {to:?} was saved over");
+            assert_eq!(std::fs::read(root.join(lands)).unwrap(), b"new");
+            std::fs::remove_file(&path).unwrap();
+        }
+
+        std::os::unix::fs::symlink(root.join("unmounted/geode.json"), &path).unwrap();
+        assert!(write_private(&path, b"new").await.is_err());
+        assert!(is_link(), "the link to a missing folder was saved over");
     }
 
     /// The same claim on Windows, which has no mode to watch: the file is
