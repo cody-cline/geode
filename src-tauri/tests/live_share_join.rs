@@ -56,9 +56,9 @@
 //!   the router mapping and carrier-grade NAT are all untouched — the gap
 //!   `docs/sharing-and-hosting.md` records and `live_share_host.rs` exists to
 //!   let a human close by hand.
-//! - **The ceilings.** `MAX_PACK_BYTES` is two gigabytes and `join::download`
+//! - **The ceilings.** `MAX_PACK_BYTES` is four gigabytes and `join::download`
 //!   takes no ceiling parameter the way `fetch::pack_within` does, so nothing
-//!   short of really building and streaming two gigabytes exercises it. The
+//!   short of really building and streaming four gigabytes exercises it. The
 //!   host's own limits — the connection ceilings, the slow-download cut, the
 //!   revocation sweep — belong to `share/host.rs`'s unit tests, which can
 //!   shrink them; this file runs against the real ones.

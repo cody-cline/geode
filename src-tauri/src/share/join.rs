@@ -22,7 +22,7 @@ use super::trust::{Trust, TrustedClient};
 /// The most a pack download may be. Packs name their mods rather than carry
 /// them, so a real one is megabytes. This bounds the download alone; what the
 /// archive expands to on import is bounded separately, where it is extracted.
-pub(super) const MAX_PACK_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+pub(crate) const MAX_PACK_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
 /// The most any other reply may be: a pack description, or a refusal saying
 /// why. Both are a few hundred bytes of JSON. These are held in memory to be

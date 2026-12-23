@@ -61,6 +61,8 @@ use crate::paths::Paths;
 use crate::server::share::{ServerShare, Shared};
 use crate::server::Server;
 
+use super::join::MAX_PACK_BYTES;
+
 /// The request paths, shared with the client in [`super::join`].
 pub const INFO_PATH: &str = "/geode/v1/info";
 pub const PACK_PATH: &str = "/geode/v1/pack";
@@ -176,14 +178,13 @@ const MAX_PREVIEWS: usize = 16;
 /// ends, so without this someone with the code reading each of
 /// [`MAX_DOWNLOADS`] downloads at the minimum pace keeps as many copies of a
 /// big pack on the admin's disk for days. Enough for every download at once of
-/// a pack up to 256 MiB, and for four at once of the largest a player's Geode
+/// a pack up to 256 MiB, and for two at once of the largest a player's Geode
 /// accepts.
 ///
 /// A download holds room from the moment it counts: as much as its server's
 /// pack took when last built, so one there is no room for is refused before
 /// its pack is built rather than after; then as much as its own pack takes.
-/// Past the limit a new download is told the server is busy, and a pack
-/// bigger than the limit by itself is not sent at all.
+/// Past the limit a new download is told the server is busy.
 ///
 /// Not quite the most there can be on disk. A pack still being written counts
 /// as what the last one built for its server took, and as nothing before there
@@ -191,7 +192,7 @@ const MAX_PREVIEWS: usize = 16;
 /// them before anybody knows.
 const OUTGOING_LIMIT: u64 = 8 << 30;
 
-/// How long a pack found to be bigger than [`OUTGOING_LIMIT`] is taken to be so
+/// How long a pack found to be bigger than [`MAX_PACK_BYTES`] is taken to be so
 /// still, before it is built again to see.
 ///
 /// The only way to learn how big a pack is is to build it, and every joined
@@ -254,6 +255,8 @@ struct Limits {
     downloads: usize,
     /// [`MAX_PREVIEWS`].
     previews: usize,
+    /// [`MAX_PACK_BYTES`].
+    pack: u64,
     /// [`OUTGOING_LIMIT`].
     outgoing: u64,
 }
@@ -265,6 +268,7 @@ impl Default for Limits {
             min_progress: MIN_PROGRESS,
             downloads: MAX_DOWNLOADS,
             previews: MAX_PREVIEWS,
+            pack: MAX_PACK_BYTES,
             outgoing: OUTGOING_LIMIT,
         }
     }
@@ -573,7 +577,7 @@ struct Occupancy {
     /// Bytes each server's pack took when last built, by server id: the room
     /// a new download of it holds on disk until its own pack is built.
     sizes: HashMap<String, u64>,
-    /// Servers whose pack came out bigger than [`OUTGOING_LIMIT`] by itself, by
+    /// Servers whose pack came out bigger than [`MAX_PACK_BYTES`], by
     /// server id: when, and how big. Apart from `sizes`, which would have such
     /// a server's players told it is busy, and never build it again.
     too_big: HashMap<String, (Instant, u64)>,
@@ -1289,19 +1293,22 @@ impl Previews {
 
 /// Build the server's pack and stream it, removing the file once it is sent.
 ///
-/// One bigger than [`OUTGOING_LIMIT`] is an error, not "busy": it is never sent
-/// however few others are downloading, and only the admin can do anything about
-/// it.
+/// One bigger than [`MAX_PACK_BYTES`], the most a player's Geode takes, is an
+/// error, not "busy": it is never sent however few others are downloading, and
+/// only the admin can do anything about it.
 async fn pack(
     paths: &Paths,
     server: &Server,
     builds: &Arc<Semaphore>,
     gate: &Arc<Gate>,
 ) -> Result<Response<Body>> {
-    let limit = gate.limits.outgoing;
+    let limit = gate.limits.pack.min(gate.limits.outgoing);
     let too_big = move |bytes: u64| {
         Error::msg(format!(
-            "its pack is {bytes} bytes, more than the {limit} kept on disk for downloads"
+            "its pack is {} MB, and players can download {} MB at most. Mods from Modrinth and \
+             CurseForge are sent as links, so what adds up is jars added by hand and settings files.",
+            bytes >> 20,
+            limit >> 20
         ))
     };
     // Waiting for a turn is given up along with the request, so a player who
@@ -2348,10 +2355,10 @@ pub(super) mod tests {
     async fn a_pack_that_will_not_build_tells_the_admin_which_server_and_not_per_player() {
         let scratch = Scratch::new("host-build-told");
         let (_, code) = share_a_server(&scratch.paths, 2 * 1024 * 1024).await;
-        // Room for no pack of this server's at all, which is a failure every
-        // request after the first repeats exactly.
+        // More than any player would accept, though there is room for it here,
+        // which is a failure every request after the first repeats exactly.
         let limits = Limits {
-            outgoing: 1 << 20,
+            pack: 1 << 20,
             ..Limits::default()
         };
         let recorder = Arc::new(crate::events::Recorder::default());
@@ -2397,7 +2404,7 @@ pub(super) mod tests {
         assert!(
             told[0]["error"]
                 .as_str()
-                .is_some_and(|e| e.contains("kept on disk")),
+                .is_some_and(|e| e.contains("players can download 1 MB at most")),
             "{told:?}"
         );
 

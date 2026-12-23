@@ -1307,8 +1307,8 @@ pub async fn import_into_at(
 /// configs is not refused either.
 ///
 /// The ceiling is what the ratio cannot give: a join accepts a pack of up to
-/// 2 GiB (`MAX_PACK_BYTES`, share/join.rs), which the ratio alone would let
-/// unpack to sixty-odd, so it is set at four times that and far past what any
+/// 4 GiB (`MAX_PACK_BYTES`, share/join.rs), which the ratio alone would let
+/// unpack to a hundred-odd, so it is set at twice that and far past what any
 /// real pack unpacks to. A local pack that genuinely goes past it is refused
 /// with the message below, which names the limit it hit.
 fn overrides_budget(archive_bytes: u64) -> u64 {
@@ -3829,15 +3829,14 @@ mod tests {
     }
 
     /// The ratio is measured against the pack, so a pack the size of the
-    /// largest a join accepts would be allowed sixty-odd gigabytes by the ratio
+    /// largest a join accepts would be allowed a hundred-odd gigabytes by the ratio
     /// alone. The ceiling is what says no to that, and the floor still lets a
     /// tiny pack of configs through.
     #[test]
     fn what_a_pack_may_unpack_to_has_a_floor_and_a_ceiling() {
         assert_eq!(overrides_budget(0), 16 * MIB as u64);
         assert_eq!(overrides_budget(4 * MIB as u64), 128 * MIB as u64);
-        // `MAX_PACK_BYTES`, share/join.rs.
-        let largest_join = 2 * 1024 * 1024 * 1024;
+        let largest_join = crate::share::join::MAX_PACK_BYTES;
         assert_eq!(overrides_budget(largest_join), 8 * 1024 * 1024 * 1024);
     }
 

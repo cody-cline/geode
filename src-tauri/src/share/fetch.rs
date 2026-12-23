@@ -120,7 +120,7 @@ pub async fn pack(
 
 /// The same, with the ceiling as a parameter.
 ///
-/// Only so a test can push a body past it without pushing two gigabytes
+/// Only so a test can push a body past it without pushing four gigabytes
 /// through a socket. Everything in production goes through [`pack`], which
 /// passes [`MAX_PACK_BYTES`].
 async fn pack_within(

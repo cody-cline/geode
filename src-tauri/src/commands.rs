@@ -7294,6 +7294,28 @@ mod tests {
         }
     }
 
+    /// Everybody who opened it would be refused, and only the sharer can do
+    /// anything about that. The file is a hole, so it takes no room.
+    #[tokio::test]
+    async fn a_pack_nobody_could_download_gets_no_link() {
+        let scratch = Scratch::new("link-too-large");
+        std::fs::create_dir_all(&scratch.paths.root).unwrap();
+        let file = scratch.paths.root.join("big.geodepack");
+        std::fs::File::create(&file)
+            .unwrap()
+            .set_len(share::join::MAX_PACK_BYTES + 1)
+            .unwrap();
+
+        let refused = build_pack_link(
+            file.display().to_string(),
+            "http://127.0.0.1:1/big.geodepack".into(),
+        )
+        .await
+        .expect_err("a link was built for it")
+        .to_string();
+        assert!(refused.contains("Send the file itself"), "{refused}");
+    }
+
     /// The webview is never the parser: a link goes through the same strict
     /// reader as one off the internet, and what comes back is what parsing
     /// proved rather than anything the link said about itself.
@@ -7903,6 +7925,18 @@ pub struct PackLinkBuilt {
 /// answers to the same rules as one off the internet.
 #[tauri::command]
 pub async fn build_pack_link(file: String, url: String) -> Result<PackLinkBuilt> {
+    let size = tokio::fs::metadata(&file)
+        .await
+        .map_err(|e| Error::msg(format!("could not read the pack to fingerprint it: {e}")))?
+        .len();
+    if size > share::join::MAX_PACK_BYTES {
+        return Err(Error::msg(format!(
+            "Send the file itself instead. This pack is {} MB, and Geode downloads {} MB at most \
+             from a link.",
+            size >> 20,
+            share::join::MAX_PACK_BYTES >> 20
+        )));
+    }
     let bytes = tokio::fs::read(&file)
         .await
         .map_err(|e| Error::msg(format!("could not read the pack to fingerprint it: {e}")))?;

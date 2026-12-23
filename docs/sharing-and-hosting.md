@@ -298,10 +298,11 @@ connects straight to the admin's machine. Nothing sits in the middle.
   its place until its description has been handed on, not only while the mods
   are read. The remedy is a new code: that, a change to whether config is
   sent, or unsharing cuts every connection that came in before it at once, and
-  stopping sharing cuts them all. A pack bigger than 8 GiB by itself is not
-  sent, and the reason is logged on the admin's machine. It takes a whole
-  build to find that out, so the answer is kept for a minute, or until what is
-  shared is changed, before the pack is built again to see.
+  stopping sharing cuts them all. A pack bigger than 4 GiB, the most a player's
+  Geode downloads, is not sent, and the admin's Geode says so on screen and in
+  its log. A pack link is refused past the same size. It takes a whole build to
+  find that out, so the answer is kept for a minute, or until what is shared is
+  changed, before the pack is built again to see.
 - A pack that will not build for any other reason is the same to the player —
   a 500 that says only to ask the admin, naming nothing about that machine —
   and the admin is told which server and why, on their own screen as well as
