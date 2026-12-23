@@ -2205,10 +2205,12 @@ pub(super) mod tests {
     }
 
     /// The player is told nothing but to ask the admin, so the admin has to be
-    /// told something: which server, and why. Once a run, however many players
-    /// ask — every one of them keeps asking each time they press Play.
+    /// told something: which server, and why. Said once here because both
+    /// requests land inside [`ALERT_AGAIN_AFTER`]; that it is said again after
+    /// that is
+    /// [`a_server_that_keeps_failing_is_said_again_once_the_interval_is_up`].
     #[tokio::test]
-    async fn a_pack_that_will_not_build_tells_the_admin_which_server_and_says_it_once() {
+    async fn a_pack_that_will_not_build_tells_the_admin_which_server_and_not_per_player() {
         let scratch = Scratch::new("host-build-told");
         let (_, code) = share_a_server(&scratch.paths, 2 * 1024 * 1024).await;
         // Room for no pack of this server's at all, which is a failure every
@@ -2254,7 +2256,7 @@ pub(super) mod tests {
             .filter(|(topic, _)| topic == PACK_FAILED_EVENT)
             .map(|(_, payload)| payload)
             .collect();
-        assert_eq!(told.len(), 1, "one notice a server a run: {told:?}");
+        assert_eq!(told.len(), 1, "a notice a player, not one a server: {told:?}");
         assert_eq!(told[0]["serverId"], serde_json::json!("survival"));
         assert_eq!(told[0]["serverName"], serde_json::json!("Survival"));
         assert!(
