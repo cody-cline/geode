@@ -69,7 +69,11 @@ fn agent_jar(paths: &Paths) -> PathBuf {
 }
 
 /// Where a server's tree lives: beside Geode's own record of the server, not in
-/// the run directory, so it never looks like something the server wrote.
+/// the run directory, so no backup or pack takes it for the server's own data.
+///
+/// The one file in that folder Geode does not write itself. The agent writes
+/// it from inside the server's process, where every mod and plugin runs too
+/// and can write it as easily, so [`read`] trusts nothing about it.
 pub fn tree_file(paths: &Paths, id: &str) -> PathBuf {
     paths.server(id).join("commands.json")
 }
@@ -140,10 +144,10 @@ fn opens_as_archive(jar: &Path) -> bool {
 /// survives a restart is what makes the console useful before the server is
 /// up, and the agent rewrites it whenever what it sees changes.
 pub async fn read(paths: &Paths, id: &str) -> Vec<CommandNode> {
-    let Ok(text) = tokio::fs::read_to_string(tree_file(paths, id)).await else {
+    let Ok(bytes) = super::read_server_file(&tree_file(paths, id)).await else {
         return Vec::new();
     };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
         return Vec::new();
     };
     let mut roots = children_of(&value, 0);
@@ -422,6 +426,26 @@ mod tests {
     fn a_tree_that_is_missing_or_nonsense_is_simply_empty() {
         assert!(parse(r#"{"type":"root"}"#).is_empty());
         assert!(parse(r#"{}"#).is_empty());
+    }
+
+    /// The file is written from inside the server's own process, where any mod
+    /// can write it too, and is read again by every screen that shows a
+    /// player. Valid JSON all the way through, so the size is the only thing
+    /// wrong with it.
+    #[tokio::test]
+    async fn a_tree_too_big_to_be_one_is_not_read() {
+        let scratch = Scratch::new("probe-huge");
+        let paths = scratch.paths.clone();
+        let file = tree_file(&paths, "survival");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+
+        let mut tree = br#"{"type":"root","children":{"list":{"type":"literal"}}}"#.to_vec();
+        std::fs::write(&file, &tree).unwrap();
+        assert_eq!(read(&paths, "survival").await.len(), 1);
+
+        tree.resize(crate::server::SERVER_FILE_LIMIT as usize + 1, b' ');
+        std::fs::write(&file, &tree).unwrap();
+        assert!(read(&paths, "survival").await.is_empty(), "all of it was read");
     }
 
     /// `/execute` redirects to itself, so a real tree nests without end. The

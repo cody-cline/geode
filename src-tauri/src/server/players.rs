@@ -719,8 +719,8 @@ async fn cached_profile(paths: &Paths, id: &str, name: &str) -> Option<Identity>
     }
 
     let path = paths.server_run(id).join("usercache.json");
-    let text = tokio::fs::read_to_string(&path).await.ok()?;
-    let cached: Vec<Cached> = serde_json::from_str(&text).ok()?;
+    let bytes = super::read_server_file(&path).await.ok()?;
+    let cached: Vec<Cached> = serde_json::from_slice(&bytes).ok()?;
     cached.into_iter().find_map(|row| {
         if !row.name.eq_ignore_ascii_case(name) {
             return None;
@@ -934,16 +934,16 @@ fn file(paths: &Paths, id: &str, list: PlayerList) -> PathBuf {
 /// One of the four files, or nothing when the server has never written it.
 async fn read_file(paths: &Paths, id: &str, list: PlayerList) -> Result<Vec<Stored>> {
     let path = file(paths, id, list);
-    let text = match tokio::fs::read_to_string(&path).await {
-        Ok(text) => text,
+    let bytes = match super::read_server_file(&path).await {
+        Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e.into()),
     };
     // An empty file is what a server that has never had an entry leaves.
-    if text.trim().is_empty() {
+    if bytes.iter().all(u8::is_ascii_whitespace) {
         return Ok(Vec::new());
     }
-    serde_json::from_str(&text).map_err(|e| Error::json(list.file_name(), e))
+    serde_json::from_slice(&bytes).map_err(|e| Error::json(list.file_name(), e))
 }
 
 /// Replace one of the four files, whole.
@@ -1974,6 +1974,22 @@ mod tests {
                 .to_string();
             assert!(said.contains("alice"), "{said}");
         }
+    }
+
+    /// A list too big to be one is refused by name. Taking it for an empty one
+    /// would write the next change over everybody in it.
+    #[tokio::test]
+    async fn a_list_too_big_to_be_one_is_refused_and_not_written_over() {
+        let scratch = Scratch::new("players-huge");
+        let paths = scratch.paths.clone();
+        let limit = crate::server::SERVER_FILE_LIMIT as usize;
+        write_run_file(&paths, "survival", "banned-ips.json", &format!("[{}]", " ".repeat(limit))).await;
+
+        let said = read_file(&paths, "survival", PlayerList::IpBans)
+            .await
+            .expect_err("it was read")
+            .to_string();
+        assert!(said.contains("banned-ips.json"), "{said}");
     }
 
     #[test]
