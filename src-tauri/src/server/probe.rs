@@ -113,6 +113,9 @@ pub async fn forget(paths: &Paths, id: &str) {
 /// Write the agent out if it is missing or stale, and prove it is usable.
 async fn ensure(paths: &Paths) -> Option<PathBuf> {
     let jar = agent_jar(paths);
+    // Servers starting together all come through here, and Windows will not
+    // rename over a jar while another of them is reading it.
+    let _turn = crate::net::turn(&jar).await;
 
     // Compare the whole file, not its length: a jar rebuilt from the same
     // sources is very often the same size, and shipping a stale agent would be
@@ -126,8 +129,7 @@ async fn ensure(paths: &Paths) -> Option<PathBuf> {
     }
     // Written beside and renamed, so a server can never start against a
     // half-written jar — which the JVM would refuse to open, and refuse
-    // loudly enough to stop the server. Under a name of its own each time,
-    // because two servers starting together both come through here.
+    // loudly enough to stop the server.
     super::write_atomic(&jar, AGENT).await.ok()?;
 
     opens_as_archive(&jar).then_some(jar)
