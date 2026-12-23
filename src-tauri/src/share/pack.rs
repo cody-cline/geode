@@ -2163,7 +2163,7 @@ async fn extract_media(
 /// an author who has since turned third-party downloads off is respected rather
 /// than worked around — which is the whole reason these are ids and not URLs.
 ///
-/// Both API bases are parameters for the reason `curseforge::check_key_at` is
+/// Both API bases are parameters for the reason `curseforge::projects_by_ids_at` is
 /// one: what this does is decided entirely by what CurseForge answers about a
 /// reference and, for one its author has blocked, what Modrinth answers about
 /// the same bytes. A test serves both itself rather than reaching the real

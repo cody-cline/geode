@@ -378,21 +378,6 @@ pub async fn versions(
     Ok(versions.into_iter().map(to_version).collect())
 }
 
-/// Look a file up by its SHA-1. Used to recognise mods that were dropped into
-/// the folder by hand, so they can still be tracked and updated.
-pub async fn version_by_hash(client: &reqwest::Client, sha1: &str) -> Result<Option<Version>> {
-    let url = format!("{API}/version_file/{sha1}?algorithm=sha1");
-    let resp = client.get(&url).send().await?;
-    if resp.status() == reqwest::StatusCode::NOT_FOUND {
-        return Ok(None);
-    }
-    if !resp.status().is_success() {
-        return Ok(None);
-    }
-    let v: VersionResponse = resp.json().await?;
-    Ok(Some(to_version(v)))
-}
-
 /// Resolve many projects at once. Used to put names and icons on files that a
 /// modpack index identified only by id.
 pub async fn projects_by_ids(client: &reqwest::Client, ids: &[String]) -> Result<Vec<Project>> {
