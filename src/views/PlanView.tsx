@@ -25,6 +25,7 @@ import { api, errorMessage } from "../lib/api";
 import { providerLabel, releaseDates, titleCase } from "../lib/format";
 import {
   chosenTarget,
+  inTurn,
   lastPicked,
   modKey,
   planModFromProject,
@@ -205,11 +206,19 @@ export default function PlanView({ id }: { id: string }) {
     };
   }, []);
 
+  // Two mods taken off in quick succession are two saves in flight at once.
+  // They are sent in turn, and only the newest answer is put on screen: an
+  // older one still holds the mod that was removed after it was asked for.
+  const [saveInTurn] = useState(inTurn);
+  const saveSeq = useRef(0);
+
   const commit = useCallback(
     async (next: Plan, reResolve: boolean) => {
+      const seq = ++saveSeq.current;
       setPlan(next);
       try {
-        setPlan(await api.savePlan(next));
+        const saved = await saveInTurn(() => api.savePlan(next));
+        if (seq === saveSeq.current) setPlan(saved);
         if (reResolve) {
           if (next.mods.length > 0) await resolve();
           else setResolution(null);
@@ -218,7 +227,7 @@ export default function PlanView({ id }: { id: string }) {
         reportError("Could not save the plan", e);
       }
     },
-    [resolve, reportError],
+    [resolve, reportError, saveInTurn],
   );
 
   const addMods = (incoming: PlanMod[]) => {

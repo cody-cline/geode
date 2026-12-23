@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 
-import { chosenTarget, targetKey } from "./plan.ts";
+import { chosenTarget, inTurn, targetKey } from "./plan.ts";
 
 const target = (loader, gameVersion) => ({ loader, gameVersion });
 
@@ -44,12 +44,42 @@ test("with nothing picked, or the pick no longer offered, it is the best one", (
   assert.equal(chosenTarget(undefined, "fabric:1.16.5"), 0);
 });
 
+// Two mods removed quickly were two saves at once. The first could be the
+// slower, and then it wrote last: the second mod was back in the plan, on disk
+// and on screen.
+test("a slow save does not land after the one made after it", async () => {
+  const save = inTurn();
+  const disk = [];
+  const write = (list, ms) => async () => {
+    await new Promise((done) => setTimeout(done, ms));
+    disk.push(list);
+    return list;
+  };
+
+  const first = save(write("without Create", 30));
+  const second = save(write("without Create or Jade", 0));
+  assert.deepEqual(await Promise.all([first, second]), [
+    "without Create",
+    "without Create or Jade",
+  ]);
+  assert.deepEqual(disk, ["without Create", "without Create or Jade"]);
+
+  // One that fails says so to whoever asked, and does not hold up the next.
+  const failed = save(async () => {
+    throw new Error("disk full");
+  });
+  const after = save(write("renamed", 0));
+  await assert.rejects(failed, /disk full/);
+  assert.equal(await after, "renamed");
+});
+
 // The functions above are only worth testing if the screen is what calls them.
-test("the plan screen holds the pick by name, and past leaving the plan", async () => {
+test("the plan screen holds the pick by name, and saves in turn", async () => {
   const view = await readFile(new URL("../views/PlanView.tsx", import.meta.url), "utf8");
   assert.match(view, /const chosen = chosenTarget\(resolution\?\.targets, picked\);/);
   assert.match(view, /useState<string \| null>\(\(\) => lastPicked\.get\(id\) \?\? null\)/);
   assert.match(view, /lastPicked\.set\(id, /);
+  assert.match(view, /await saveInTurn\(\(\) => api\.savePlan\(next\)\);/);
 
   // A new plan can be given a deleted one's id, so a pick that outlived its
   // plan would open somebody else's list on a target nobody chose for it.

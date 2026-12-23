@@ -29,6 +29,23 @@ export function chosenTarget(
 export const lastPicked = new Map<string, string>();
 
 /**
+ * Runs what it is given one at a time, in the order it was given.
+ *
+ * For saving a plan. A save looks CurseForge entries up on Modrinth before it
+ * writes, so one can take far longer than the next, and two sent at once could
+ * land the wrong way round with the older list the one left on disk. One that
+ * fails does not stop those behind it.
+ */
+export function inTurn(): <T>(job: () => Promise<T>) => Promise<T> {
+  let last: Promise<unknown> = Promise.resolve();
+  return (job) => {
+    const turn = last.then(job);
+    last = turn.catch(() => {});
+    return turn;
+  };
+}
+
+/**
  * A search hit as a plan entry.
  *
  * Deliberately drops everything version-shaped. A plan records *which* mods,
