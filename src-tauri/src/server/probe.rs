@@ -98,6 +98,18 @@ pub async fn agent_arg(paths: &Paths, id: &str) -> Option<String> {
     Some(format!("-javaagent:{jar}={tree}"))
 }
 
+/// Drop the tree an earlier start read, for a start with no probe in it.
+///
+/// Nothing will write another one, so this is what turning the probe off
+/// means. A tree left behind goes on being offered, and it is the one thing
+/// the Players tab decides by: a list of commands from before a plugin was
+/// taken out has it asking the server for a command that is not there.
+pub async fn forget(paths: &Paths, id: &str) {
+    // Nearly always there is none, and nothing else that can go wrong here is
+    // worth more than the start it would stand in the way of.
+    let _ = tokio::fs::remove_file(tree_file(paths, id)).await;
+}
+
 /// Write the agent out if it is missing or stale, and prove it is usable.
 async fn ensure(paths: &Paths) -> Option<PathBuf> {
     let jar = agent_jar(paths);

@@ -1057,6 +1057,7 @@ async fn spawn(
     let agent = if server.settings.read_commands {
         super::probe::agent_arg(paths, &server.id).await
     } else {
+        super::probe::forget(paths, &server.id).await;
         None
     };
 
@@ -2231,6 +2232,54 @@ mod tests {
         // One that is exactly as long as is kept has lost nothing.
         let whole = "y".repeat(LINE_LIMIT);
         assert_eq!(shown(whole.as_bytes()).await, [whole]);
+    }
+
+    /// Off means off: the commands Geode learned while the probe was on are a
+    /// thing read out of that server, and the setting says the console falls
+    /// back to no suggestions from the next start. The file outlived it, so
+    /// they went on being offered, and more out of date with every mod.
+    #[tokio::test]
+    async fn a_start_with_the_probe_off_forgets_what_the_probe_read() {
+        let scratch = crate::paths::Scratch::new("run-probe-off");
+        let mut server = super::super::create(
+            &scratch.paths,
+            "Survival".into(),
+            ServerKind::Paper,
+            "1.21.1".into(),
+        )
+        .await
+        .unwrap();
+        server.jar = "server.jar".into();
+        server.eula_accepted = true;
+        tokio::fs::write(scratch.paths.server_run(&server.id).join("server.jar"), b"")
+            .await
+            .unwrap();
+        let tree = r#"{"type":"root","children":{"list":{"type":"literal"}}}"#;
+        std::fs::write(super::super::probe::tree_file(&scratch.paths, &server.id), tree).unwrap();
+
+        let recorder = std::sync::Arc::new(crate::events::Recorder::default());
+        let sink: EventSink = recorder.clone();
+        for (on, left) in [(true, 1), (false, 0)] {
+            server.settings.read_commands = on;
+            // As far as a start gets with no Java, which is past this.
+            spawn(
+                &sink,
+                &scratch.paths,
+                &crate::net::client(),
+                &server,
+                std::path::PathBuf::from("/nonexistent/geode-test-java"),
+                &ServerRegistry::default(),
+                None,
+                0,
+            )
+            .await
+            .expect_err("there is no java there");
+            assert_eq!(
+                super::super::probe::read(&scratch.paths, &server.id).await.len(),
+                left,
+                "read commands: {on}"
+            );
+        }
     }
 
     /// The stop word is a fact about the software, not a list of every word

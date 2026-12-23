@@ -330,7 +330,7 @@ impl Manager<'_> {
             return Err(Error::msg(
                 "Geode has not seen a `list` command on this server, so it will not \
                  guess at one. The list of commands is read while the server runs — \
-                 start it once with \"Read commands\" on in Settings.",
+                 start it with \"Read commands\" on in Settings.",
             ));
         }
         let said = self.say(id, "list").await?;
@@ -739,7 +739,7 @@ async fn cached_profile(paths: &Paths, id: &str, name: &str) -> Option<Identity>
 fn unknown_command(command: &str) -> Error {
     Error::msg(format!(
         "Geode has not seen a `{command}` command on this server, so it will not guess \
-         at one. Stop the server and change the list directly, or start it once with \
+         at one. Stop the server and change the list directly, or start it with \
          \"Read commands\" on in Settings so Geode learns what it has."
     ))
 }

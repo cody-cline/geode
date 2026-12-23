@@ -259,7 +259,7 @@ export default function ServerView({ id }: { id: string }) {
     const load = () =>
       api
         .serverCommands(id)
-        .then((tree) => !cancelled && tree.length > 0 && setCommands(tree))
+        .then((tree) => !cancelled && setCommands(tree))
         .catch(() => {});
     void load();
     // Once more shortly after starting, for the gap between the console
@@ -1485,8 +1485,9 @@ function SettingsTab({ server }: { server: Server }) {
             <span className={styles.settingWhy}>
               Adds a small Geode component to the server&apos;s startup so the
               console can complete commands that mods and plugins added. Turn it
-              off and the console falls back to no suggestions. Takes effect
-              next start.
+              off and the console falls back to no suggestions, and the Players
+              tab can only change anything while the server is stopped. Takes
+              effect next start.
             </span>
           </span>
         </label>

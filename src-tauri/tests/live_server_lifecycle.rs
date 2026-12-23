@@ -824,7 +824,9 @@ async fn the_console_tells_a_reply_from_silence_and_silence_from_nothing_running
 async fn a_server_with_no_command_tree_is_offered_nothing_rather_than_assumed_vanilla() {
     let live = live().await;
 
-    // The one way a real server has no tree: it has never run with the probe.
+    // The one way a real server has no tree: its last start had no probe. The
+    // start below drops the file too; it is gone first so that a server which
+    // had never run with one is what this is about.
     let tree_file = probe::tree_file(&live.paths, ID);
     tokio::fs::remove_file(&tree_file).await.expect("the tree");
     let mut server = live.server().await;
