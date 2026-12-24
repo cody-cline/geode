@@ -221,7 +221,7 @@ async fn a_prism_instance_lands_with_its_settings() {
         &[
             (
                 "Theirs/instance.cfg",
-                b"[General]\nInstanceType=OneSix\nnotes=two\\nlines\nOverrideMemory=true\nMaxMemAlloc=5000\n",
+                b"[General]\nInstanceType=OneSix\nnotes=two\\nlines\nOverrideMemory=true\nMaxMemAlloc=5000\nOverrideCommands=true\nWrapperCommand=theirs\n",
             ),
             (
                 "Theirs/mmc-pack.json",
@@ -251,6 +251,8 @@ async fn a_prism_instance_lands_with_its_settings() {
         holding(&[("options.txt", b"fov:1.0"), ("saves/World/level.dat", b"a world")])
     );
     assert_eq!((instance.notes.as_str(), instance.overrides.memory_mb), ("two\nlines", Some(5000)));
+    // The game would be run through it, sandbox or none.
+    assert_eq!(instance.overrides.wrapper_command, None, "a file named a program to run");
 }
 
 /// The words for a file that is not a pack are the ones they always were.

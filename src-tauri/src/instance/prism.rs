@@ -1666,8 +1666,8 @@ project-id = 1649197
             instance.overrides.wrapper_command.as_deref(),
             Some("gamemoderun")
         );
-        // The wrapper runs in the sandbox and these two do not, so nothing
-        // that arrived with a pack may name one.
+        // The wrapper runs in the sandbox, and comes from a folder on this
+        // computer alone. These two do not, so nothing brings them.
         assert_eq!(instance.overrides.pre_launch_command, None);
         assert_eq!(instance.overrides.post_exit_command, None);
     }

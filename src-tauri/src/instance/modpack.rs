@@ -1286,7 +1286,12 @@ pub async fn import_into_at(
             instance.overrides.width = prism_instance.overrides.width;
             instance.overrides.height = prism_instance.overrides.height;
             instance.overrides.env = prism_instance.overrides.env;
-            instance.overrides.wrapper_command = prism_instance.overrides.wrapper_command;
+            // A program to run, so only from a folder already on this computer.
+            // Not every system has a sandbox around the game to run it in, and
+            // a pack file can come from anybody.
+            if archive.is_dir() {
+                instance.overrides.wrapper_command = prism_instance.overrides.wrapper_command;
+            }
 
             progress.stage("Reading the instance's index", 1).await;
             instance
