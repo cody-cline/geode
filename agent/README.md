@@ -78,7 +78,22 @@ there, is an empty one. And a file copied with its attributes leaves out who may
 open it, so the copy is as open as the folder it is in.
 
 A class that is not as expected is left as it was, and what it is for then fails
-the way it did. The Rust side is `contained_arg` in `server/probe.rs`.
+the way it did. The Rust side is `boxed_arg` in `server/probe.rs`.
+
+## For a game in the sandbox on Windows and macOS
+
+The word `playing` is for the game. Nothing in a sandbox can start a browser or
+a file manager, so each way Minecraft has had to open a page or a folder is
+changed to write what it wants opened to the file that `GEODE_OPEN` names, and
+Geode decides whether to. That is `ProcessBuilder` starting `rundll32` or
+`open`, `java.awt.Desktop` in 1.12.2 and older, and `SDL_OpenURL` in the newest,
+which open their window with SDL.
+
+On Windows it also changes where the game's netty connects to. Windows lets
+nothing in there connect to the computer it is on, so an address of this
+computer becomes one that `way_out` in `sandbox/windows.rs` listens at, with the
+port that was wanted in it. A mod that connects by other means than netty does
+not get there.
 
 ## Before Brigadier
 

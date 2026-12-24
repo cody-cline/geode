@@ -69,21 +69,21 @@ if [ "$got" != "$asm_sha256" ]; then
   exit 1
 fi
 
-# The hook ships as its own jar nested inside the agent, because it is the only
-# class that goes on the bootstrap class loader. See Probe.java for why.
+# The hooks ship as their own jar nested inside the agent, because they are the
+# only classes that go on the bootstrap class loader. See Probe.java for why.
 mkdir -p "$work/hook"
-javac --release "$target" -nowarn -d "$work/hook" "$here/hook/geode/probe/Hook.java"
+javac --release "$target" -nowarn -d "$work/hook" "$here"/hook/geode/probe/*.java
 (cd "$work/hook" && jar cf "$work/geode-probe-hook.jar" geode)
 
 mkdir -p "$work/classes"
 javac --release "$target" -nowarn -cp "$work/asm.jar" -d "$work/classes" \
-  "$here"/src/geode/probe/*.java "$here/hook/geode/probe/Hook.java"
+  "$here"/src/geode/probe/*.java "$here"/hook/geode/probe/*.java
 
 mkdir -p "$work/stage"
 cp -r "$work/classes/geode" "$work/stage/"
-# Only the nested copy of the hook may exist, so there is exactly one Hook in
-# the JVM and it is the bootstrap one.
-rm -f "$work/stage/geode/probe/Hook.class"
+# Only the nested copy of the hooks may exist, so there is exactly one of each
+# in the JVM and it is the bootstrap one.
+rm -f "$work/stage/geode/probe/Hook.class" "$work/stage/geode/probe/Outside.class"
 (cd "$work/stage" && unzip -oq "$work/asm.jar" && rm -rf META-INF)
 
 # Fabric Loader refuses to start when it finds a second ASM on the class path,

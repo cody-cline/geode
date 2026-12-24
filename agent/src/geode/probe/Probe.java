@@ -101,6 +101,9 @@ public final class Probe {
     /** The word in the agent's argument that asks for {@link Contained}. */
     private static final String CONTAINED = "contained";
 
+    /** The word in the agent's argument that asks for {@link Playing}. */
+    private static final String PLAYING = "playing";
+
     private static boolean debug;
     private static Path out;
 
@@ -123,6 +126,14 @@ public final class Probe {
                 }
             }
         }
+        if (asked.contains(PLAYING) && hookOnBootstrap(inst)) {
+            inst.addTransformer(new Playing(), true);
+            try {
+                inst.retransformClasses(ProcessBuilder.class);
+            } catch (Throwable t) {
+                moan("could not have what the game opens go to Geode", t);
+            }
+        }
         try {
             start(args, inst);
         } catch (Throwable t) {
@@ -139,7 +150,7 @@ public final class Probe {
                 if ("debug".equals(part.trim())) {
                     debug = true;
                 } else if (!part.trim().isEmpty() && !SHIELD.equals(part.trim())
-                        && !CONTAINED.equals(part.trim())) {
+                        && !CONTAINED.equals(part.trim()) && !PLAYING.equals(part.trim())) {
                     path = part.trim();
                 }
             }
@@ -348,6 +359,93 @@ public final class Probe {
                 }
             }
         };
+    }
+
+    /**
+     * Sends what a game in the sandbox wants of the rest of the computer to
+     * {@link Outside}: every way Minecraft has had to open a page or a folder,
+     * and on Windows connecting to a server.
+     *
+     * <p>None of these classes is Mojang's, so they have the same names in
+     * every version. What each does is replaced or put first with no branch in
+     * it, for the reason in {@link #weave}.
+     */
+    private static final class Playing implements ClassFileTransformer {
+        public byte[] transform(ClassLoader loader, String name, Class<?> beingRedefined,
+                                ProtectionDomain domain, byte[] bytes) {
+            try {
+                return name != null && (name.equals("java/lang/ProcessBuilder")
+                        || name.equals("java/awt/Desktop")
+                        || name.equals("org/lwjgl/sdl/SDLMisc")
+                        || name.equals("io/netty/channel/socket/nio/NioSocketChannel"))
+                        ? sentOutside(bytes) : null;
+            } catch (Throwable t) {
+                moan("could not send " + name + " outside", t);
+                return null;
+            }
+        }
+    }
+
+    /** The methods that open what they are given, and as what it is handed on. */
+    private static final Map<String, String> OPENS = new HashMap<String, String>();
+
+    static {
+        OPENS.put("browse(Ljava/net/URI;)V", "java/lang/Object");
+        OPENS.put("open(Ljava/io/File;)V", "java/lang/Object");
+        OPENS.put("SDL_OpenURL(Ljava/lang/CharSequence;)Z", "java/lang/CharSequence");
+    }
+
+    /** The one that every Minecraft since 1.7 connects to a server with. */
+    private static final String CONNECTS =
+            "doConnect(Ljava/net/SocketAddress;Ljava/net/SocketAddress;)Z";
+
+    private static byte[] sentOutside(byte[] bytes) {
+        ClassReader reader = new ClassReader(bytes);
+        ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
+        reader.accept(new ClassVisitor(Opcodes.ASM9, writer) {
+            @Override
+            public MethodVisitor visitMethod(int access, String name, String descriptor,
+                                             String signature, String[] exceptions) {
+                MethodVisitor mv = super.visitMethod(access, name, descriptor, signature, exceptions);
+                final String method = name + descriptor;
+                String argument = OPENS.get(method);
+                if (argument != null) {
+                    // The first argument is `this`, but for the one that is static.
+                    boolean answers = method.endsWith("Z");
+                    mv.visitCode();
+                    mv.visitVarInsn(Opcodes.ALOAD, answers ? 0 : 1);
+                    outside(mv, "open", "(L" + argument + ";)" + (answers ? "Z" : "V"));
+                    mv.visitInsn(answers ? Opcodes.IRETURN : Opcodes.RETURN);
+                    mv.visitMaxs(0, 0);
+                    mv.visitEnd();
+                    return null;
+                }
+                return new MethodVisitor(Opcodes.ASM9, mv) {
+                    @Override
+                    public void visitCode() {
+                        super.visitCode();
+                        if (method.equals("start()Ljava/lang/Process;")) {
+                            String builder = "java/lang/ProcessBuilder";
+                            String list = "Ljava/util/List;";
+                            super.visitVarInsn(Opcodes.ALOAD, 0);
+                            super.visitInsn(Opcodes.DUP);
+                            super.visitFieldInsn(Opcodes.GETFIELD, builder, "command", list);
+                            outside(mv, "started", "(" + list + ")" + list);
+                            super.visitFieldInsn(Opcodes.PUTFIELD, builder, "command", list);
+                        } else if (method.equals(CONNECTS)) {
+                            super.visitVarInsn(Opcodes.ALOAD, 1);
+                            outside(mv, "reached", "(Ljava/net/SocketAddress;)Ljava/net/SocketAddress;");
+                            super.visitVarInsn(Opcodes.ASTORE, 1);
+                        }
+                    }
+                };
+            }
+
+            private void outside(MethodVisitor mv, String name, String descriptor) {
+                mv.visitMethodInsn(Opcodes.INVOKESTATIC, "geode/probe/Outside", name, descriptor, false);
+            }
+        }, 0);
+        return writer.toByteArray();
     }
 
     /** Put {@link Hook} where every class loader can see it, and prove it. */
