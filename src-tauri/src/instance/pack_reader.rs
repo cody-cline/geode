@@ -347,7 +347,11 @@ fn next_piece(from: &mut impl Read) -> std::io::Result<Piece> {
 }
 
 #[cfg(not(test))]
-struct Process(std::process::Child);
+struct Process {
+    child: std::process::Child,
+    /// What it reads instead of a pack that it could not be given.
+    copy: Option<PathBuf>,
+}
 
 /// Start this program again to open `archive`, sandboxed where that can be
 /// done.
@@ -359,7 +363,15 @@ fn launch(archive: &Path) -> Result<(std::process::ChildStdin, std::process::Chi
     use std::process::Stdio;
 
     // Nothing in a sandbox is in the folder Geode was started from.
-    let archive = &std::env::current_dir().unwrap_or_default().join(archive);
+    let mut archive = std::env::current_dir().unwrap_or_default().join(archive);
+    let copy = (!crate::sandbox::could_read(&archive)).then(|| {
+        std::env::temp_dir().join(format!("geode-pack-{}.zip", uuid::Uuid::new_v4()))
+    });
+    if let Some(copy) = &copy {
+        std::fs::copy(&archive, copy)?;
+        archive = copy.clone();
+    }
+    let archive = &archive;
     // On a thread of its own, because finding out whether this computer can
     // sandbox takes tokio, which may be running this very thread.
     let again = std::thread::scope(|scope| {
@@ -386,7 +398,7 @@ fn launch(archive: &Path) -> Result<(std::process::ChildStdin, std::process::Chi
         .stderr(Stdio::piped())
         .spawn()?;
     let (to, from) = (child.stdin.take(), child.stdout.take());
-    let process = Process(child);
+    let process = Process { child, copy };
     let gone = || Error::msg("the part of Geode that opens packs was started without its pipes");
     Ok((to.ok_or_else(gone)?, from.ok_or_else(gone)?, process))
 }
@@ -395,9 +407,9 @@ fn launch(archive: &Path) -> Result<(std::process::ChildStdin, std::process::Chi
 impl Process {
     /// End it, and give the beginning of what it wrote to standard error.
     fn last_words(&mut self) -> String {
-        let _ = self.0.kill();
+        let _ = self.child.kill();
         let mut said = Vec::new();
-        if let Some(stderr) = self.0.stderr.take() {
+        if let Some(stderr) = self.child.stderr.take() {
             let _ = stderr.take(500).read_to_end(&mut said);
         }
         String::from_utf8_lossy(&said).trim().to_string()
@@ -407,8 +419,11 @@ impl Process {
 #[cfg(not(test))]
 impl Drop for Process {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if let Some(copy) = &self.copy {
+            let _ = std::fs::remove_file(copy);
+        }
     }
 }
 

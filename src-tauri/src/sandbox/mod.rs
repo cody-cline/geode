@@ -216,6 +216,16 @@ pub async fn java(paths: &Paths, java: &Path, reach: Option<Reach>) -> Result<Co
     Ok(command)
 }
 
+/// Whether `file` can be given to a sandbox to read. Not on Windows when it is
+/// on a drive that does not keep who may open what, such as most USB sticks, or
+/// is somebody else's.
+pub fn could_read(file: &Path) -> bool {
+    #[cfg(windows)]
+    return system::could_let_in(file);
+    #[cfg(not(windows))]
+    return file.exists();
+}
+
 /// Whether the Java at `java` could be used in a sandbox. On Windows somebody
 /// else's folder cannot be opened up to one, unless it is in Program Files.
 pub fn could_use(java: &Path) -> bool {

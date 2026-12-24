@@ -255,6 +255,32 @@ async fn a_prism_instance_lands_with_its_settings() {
     assert_eq!(instance.overrides.wrapper_command, None, "a file named a program to run");
 }
 
+/// A USB stick does not keep who may open what, so nothing on it can be opened up
+/// to a sandbox, and the pack is read from a copy that is gone afterwards.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pack_on_a_drive_with_no_permissions_is_read_all_the_same() {
+    use windows_sys::Win32::Security::Authorization::{SetNamedSecurityInfoW, SE_FILE_OBJECT};
+    use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
+
+    let home = a_home("usb");
+    let archive = pack(&home, "usb.mrpack", &[("modrinth.index.json", &modrinth_index())]);
+    let name: Vec<u16> = archive.to_str().unwrap().encode_utf16().chain([0]).collect();
+    let null = std::ptr::null_mut();
+    // SAFETY: a string that ends in a NUL, and no list, which is what such a
+    // drive answers with for everything on it.
+    let done = unsafe {
+        SetNamedSecurityInfoW(name.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, null, null, null.cast(), null.cast())
+    };
+    assert_eq!(done, 0);
+    assert!(!geode_lib::sandbox::could_read(&archive), "the file still keeps who may open it");
+
+    preview(archive).await.unwrap();
+    let left = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten();
+    let left: Vec<_> = left.filter(|one| one.file_name().to_string_lossy().starts_with("geode-pack-")).collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
 /// The words for a file that is not a pack are the ones they always were.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_that_is_no_pack_is_refused_in_the_same_words() {

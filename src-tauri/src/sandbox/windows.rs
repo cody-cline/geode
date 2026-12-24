@@ -520,12 +520,15 @@ fn profile(name: &str) -> Result<PSID> {
 pub fn could_let_in(path: &Path) -> bool {
     let Ok(real) = std::fs::canonicalize(path) else { return false };
     let any = sid_of(ANY_CONTAINER);
-    any.is_ok_and(|any| List::of(&real).is_ok_and(|list| list.lets(any, READ)))
-        || std::fs::OpenOptions::new()
-            .access_mode(READ_CONTROL | WRITE_DAC)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-            .open(&real)
-            .is_ok()
+    let Ok(list) = List::of(&real) else { return false };
+    any.is_ok_and(|any| list.lets(any, READ))
+        // With no list it is on a drive that keeps none: see [`List::change`].
+        || !list.entries.is_null()
+            && std::fs::OpenOptions::new()
+                .access_mode(READ_CONTROL | WRITE_DAC)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(&real)
+                .is_ok()
 }
 
 /// Let `container` do what `access` says with `path` and everything in it.
