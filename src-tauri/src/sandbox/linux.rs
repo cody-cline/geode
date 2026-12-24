@@ -156,19 +156,22 @@ fn build(program: &Path, reach: &Reach, flags: &[&str]) -> Command {
     // SAFETY: nothing but system calls, which is all that is allowed
     // between the fork and the exec.
     unsafe { command.pre_exec(shut_behind) };
-    if let Ok(rules) = refused_calls(reach.no_sockets && !can_shut_out_sockets()) {
+    let rules = refused_calls(reach.no_sockets && !can_shut_out_sockets());
+    if let Ok(rules) = &rules {
         command.arg("--seccomp").arg(rules.as_raw_fd().to_string());
-        let hand_over = move || {
-            // SAFETY: two system calls on a file this closure owns.
-            unsafe {
-                libc::lseek(rules.as_raw_fd(), 0, libc::SEEK_SET);
-                libc::fcntl(rules.as_raw_fd(), libc::F_SETFD, 0);
-            }
-            Ok(())
-        };
-        // SAFETY: as above.
-        unsafe { command.pre_exec(hand_over) };
     }
+    let hand_over = move || {
+        // Not started at all, rather than started without them.
+        let Ok(rules) = &rules else { return Err(std::io::ErrorKind::OutOfMemory.into()) };
+        // SAFETY: two system calls on a file this closure owns.
+        unsafe {
+            libc::lseek(rules.as_raw_fd(), 0, libc::SEEK_SET);
+            libc::fcntl(rules.as_raw_fd(), libc::F_SETFD, 0);
+        }
+        Ok(())
+    };
+    // SAFETY: as above.
+    unsafe { command.pre_exec(hand_over) };
     if reach.outlives_geode {
         unsafe { command.pre_exec(wait_for_what_is_inside) };
     }
