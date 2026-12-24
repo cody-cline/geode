@@ -328,7 +328,8 @@ jobs:
           restore-keys: voicetry-${{ runner.os }}-${{ runner.arch }}-
       - run: cargo test --no-default-features --lib
         if: contains(github.event.head_commit.message, '[winlib]')
-      - run: cargo test --no-default-features --test sandbox -- --test-threads=1
+      - shell: pwsh
+        run: ..\.github\try\sand.ps1
   maclib:
     if: contains(github.event.head_commit.message, '[maclib]')
     strategy: { fail-fast: false, matrix: { on: [macos-15-intel, macos-15] } }
