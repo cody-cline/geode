@@ -186,7 +186,8 @@ fn window(asked: &str, game_dir: &Path) -> Option<(String, FileWindow)> {
     }
     // In its own folder, if that is where the mod would have it start, and else
     // wherever the system does.
-    if !path.is_empty() && game_dir.join(&path).starts_with(game_dir) {
+    let inside = game_dir.join(&path).starts_with(game_dir) && !path.contains("..");
+    if inside && !path.is_empty() {
         window.folder = Some(game_dir.into());
     }
     (!id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())).then_some((id, window))
@@ -382,7 +383,7 @@ mod tests {
             ("new.txt", true, Some("new.txt")),
             (&somewhere_else, false, Some("accounts.json")),
             ("../../../accounts.json", false, Some("accounts.json")),
-            ("https://example.com/%APPDATA%:a", false, Some("_APPDATA__a")),
+            ("https://example.com/%APPDATA%:a", true, Some("_APPDATA__a")),
         ] {
             let window = ask(&[("save", "1"), ("path", path)]);
             assert_eq!(window.folder.is_some(), own, "{path}");

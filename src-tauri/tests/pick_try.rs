@@ -8,6 +8,14 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
+    // As Geode's own is, in front of nothing or away in the tray.
+    if let Ok(how) = std::env::var("PICK_WINDOW") {
+        let main = tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::External("about:blank".parse().unwrap()))
+            .title("Geode").inner_size(700.0, 500.0).build().unwrap();
+        if how == "hidden" {
+            main.hide().unwrap();
+        }
+    }
     let window = geode_lib::events::FileWindow {
         title: "Import settings".into(),
         save: args[0] == "save",
