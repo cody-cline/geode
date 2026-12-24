@@ -251,7 +251,9 @@ Geode started a second time, so both programs answer `sandbox::helper()` before
 anything else, and a Java in there is told by the probe what it may not ask the
 drive (`contained_arg` in `server/probe.rs`): without that no server starts. A
 proxy has no sandbox on Windows (`ServerKind::sandbox_missing`), and BuildTools
-has one on Linux only (`server/install.rs`). A computer
+has one on Linux only (`server/install.rs`). Windows' firewall asks nobody about
+a program in a container and lets nobody in, so `firewall.rs` has it ask, and
+never touches a rule itself. A computer
 that cannot sandbox still starts the server, and says so on its page and in its
 console. The off switch, `allow_unsandboxed`, is never set by a pack or a
 transfer, and neither are the two that open a little: `allow_home_network` on a
