@@ -2,7 +2,7 @@ option guiScale:2
 game F fabric 1.21.1 free crash-assistant fabric-api
 wait F 90 Sound engine started
 sleep 8
-run ps -eo pid,ppid,args | grep -i "[j]ava" | cut -c1-200; kill -SEGV $(pgrep -f "java.*KnotClient" | tail -1)
+run ps -eo pid,ppid,args | grep -i "[j]ava" | cut -c1-200; kill -SEGV $(pgrep -f "^[^ ]*java.*KnotClient" | head -1)
 sleep 12
 run import -window root "$OUT/F.png"; ps -eo pid,ppid,args | grep -i "[j]ava" | cut -c1-200
 run pkill -f crash_assistant; sleep 1
@@ -10,6 +10,6 @@ option guiScale:2
 game A fabric 1.21.1 boxed crash-assistant fabric-api
 wait A 90 Sound engine started
 sleep 8
-run ps -eo pid,ppid,args | grep -i "[j]ava" | grep -v bwrap | cut -c1-200; kill -SEGV $(pgrep -f "^[^ ]*java.*KnotClient" | tail -1)
+run ps -eo pid,ppid,args | grep -i "[j]ava" | grep -v bwrap | cut -c1-200; kill -SEGV $(pgrep -f "^[^ ]*java.*KnotClient" | head -1)
 sleep 12
 run import -window root "$OUT/A.png"; ps -eo pid,ppid,args | grep -i "[j]ava" | cut -c1-200

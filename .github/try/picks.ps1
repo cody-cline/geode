@@ -15,10 +15,13 @@ function shot($name) {
   [System.Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $i.Size); $i.Save("$shots\$name.png")
 }
 $exe = (Get-ChildItem target\debug -Recurse -Filter pick_try-*.exe | Sort-Object LastWriteTime | Select-Object -Last 1).FullName
+"it is $exe"
+# As tauri-build does for Geode itself: a test has no manifest, and without one there is no TaskDialog.
+Set-Content "$exe.manifest" '<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0"><dependency><dependentAssembly><assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/></dependentAssembly></dependency></assembly>'
 $env:PICK_WAIT = 12
 foreach ($how in 'open', 'many', 'save') {
   "== $how"
-  $p = Start-Process $exe -ArgumentList $how, "`"$dir`"" -RedirectStandardOutput "C:\t\$how.txt" -RedirectStandardError "C:\t\$how.err" -PassThru -WindowStyle Hidden
+  $p = Start-Process $exe -ArgumentList $how, "`"$dir`"" -RedirectStandardOutput "C:\t\$how.txt" -RedirectStandardError "C:\t\$how.err" -PassThru -WindowStyle Hidden; $null = $p.Handle
   Start-Sleep 3; $n = Start-Process notepad -PassThru; Start-Sleep 5
   "in front before: $([F]::Now())"
   [System.Windows.Forms.SendKeys]::SendWait('playing'); "typed into it"
@@ -28,7 +31,7 @@ foreach ($how in 'open', 'many', 'save') {
   if ($how -eq 'save') { [System.Windows.Forms.SendKeys]::SendWait('{ENTER}') }
   Start-Sleep 4; "in front, the second: $([F]::Now())"; shot "$how-1"
   [System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep 3
-  "in front in the end: $([F]::Now())"; "over: $($p.HasExited)"
+  "in front in the end: $([F]::Now())"; "over: $($p.HasExited) $('{0:x}' -f $p.ExitCode)"
   Get-Content "C:\t\$how.txt", "C:\t\$how.err"
   if (!$p.HasExited) { Stop-Process -Id $p.Id }; Stop-Process -Id $n.Id -ErrorAction SilentlyContinue
 }

@@ -14,6 +14,16 @@ cp="/tmp/try/lib:$(ls /tmp/try/lib/*.jar | tr '\n' ':')"
 export GEODE_TRY_LOUD="'$jdk/bin/java' -Dhear='Background Music' -cp '$cp' Try openal 2>&1 | sed 's/.*peak /loudest /'"
 ( while true; do screencapture -x "/tmp/try/shots/$(date +%H%M%S).png"; sleep 6; done ) & shots=$!
 exe=$(ls -t $(find target/debug -type f -perm +111 -name 'game_try-*' | grep -v '\.') | head -1)
+# macOS asks whether this program may have the microphone. Here that is answered with Allow, and only that.
+( while true; do osascript -e 'tell application "System Events" to tell process "UserNotificationCenter"
+  repeat with w in windows
+    set said to value of static texts of w as text
+    if said contains "microphone" then
+      click button "Allow" of w
+      return said
+    end if
+  end repeat
+end tell' 2>/dev/null | grep . | sed "s/^/$(date +%H:%M:%S) allowed: /" >> /tmp/try/out/allowed.txt; sleep 2; done ) & allow=$!
 rm -f /tmp/try/hands.*; mkfifo /tmp/try/hands.in /tmp/try/hands.out
 "$exe" hands < /tmp/try/hands.in > /tmp/try/hands.out 2>/tmp/try/hands.txt & helping=$!
 for one in "$@"; do
@@ -22,5 +32,5 @@ for one in "$@"; do
   GEODE_TRY_HANDS=/tmp/try/hands "$exe" ../.github/try/scripts/$one.txt /tmp/try/out/$one 2>&1
   [ -n "$tone" ] && kill $tone
 done
-kill $shots $helping; cat /tmp/try/hands.txt
+kill $shots $helping $allow; echo "granted here:"; cat /tmp/try/out/allowed.txt; cat /tmp/try/hands.txt
 exit 0
