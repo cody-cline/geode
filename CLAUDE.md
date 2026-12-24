@@ -200,7 +200,7 @@ reads Sinytra Connector's real files for exactly this reason. The same trap in
 reverse: a server kind's mod loader is a fact about that software, not a guess
 (Banner is Fabric-based, not NeoForge — `ServerKind::mod_loader`).
 
-**`commands.rs` stays thin: validate, delegate, return.** 169 of the 170
+**`commands.rs` stays thin: validate, delegate, return.** 170 of the 171
 `#[tauri::command]` functions live there (the odd one out is
 `deeplink::take_pending_join`), and logic belongs in the module that owns it so
 the headless path can reach it too. A new command must be added in **two**
@@ -256,6 +256,14 @@ that cannot sandbox still starts the server, and says so on its page and in its
 console. The off switch, `allow_unsandboxed`, is never set by a pack or a
 transfer, and neither are the two that open a little: `allow_home_network` on a
 server and `allow_microphone` on an instance.
+
+**What runs cannot change what it is made of.** A break-in should be over when
+the server stops, so a server's jars, mods and plugins are only there to be read
+while it runs (`made_of` in `server/run.rs`), and what it adds is neither loaded
+again nor sent to players until the admin says yes (`server/held_back.rs`).
+Anything Geode itself puts in `mods/`, `client-mods/`, `plugins/` or
+`client-files/` has to go through `held_back::put` or `downloaded`, or the next
+start moves it out of the way as if the server had made it.
 
 **A pack somebody else made is opened by another process.** `geode read-pack`,
 which `instance/pack_reader.rs` starts, has the one file to read, nowhere to
@@ -480,7 +488,7 @@ hundreds.
 ```
 config.json  accounts.json  hosts.json
 instances/<id>/         instance.json, media/, world-backups/, home/, .minecraft/
-servers/<id>/           server.json, share.json, held-back.json, media/, run/, backups/, probe/
+servers/<id>/           server.json, share.json, held-back.json, held-back/, media/, run/, backups/, probe/
 plans/<id>.json         versionless mod lists
 versions/<id>/          merged (mc + loader) manifest and jar
 transfers/<id>/         a server arriving from another machine, not yet whole
