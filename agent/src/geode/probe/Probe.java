@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.jar.JarFile;
+import java.util.regex.Pattern;
 
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
@@ -568,10 +569,17 @@ public final class Probe {
     /**
      * Has every method of GLFW that {@link Pads} knows end by asking it. All of
      * them or none: a mod that is told of a controller asks about it at once.
+     * And notices a mod that has SDL look for controllers, for {@link Plugged}.
      */
     private static final class Padded implements ClassFileTransformer {
+        /** What all who call SDL from Java have called this part of it, each in a package of its own. */
+        private static final Pattern SDL = Pattern.compile("(?i).*/sdl(joystick|gamepad|gamecontroller)");
+
         public byte[] transform(ClassLoader loader, String name, Class<?> beingRedefined,
                                 ProtectionDomain domain, byte[] bytes) {
+            if (name != null && SDL.matcher(name).matches()) {
+                Plugged.sdl(loader);
+            }
             if (!"org/lwjgl/glfw/GLFW".equals(name)) {
                 return null;
             }
