@@ -19,6 +19,7 @@ use tokio::process::Command;
 pub struct Reach {
     read: Vec<PathBuf>,
     write: Vec<PathBuf>,
+    offline: bool,
 }
 
 impl Reach {
@@ -31,6 +32,14 @@ impl Reach {
     /// Let it read and change this file or folder.
     pub fn write(mut self, path: impl Into<PathBuf>) -> Self {
         self.write.push(path.into());
+        self
+    }
+
+    /// Give it no network at all, not even to other programs on this computer.
+    /// A connection or a port it is handed already open still works. Only on
+    /// Linux.
+    pub fn offline(mut self) -> Self {
+        self.offline = true;
         self
     }
 }
@@ -135,6 +144,9 @@ mod system {
         }
         for path in &reach.write {
             command.arg("--bind").arg(path).arg(path);
+        }
+        if reach.offline {
+            command.arg("--unshare-net");
         }
         command.arg("--").arg(program);
         command

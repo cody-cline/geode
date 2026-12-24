@@ -45,6 +45,9 @@ fn needs_dmabuf_workaround(already_set: bool, wayland: bool, nvidia: bool) -> bo
 fn workaround_nvidia_wayland() {}
 
 fn main() {
+    // First of all, because this may not be the app: Geode starts itself again
+    // as the part that answers players.
+    geode_lib::share::host::run_if_asked();
     workaround_nvidia_wayland();
     geode_lib::run()
 }

@@ -6,6 +6,9 @@
 //! worse than one that says what to set instead.
 
 fn main() -> std::process::ExitCode {
+    // The one argument there is, and nobody types it.
+    geode_lib::share::host::run_if_asked();
+
     let unexpected: Vec<String> = std::env::args().skip(1).collect();
     if !unexpected.is_empty() {
         eprintln!(
