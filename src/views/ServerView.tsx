@@ -1543,7 +1543,29 @@ function SettingsTab({ server }: { server: Server }) {
           missing={server.sandboxMissing}
           allowed={draft.allowUnsandboxed}
           onChange={(allowUnsandboxed) => setDraft({ ...draft, allowUnsandboxed })}
-        />
+          limitsNetwork={server.keepsFromHome}
+        >
+          {server.keepsFromHome && !draft.allowUnsandboxed && (
+            <label className={styles.settingToggle}>
+              <input
+                type="checkbox"
+                checked={draft.allowHomeNetwork}
+                onChange={(e) =>
+                  setDraft({ ...draft, allowHomeNetwork: e.target.checked })
+                }
+              />
+              <span>
+                <strong>Let it connect to other devices on your network</strong>
+                <span className={styles.settingWhy}>
+                  Off, somebody who breaks into this server cannot connect from
+                  it to your router or your other computers. Players can join
+                  either way. Turn it on if the server needs one of them, such
+                  as a database or another server. Takes effect next start.
+                </span>
+              </span>
+            </label>
+          )}
+        </SandboxSetting>
       </section>
 
       <section className={styles.section}>

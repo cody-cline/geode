@@ -834,10 +834,15 @@ where
             record.id
         )));
     }
-    // Neither is anybody else's to turn off on this computer.
-    if record.settings.allow_unsandboxed || record.settings.allow_log4shell {
-        record.settings.allow_unsandboxed = false;
-        record.settings.allow_log4shell = false;
+    // None of them is anybody else's to turn off on this computer.
+    let settings = &mut record.settings;
+    let off = [
+        &mut settings.allow_unsandboxed,
+        &mut settings.allow_log4shell,
+        &mut settings.allow_home_network,
+    ];
+    if off.iter().any(|off| **off) {
+        off.into_iter().for_each(|off| *off = false);
         let whole = serde_json::to_vec_pretty(&record)?;
         crate::server::write_atomic(&staging.join("server.json"), &whole).await?;
     }
@@ -1490,7 +1495,7 @@ mod tests {
         assert!(here.paths.server_run("survival").join("world/level.dat").exists());
     }
 
-    /// Both are a person saying what may happen to their own computer, so
+    /// Each is a person saying what may happen to their own computer, so
     /// neither arrives with a server from somebody else's.
     #[tokio::test]
     async fn a_server_does_not_bring_its_protections_turned_off() {
@@ -1499,6 +1504,7 @@ mod tests {
         let mut server = a_server(&here.paths, "survival").await;
         server.settings.allow_unsandboxed = true;
         server.settings.allow_log4shell = true;
+        server.settings.allow_home_network = true;
         server.settings.memory_mb = 1234;
         server.save(&here.paths).await.unwrap();
 
@@ -1507,6 +1513,7 @@ mod tests {
 
         let settings = crate::server::load(&there.paths, "survival").await.unwrap().settings;
         assert!(!settings.allow_unsandboxed && !settings.allow_log4shell);
+        assert!(!settings.allow_home_network);
         assert_eq!(settings.memory_mb, 1234, "and the rest of them did");
     }
 

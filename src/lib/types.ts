@@ -319,6 +319,8 @@ export interface ServerSettings {
   allowLog4shell: boolean;
   /** Start it with no sandbox around it. Off by default. */
   allowUnsandboxed: boolean;
+  /** Let it connect to other devices on the same network. Off by default. */
+  allowHomeNetwork: boolean;
   /**
    * Whether a headless host starts this server when it starts.
    *
@@ -475,6 +477,11 @@ export interface Server {
    * whole sentences, or null when it can.
    */
   sandboxMissing: string | null;
+  /**
+   * Whether Geode can keep a server in its sandbox from the other devices on
+   * this network, which is what `allowHomeNetwork` turns off.
+   */
+  keepsFromHome: boolean;
   /**
    * Capabilities of this server rather than of its kind — a Fabric server with
    * Cardboard installed takes Bukkit plugins, which `ServerKindInfo` cannot say.

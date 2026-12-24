@@ -1307,8 +1307,20 @@ async fn spawn(
         ));
     }
 
-    let mut child = command
-        .spawn()
+    #[cfg(target_os = "linux")]
+    let started = if !sandboxed || server.settings.allow_home_network {
+        command.spawn()
+    } else if crate::sandbox::home::possible() {
+        crate::sandbox::home::spawn(&mut command, refused_at_home(sink, &server.id))
+    } else {
+        let why = "This Linux cannot keep a server from the other devices on your network, so \
+                   this one can reach them.";
+        super::schedule::announce(sink, &server.id, why.into());
+        command.spawn()
+    };
+    #[cfg(not(target_os = "linux"))]
+    let started = command.spawn();
+    let mut child = started
         .map_err(|e| Error::msg(format!("could not start Java at {}: {e}", java.display())))?;
 
     let pid = child.id().unwrap_or(0);
@@ -1427,6 +1439,23 @@ async fn spawn(
     });
 
     Ok(pid)
+}
+
+/// Say in the console which device at home a server was kept from. Somebody
+/// whose database is there has to learn why it does not answer.
+#[cfg(target_os = "linux")]
+fn refused_at_home(sink: &EventSink, id: &str) -> impl Fn(std::net::SocketAddr) + Send + Sync {
+    let (sink, id) = (sink.clone(), id.to_string());
+    move |to| {
+        super::schedule::announce(
+            &sink,
+            &id,
+            format!(
+                "Kept this server from connecting to {to}, another device on your network. If it \
+                 needs that, allow it in this server's Settings, under Sandbox."
+            ),
+        );
+    }
 }
 
 /// Say in the console that a server left these files and players do not get

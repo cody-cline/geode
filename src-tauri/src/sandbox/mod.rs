@@ -4,7 +4,8 @@
 //! plugin in it. Run plainly, whoever breaks into one has everything the
 //! person running it has. Run through here it has its own folder, the system's
 //! programs to read, and nothing else: no home folder, no other server, no
-//! account. The network is not limited, because a server is made of it.
+//! account. The network stays, because a server is made of it. On Linux
+//! `home.rs` can take the one thing out of it that a server rarely needs.
 //!
 //! On Linux that is bubblewrap, which is what Flatpak is built on. It gives a
 //! program a filesystem holding only what is named here, so a path nobody
@@ -272,6 +273,9 @@ pub fn helper() {
     #[cfg(windows)]
     system::helper();
 }
+
+#[cfg(target_os = "linux")]
+pub mod home;
 
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]

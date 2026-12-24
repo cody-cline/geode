@@ -305,6 +305,10 @@ pub struct ServerSettings {
     /// Start it with no sandbox around it, on the whole computer as whoever
     /// runs Geode. For somebody who has read the warning, like the one above.
     pub allow_unsandboxed: bool,
+    /// Let it open connections to other devices on the same network, such as a
+    /// database, from inside its sandbox. Without this only players there can
+    /// connect to it. See `sandbox/home.rs`.
+    pub allow_home_network: bool,
     /// Start this server when a headless host starts.
     ///
     /// Off by default, and asked for rather than inferred: a host that
@@ -332,6 +336,7 @@ impl Default for ServerSettings {
             read_commands: true,
             allow_log4shell: false,
             allow_unsandboxed: false,
+            allow_home_network: false,
             start_with_host: false,
         }
     }
@@ -342,8 +347,19 @@ impl ServerSettings {
     /// The same rule as [`crate::instance::InstanceOverrides::needs_a_yes`],
     /// and a server has no command of its own to ask about.
     pub fn needs_a_yes(&self, new: &Self) -> Option<String> {
-        (new.allow_unsandboxed && !self.allow_unsandboxed)
-            .then(|| crate::instance::without_a_sandbox("server"))
+        let mut asks = Vec::new();
+        if new.allow_unsandboxed && !self.allow_unsandboxed {
+            asks.push(crate::instance::without_a_sandbox("server"));
+        }
+        if new.allow_home_network && !self.allow_home_network {
+            asks.push(
+                "This server could connect to the other devices on your network. Anybody who \
+                 breaks into it could then go on to your router and your other computers. Only do \
+                 this if it needs one of them, such as a database or another server."
+                    .into(),
+            );
+        }
+        (!asks.is_empty()).then(|| asks.join("\n\n"))
     }
 }
 
@@ -1442,7 +1458,7 @@ mod tests {
     }
 
     #[test]
-    fn only_taking_a_servers_sandbox_away_needs_a_yes() {
+    fn only_loosening_a_servers_sandbox_needs_a_yes() {
         let kept = ServerSettings::default();
         let off = ServerSettings { allow_unsandboxed: true, ..kept.clone() };
         let more = ServerSettings { memory_mb: 8192, ..off.clone() };
@@ -1450,6 +1466,9 @@ mod tests {
         assert!(kept.needs_a_yes(&off).unwrap().contains("without a sandbox"));
         assert_eq!(off.needs_a_yes(&kept), None);
         assert_eq!(off.needs_a_yes(&more), None);
+        let home = ServerSettings { allow_home_network: true, ..kept.clone() };
+        assert!(kept.needs_a_yes(&home).unwrap().contains("other devices on your network"));
+        assert_eq!(home.needs_a_yes(&kept), None);
         assert_eq!(kept.needs_a_yes(&ServerSettings { memory_mb: 8192, ..kept.clone() }), None);
     }
 

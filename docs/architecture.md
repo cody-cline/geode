@@ -51,7 +51,7 @@ Everything else is built on these, so read them before anything else.
 | `paths.rs` | The on-disk layout, and the only place that knows it. `GEODE_HOME` overrides the root. Also `maven_relative_path` (Maven coordinate → shared library path, refused when it would leave the store), `is_one_name` (what every id is held to) and `is_safe_relative`, used when extracting archives Geode did not create and on every library path a manifest names. |
 | `error.rs` | One `Error` enum (thiserror) and `Result<T>`. Variants carry user-facing sentences, including domain cases like "this Microsoft account does not own Minecraft: Java Edition" and `Cancelled`. |
 | `net.rs` | The shared `reqwest` client, the `Download` builder (URL, hashes, size, label), and `Progress` — the handle that reports stages and increments, and carries the cancel flag (`check_cancelled`). `Progress::silent` reports nowhere, which is what tests use. |
-| `sandbox/` | Running somebody else's program where it reaches only what a `Reach` names. On Linux that is bubblewrap, with Landlock and a seccomp filter for the two things it cannot do: shut out the unix sockets that are in no folder, and forbid making symbolic links. On Windows it is a container like the ones apps from the store run in, made without an administrator by Geode started a second time; on macOS it is `sandbox-exec`. The comment at the top of each file says what it can and cannot keep in. `java` is the way in for a server and for every tool that makes one (BuildTools on Linux only). It also cuts the environment down (`childenv.rs`), and on Windows has the probe tell Java what it may not look up in there. The network is not limited, so whatever listens on this computer's localhost can still be reached, except on Windows. |
+| `sandbox/` | Running somebody else's program where it reaches only what a `Reach` names. On Linux that is bubblewrap, with Landlock and a seccomp filter for the two things it cannot do: shut out the unix sockets that are in no folder, and forbid making symbolic links. On Windows it is a container like the ones apps from the store run in, made without an administrator by Geode started a second time; on macOS it is `sandbox-exec`. The comment at the top of each file says what it can and cannot keep in. `java` is the way in for a server and for every tool that makes one (BuildTools on Linux only). It also cuts the environment down (`childenv.rs`), and on Windows has the probe tell Java what it may not look up in there. The network is not limited, so whatever listens on this computer's localhost can still be reached, except on Windows. On Linux one thing is taken out of it for a running server: a TCP connection to another device at home, until `allow_home_network` is on (`sandbox/home.rs`). UDP is not, because to Linux a packet to such a device looks like an answer to somebody playing there. |
 | `events.rs` | The `Events` trait and `EventSink`. The library is meant to emit here rather than to a Tauri handle, "so the same events go to a WebSocket instead" when running headless — see the caveat below. Includes a `Recorder` sink for tests. |
 | `desktop.rs` | The desktop app's `EventSink`: one adapter, and the only part of the crate allowed to know a window exists. Also `ask`, the system dialog a save waits for when it would set a launch command or take a sandbox away. |
 | `deeplink.rs` | Getting a `geode://join` link into the app, whichever of three ways the OS delivers it. Holds the one `#[tauri::command]` that lives outside `commands.rs`, `take_pending_join`. |
@@ -156,7 +156,8 @@ library with no webview in its dependency tree at all.
     decided from Geode's own environment.
 
   What it does not stop: the network, and the session the game was handed to
-  sign in with. On an X11 desktop any
+  sign in with. Other devices at home are not kept from a game as they are from
+  a server, because joining one of them is what it does. On an X11 desktop any
   program can read what is typed into the others and type for them. Under
   Wayland the same holds only among programs that still use X11, and that is
   every Minecraft before 26.3, the first that prefers Wayland by itself, and
@@ -169,7 +170,7 @@ library with no webview in its dependency tree at all.
   strangers.
   `needs_a_yes`, on an instance's settings and on a server's, says what to ask
   before a hook is set or changed, a sandbox is turned off, or the microphone
-  is opened to what is in one, and the app asks
+  or the devices at home are opened to what is in one, and the app asks
   it in a system dialog the window cannot answer (`desktop.rs`). Without a yes
   nothing in that save is written. `geoded` has no window and does not ask:
   whoever holds its token may change this. Not working in there: links in chat

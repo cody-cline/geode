@@ -158,7 +158,7 @@ socket unmangled) and `curseforge_fingerprints.rs` (24 that pin what a
 fingerprint lookup puts on the wire).
 All six serve themselves from a
 `TcpListener` on localhost or a scratch directory; none reaches a real API. The
-sixteen `live_*` files hold 107 tests, all but one `#[ignore]`d (`live_launch.rs`
+sixteen `live_*` files hold 109 tests, all but one `#[ignore]`d (`live_launch.rs`
 has an offline one, for how it judges a log) because
 they hit real upstream APIs or stand a real server up, and they exist because the parts
 most likely to break are the ones nobody here controls.
@@ -238,9 +238,11 @@ it that way when adding fields.
 real start needs it.** A server, an installer, BuildTools and a Forge processor
 all go through `sandbox::java`; a test in `childenv.rs` reads the three files
 that start them. Each has its own folder, its Java and the network, which is
-not limited. When something does not work in there, find the one path it lacks,
-and never open the folder around it: `servers/<id>/` holds `share.json`, which
-is why the probe has a `probe/` of its own to write in. Nothing inside can make
+not limited, except that on Linux a running server opens no connection to
+another device at home (`sandbox/home.rs`). When something does not work in
+there, find the one path it lacks, and never open the folder around it:
+`servers/<id>/` holds `share.json`, which is why the probe has a `probe/` of its
+own to write in. Nothing inside can make
 a symbolic link, and Geode leans on that, because it goes through `run/` from
 outside. A link in there was made by a person, so it is followed. `sandbox/` has
 a file for each system, and `tests/sandbox.rs` tries to get out of all three; a
@@ -252,7 +254,8 @@ proxy has no sandbox on Windows (`ServerKind::sandbox_missing`), and BuildTools
 has one on Linux only (`server/install.rs`). A computer
 that cannot sandbox still starts the server, and says so on its page and in its
 console. The off switch, `allow_unsandboxed`, is never set by a pack or a
-transfer, and neither is `allow_microphone` on an instance.
+transfer, and neither are the two that open a little: `allow_home_network` on a
+server and `allow_microphone` on an instance.
 
 **A pack somebody else made is opened by another process.** `geode read-pack`,
 which `instance/pack_reader.rs` starts, has the one file to read, nowhere to

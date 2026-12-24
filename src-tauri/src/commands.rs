@@ -2021,6 +2021,9 @@ pub struct ServerView {
     /// Why this computer cannot sandbox this server and what to do about it,
     /// or `None` when it can. Whether it wants a sandbox is in its settings.
     pub sandbox_missing: Option<&'static str>,
+    /// Whether Geode can keep a server in its sandbox from the other devices on
+    /// this network, which is what `allow_home_network` turns off.
+    pub keeps_from_home: bool,
     /// Absolute paths to the uploaded images, resolved the same way an
     /// instance's are.
     pub icon_path: Option<String>,
@@ -2047,6 +2050,10 @@ async fn server_view(mut server: crate::server::Server, state: &AppState) -> Ser
         banner_path: media_path(&media, &server.banner),
         content_count: crate::server::content_count(&state.paths, &server.id).await,
         sandbox_missing: server.kind.sandbox_missing().await,
+        #[cfg(target_os = "linux")]
+        keeps_from_home: crate::sandbox::home::possible(),
+        #[cfg(not(target_os = "linux"))]
+        keeps_from_home: false,
         running: state.servers.is_running(&server.id),
         takes_plugins: server.takes_plugins(),
         takes_mods: server.takes_mods(),

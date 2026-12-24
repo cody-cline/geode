@@ -344,3 +344,113 @@ async fn fabric_1_21_1() {
 async fn neoforge_1_21_1() {
     a_server_keeps_to_itself(ServerKind::NeoForge, "1.21.1").await;
 }
+
+/// A house with two computers in it, neither of them real: this test starts
+/// again in a network of its own, with another one beside it that listens.
+const HOUSE: &str = r#"
+ip link set lo up
+unshare --net sleep 300 & other=$!
+while [ "$(readlink /proc/$other/ns/net)" = "$(readlink /proc/$$/ns/net)" ]; do sleep 0.1; done
+ip link add here type veth peer name there netns $other
+ip addr add 192.168.77.2/24 dev here && ip link set here up
+nsenter --net --target $other sh -c '
+    ip link set lo up && ip addr add 192.168.77.9/24 dev there && ip link set there up'
+GEODE_TEST_OTHER=$other exec "$0" --ignored --exact --nocapture in_the_house
+"#;
+
+#[test]
+#[ignore = "makes a network of its own, which not every computer allows"]
+fn a_server_and_the_rest_of_the_house() {
+    let done = std::process::Command::new("unshare")
+        .args(["--user", "--map-root-user", "--net", "--pid", "--fork", "--mount-proc"])
+        .args(["--kill-child", "bash", "-c", HOUSE])
+        .arg(std::env::current_exe().unwrap())
+        .status()
+        .unwrap();
+    assert!(done.success());
+}
+
+/// The part of the one above that is in there. By itself it does nothing.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "run by a_server_and_the_rest_of_the_house"]
+async fn in_the_house() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Ok(other) = std::env::var("GEODE_TEST_OTHER") else { return };
+    assert_eq!(geode_lib::sandbox::unavailable().await, None);
+    assert!(geode_lib::sandbox::home::possible());
+    // The network drive.
+    let _drive = tokio::process::Command::new("nsenter")
+        .args(["--net", "--target", &other, "python3", "-m", "http.server", "8080"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    let paths = Paths { root: std::env::temp_dir().join(format!("geode-house-{}", std::process::id())) };
+    paths.ensure_all().await.unwrap();
+    let mut server =
+        server::create(&paths, "House".into(), ServerKind::Fabric, "1.21.1".into()).await.unwrap();
+    server.jar = "server.jar".into();
+    server.eula_accepted = true;
+    server.settings.read_commands = false;
+    server.settings.auto_restart = false;
+    let run = paths.server_run(&server.id);
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::write(run.join("server.jar"), "jar").unwrap();
+    std::fs::write(run.join("server.properties"), "server-port=25565\n").unwrap();
+    // It lets one player in, from the other computer, and tries to go back the
+    // way they came.
+    let java = paths.root.join("fake-java");
+    std::fs::write(
+        &java,
+        r#"#!/usr/bin/python3
+import socket
+listen = socket.create_server(("", 25565))
+print("ready", flush=True)
+player, (address, _) = listen.accept()
+print("joined from", address, player.recv(5).decode(), flush=True)
+player.sendall(b"world")
+try: socket.create_connection(("192.168.77.9", 8080), 5); print("reached the drive")
+except OSError as e: print("drive:", e.strerror)
+try: socket.create_connection(("192.168.77.2", 25565), 5); print("reached itself")
+except OSError as e: print("itself:", e.strerror)
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755)).unwrap();
+    server.settings.java_path = Some(java.display().to_string());
+
+    for (unsandboxed, allowed) in [(false, false), (false, true), (true, false)] {
+        server.settings.allow_unsandboxed = unsandboxed;
+        server.settings.allow_home_network = allowed;
+        server.save(&paths).await.unwrap();
+        let console = Arc::new(Console::default());
+        let sink: EventSink = console.clone();
+        let registry = ServerRegistry::default();
+        run::start(&sink, &paths, &net::client(), &registry, &server.id, None).await.unwrap();
+        until("the start", 20, &console, || console.has("ready")).await;
+        let player = std::process::Command::new("nsenter")
+            .args(["--net", "--target", &other, "python3", "-c"])
+            .arg(
+                "import socket; s = socket.create_connection(('192.168.77.2', 25565), 5)\n\
+                 s.sendall(b'hello'); print(s.recv(5).decode())",
+            )
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&player.stdout), "world\n");
+        until("the end", 20, &console, || !registry.is_running(&server.id)).await;
+        println!("== sandboxed: {}, allowed: {allowed}", !unsandboxed);
+        console.0.lock().unwrap().iter().for_each(|line| println!("{line}"));
+
+        assert!(console.has("joined from 192.168.77.9 hello"));
+        assert!(console.has("reached itself"));
+        let kept = !unsandboxed && !allowed;
+        assert_eq!(console.has("reached the drive"), !kept);
+        assert_eq!(console.has("drive: No route to host"), kept);
+        assert_eq!(console.has("Kept this server from connecting to 192.168.77.9:8080"), kept);
+    }
+    let _ = std::fs::remove_dir_all(&paths.root);
+}

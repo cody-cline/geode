@@ -19,6 +19,7 @@ export default function SandboxSetting({
   missing,
   allowed,
   onChange,
+  limitsNetwork,
   children,
 }: {
   what: "server" | "game";
@@ -26,6 +27,8 @@ export default function SandboxSetting({
   missing: string | null;
   allowed: boolean;
   onChange: (allowed: boolean) => void;
+  /** Whether `children` says what the network is limited to. */
+  limitsNetwork?: boolean;
   /** Anything more to say about this one. */
   children?: ReactNode;
 }) {
@@ -55,8 +58,9 @@ export default function SandboxSetting({
           <strong>Keep this {what} in a sandbox</strong>
           <span className={viewStyles.settingWhy}>
             It can use its own folder and nothing else of yours, so a bad mod or
-            somebody who breaks in cannot reach your files. The network is not
-            limited. Leave this on. Takes effect next start.
+            somebody who breaks in cannot reach your files.{" "}
+            {!limitsNetwork && "The network is not limited. "}
+            Leave this on. Takes effect next start.
           </span>
         </span>
       </label>
