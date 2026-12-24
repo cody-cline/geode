@@ -1,0 +1,17 @@
+prop difficulty=0
+server vanilla 1.21.1 25590
+join localhost:25590
+game A vanilla 1.21.1 boxed
+wait server 300 joined the game
+sleep 12
+run & C:\try\scripts\obs.ps1 boxed
+count A frames:
+bad A
+stop A
+join localhost:25590
+game F vanilla 1.21.1 free
+wait server 300 TesterF joined the game
+sleep 12
+run & C:\try\scripts\obs.ps1 free
+stop F
+stopserver

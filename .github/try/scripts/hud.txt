@@ -1,0 +1,17 @@
+prop difficulty=0
+server vanilla 1.21.1 25590
+join localhost:25590
+wrapper mangohud
+game A vanilla 1.21.1 boxed
+wait server 200 joined the game
+sleep 8
+run import -window root $OUT/boxed.png
+bad A
+stop A
+join localhost:25590
+wrapper mangohud
+game F vanilla 1.21.1 free
+wait server 200 TesterF joined the game
+sleep 8
+run import -window root $OUT/free.png
+stop F

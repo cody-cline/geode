@@ -53,7 +53,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { on: windows-2025, scripts: 'play-1.12.2-forge' }
+          - { on: windows-2025, scripts: 'obs' }
     runs-on: ${{ matrix.on }}
     timeout-minutes: 120
     env:
@@ -286,6 +286,24 @@ jobs:
           key: voicetry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: voicetry-${{ runner.os }}-${{ runner.arch }}-
       - run: cargo test --no-default-features --lib
+  maclib:
+    if: contains(github.event.head_commit.message, '[maclib]')
+    strategy: { fail-fast: false, matrix: { on: [macos-15-intel, macos-15] } }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            src-tauri/target
+          key: voicetry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: voicetry-${{ runner.os }}-${{ runner.arch }}-
+      - run: cargo test --no-default-features --lib
+      - run: cargo test --no-default-features --test sandbox -- --test-threads=1
   xbox:
     if: contains(github.event.head_commit.message, '[xbox]')
     runs-on: windows-11-arm
