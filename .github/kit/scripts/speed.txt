@@ -2,6 +2,7 @@
 memory 2048
 prop level-type=minecraft\:normal
 prop difficulty=0
+prop server-ip=127.0.0.1
 server fabric 1.21.1 25590 fabric-api
 option guiScale:2
 option renderDistance:10

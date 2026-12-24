@@ -708,9 +708,10 @@ mod hands {
     pub fn front() -> String {
         let it = window();
         unsafe {
-            // Windows lets the one that was typed at last bring a window to the front.
-            press(VK_MENU, true);
-            press(VK_MENU, false);
+            // Windows lets the one with the last input bring a window to the front,
+            // and that can be a mouse that does nothing.
+            let nothing = INPUT { r#type: INPUT_MOUSE, ..std::mem::zeroed() };
+            SendInput(1, &nothing, size_of::<INPUT>() as i32);
             SetForegroundWindow(it);
             std::thread::sleep(std::time::Duration::from_millis(300));
             format!("in front {} {}", GetForegroundWindow() == it, rect())
@@ -733,6 +734,15 @@ mod hands {
             (r.right, r.bottom)
         }
     }
+    /// Nothing is typed or clicked in a window that is not the game's: it could
+    /// be a question that is for the owner of this computer.
+    fn ours() -> bool {
+        let ours = unsafe { GetForegroundWindow() } == window();
+        if !ours {
+            println!("         another window is in front, so nothing was pressed");
+        }
+        ours
+    }
     unsafe fn press(vk: u16, down: bool) {
         unsafe {
             let scan = MapVirtualKeyW(vk as u32, 0) as u8;
@@ -740,6 +750,9 @@ mod hands {
         }
     }
     pub fn key(name: &str, down: Option<bool>) {
+        if down != Some(false) && !ours() {
+            return;
+        }
         let vk = match name {
             "esc" => VK_ESCAPE,
             "enter" => VK_RETURN,
@@ -761,6 +774,9 @@ mod hands {
         }
     }
     pub fn text(what: &str) {
+        if !ours() {
+            return;
+        }
         for unit in what.encode_utf16() {
             for flags in [KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP] {
                 let mut one: INPUT = unsafe { std::mem::zeroed() };
@@ -772,9 +788,15 @@ mod hands {
         }
     }
     pub fn shift(x: i32, y: i32) {
+        if unsafe { GetForegroundWindow() } != window() {
+            return;
+        }
         unsafe { mouse_event(MOUSEEVENTF_MOVE, x, y, 0, 0) };
     }
     pub fn click(x: i32, y: i32) {
+        if !ours() {
+            return;
+        }
         unsafe {
             let mut p = POINT { x, y };
             ClientToScreen(window(), &mut p);

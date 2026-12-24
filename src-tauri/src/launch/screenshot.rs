@@ -167,7 +167,7 @@ mod tests {
         for (at, what) in [
             (shots.join("2026-12-24_14.09.33.png"), picture()),
             (shots.join("2026-12-24_14.09.33_1.png"), picture()),
-            (shots.join("old/CON.png"), picture()),
+            (shots.join("old/autorun.png"), picture()),
             (shots.join("huge.png"), huge),
             (shots.join("evil.png"), b"#!/bin/sh\ntrue".to_vec()),
             (shots.join("evil.desktop"), b"[Desktop Entry]\nExec=true".to_vec()),
@@ -182,7 +182,7 @@ mod tests {
         for (asked, called) in [
             (url(shots.join("2026-12-24_14.09.33.png")), "2026-12-24_14.09.33.png"),
             (shots.join("2026-12-24_14.09.33_1.png").display().to_string(), "2026-12-24_14.09.33_1.png"),
-            ("screenshots/old/CON.png".into(), "screenshot.png"),
+            ("screenshots/old/autorun.png".into(), "screenshot.png"),
         ] {
             let made = copy(&asked).unwrap_or_else(|| panic!("{asked}"));
             assert_eq!(made, copies.join(called));

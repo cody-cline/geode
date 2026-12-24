@@ -53,7 +53,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { on: windows-2025, scripts: 'obs' }
+          - { on: windows-2022, scripts: 'copy-narrate' }
+          - { on: windows-2022, scripts: 'pads', pads: 'dualshock' }
     runs-on: ${{ matrix.on }}
     timeout-minutes: 120
     env:
@@ -86,7 +87,8 @@ jobs:
           retention-days: 3
   kit:
     if: contains(github.event.head_commit.message, '[kit]')
-    runs-on: windows-2025
+    strategy: { fail-fast: false, matrix: { on: [windows-2022, windows-2025] } }
+    runs-on: ${{ matrix.on }}
     timeout-minutes: 120
     env:
       RUSTFLAGS: -C target-feature=+crt-static
@@ -109,7 +111,7 @@ jobs:
           Get-ChildItem C:\kit\*.cmd | ForEach-Object { Set-Content $_.FullName (Get-Content $_.FullName) }
           Get-ChildItem C:\kit -Recurse -File | Get-FileHash | Format-Table Hash, Path -AutoSize | Out-String -Width 200
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: geode-kit, path: 'C:\kit', retention-days: 7 }
+        with: { name: 'geode-kit-${{ matrix.on }}', path: 'C:\kit', retention-days: 7 }
       - uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925
         continue-on-error: true
       - shell: pwsh
@@ -117,7 +119,7 @@ jobs:
         run: ..\.github\try\kitrun.ps1
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: kit-shots, path: 'C:\shots', retention-days: 3 }
+        with: { name: 'kit-shots-${{ matrix.on }}', path: 'C:\shots', retention-days: 3 }
   reads:
     if: contains(github.event.head_commit.message, '[reads]')
     runs-on: windows-2025
@@ -270,7 +272,8 @@ jobs:
         with: { name: macapp-shots, path: '/tmp/try/shots', retention-days: 3 }
   winlib:
     if: contains(github.event.head_commit.message, '[winlib]')
-    runs-on: windows-2025
+    strategy: { fail-fast: false, matrix: { on: [windows-2022, windows-2025] } }
+    runs-on: ${{ matrix.on }}
     timeout-minutes: 45
     env:
       RUSTFLAGS: -C target-feature=+crt-static
@@ -286,6 +289,7 @@ jobs:
           key: voicetry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: voicetry-${{ runner.os }}-${{ runner.arch }}-
       - run: cargo test --no-default-features --lib
+      - run: cargo test --no-default-features --test sandbox -- --test-threads=1
   maclib:
     if: contains(github.event.head_commit.message, '[maclib]')
     strategy: { fail-fast: false, matrix: { on: [macos-15-intel, macos-15] } }

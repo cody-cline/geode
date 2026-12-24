@@ -62,11 +62,13 @@ function Play([string]$script, [string]$called) {
   if (-not $over) { $short.Add("FAIL  ${called}: the test did not get to its end") }
 }
 if ($What -eq 'play') { Play 'play' 'by hand' } else {
+  # Everything in these is only for this computer, so Windows has nothing to ask.
+  Play 'voice' '1.21.1 with voice chat and Controlify'; Play 'newest' 'the newest, 26.4.1'; Play 'old' '1.12.2 with Forge'; Play 'speed' 'how fast'
+  # The last, because it does open ports to others, and the question stays in front.
   Say ''; Say '######## the sandbox itself'
   $env:GEODE_TEST_SERVER_PORT = $port
   & "$here\sandbox-test.exe" 2>&1 | ForEach-Object { Say "$_" }
   $short.Add("$(if ($LASTEXITCODE -eq 0) { 'PASS' } else { 'FAIL' })  the sandbox itself: a program in it finds no way out")
-  Play 'voice' '1.21.1 with voice chat and Controlify'; Play 'newest' 'the newest, 26.4.1'; Play 'old' '1.12.2 with Forge'; Play 'speed' 'how fast'
 }
 
 Say ''; Say '######## what is left behind'
@@ -77,6 +79,7 @@ Say "the folder with the downloads: $(if (Test-Path $work) { 'still there' } els
 Say "sandboxes left: $(@(Get-ChildItem "$env:LOCALAPPDATA\Packages" -Filter 'geode.*' -ErrorAction SilentlyContinue).Count)"
 $key = Get-Item HKCU:\Software\Geode\Sandboxes -ErrorAction SilentlyContinue
 Say "names left in the registry: $(if ($key) { @($key.GetValueNames()).Count + @($key.GetSubKeyNames()).Count } else { 0 })"
+Say "rules the firewall has for programs that were in it: $(@(Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue | Where-Object Program -like "$here*").Count)"
 [void][Kit.Awake]::SetThreadExecutionState([uint32]'0x80000000')
 
 $bad = @($short | Where-Object { $_ -like 'FAIL*' }).Count
