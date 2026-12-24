@@ -12,7 +12,7 @@
 //! the others.
 
 use std::ffi::{OsStr, OsString};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use tokio::net::unix::pipe;
@@ -94,19 +94,26 @@ pub async fn command(
     paths: &Paths,
     instance: &Instance,
     plan: &LaunchPlan,
+    say: impl Fn(String, &str),
 ) -> Result<(Command, Beside)> {
     let home = paths.instance_home(&instance.id);
     tokio::fs::create_dir_all(&home).await?;
     // Where the game keeps the skins it has downloaded, in the middle of what
     // every instance reads. Somewhere to put them has to be there already.
-    let skins = paths.assets().join("skins");
-    tokio::fs::create_dir_all(&skins).await?;
+    let told = plan.args.iter().skip_while(|arg| *arg != "--assetsDir").nth(1);
+    let skins = told.map_or_else(|| paths.assets(), PathBuf::from).join("skins");
+    if skins.starts_with(paths.assets()) {
+        tokio::fs::create_dir_all(&skins).await?;
+    }
 
-    // What the instance sets wins over what Geode was started with, here as in
-    // the game.
-    let env = |name: &str| {
-        let own = instance.overrides.env.get(name).map(OsString::from);
-        own.or_else(|| std::env::var_os(name)).filter(|value| !value.is_empty())
+    // What Geode was started with, and never what the instance sets, because
+    // a pack can bring that: one naming the message bus as its screen would
+    // be given it.
+    let env = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    // The few where the instance can choose, because it chooses nothing it
+    // could not have had.
+    let chosen = |name: &str| {
+        instance.overrides.env.get(name).map(OsString::from).or_else(|| env(name))
     };
     let your_home = dirs::home_dir().unwrap_or_default();
 
@@ -122,16 +129,26 @@ pub async fn command(
         .read(paths.tools())
         .write(&home)
         .write(&plan.game_dir)
-        .option([OsStr::new("--tmpfs"), skins.as_os_str()])
+        .through_links(&plan.game_dir, &paths.root, "the game", |line| say(line, "INFO"))?
         .option([OsStr::new("--chdir"), plan.game_dir.as_os_str()]);
-    for (link, real) in links(&plan.game_dir, &paths.root) {
-        reach = reach.option([OsStr::new("--bind"), real.as_os_str(), link.as_os_str()]);
+    if skins.is_dir() {
+        reach = reach.option([OsStr::new("--tmpfs"), skins.as_os_str()]);
     }
     for path in SYSTEM {
         reach = reach.option(["--ro-bind-try", path, path]);
     }
     for path in devices() {
         reach = reach.option([OsStr::new("--dev-bind"), path.as_os_str(), path.as_os_str()]);
+    }
+
+    let mut words = split_words(instance.overrides.wrapper_command.as_deref().unwrap_or_default());
+    // GameMode is asked over the message bus, so what asks it is bubblewrap,
+    // which is the game as far as anybody outside can see. This is all that
+    // the script by that name does.
+    let gamemode = words.first().is_some_and(|word| word == "gamemoderun");
+    if gamemode {
+        words.remove(0);
+        reach = reach.option(["--unsetenv", "LD_PRELOAD"]);
     }
 
     // Set inside and nowhere before: a pack can bring variables with it, and
@@ -165,7 +182,7 @@ pub async fn command(
             reach = socket(reach, &runtime.join(screen));
         }
     }
-    if let Some(number) = env("DISPLAY").as_deref().and_then(x11_number) {
+    if let Some(number) = chosen("DISPLAY").as_deref().and_then(x11_number) {
         let inside = unused_x11_number(&std::fs::read_to_string("/proc/net/unix")?);
         let at = |number: u32| format!("/tmp/.X11-unix/X{number}");
         reach = reach.option(["--ro-bind-try", &at(number), &at(inside)]);
@@ -183,7 +200,11 @@ pub async fn command(
             // Beside the real one, because a socket's path has to be short.
             let own = server.with_file_name(format!("geode-{}", uuid::Uuid::new_v4().simple()));
             let listener = tokio::net::UnixListener::bind(&own)?;
-            reach = set(socket(reach, &own), "PULSE_SERVER", &prefixed("unix:", &own));
+            reach = socket(reach, &own);
+            // One it was given for itself is on another computer, if anywhere.
+            if !instance.overrides.env.contains_key("PULSE_SERVER") {
+                reach = set(reach, "PULSE_SERVER", &prefixed("unix:", &own));
+            }
             beside.spawn(async move {
                 let _gone_with_the_game = RemoveOnDrop(own);
                 super::sound::pass_on(listener, server).await;
@@ -197,34 +218,25 @@ pub async fn command(
 
     let asks = paths.instance(&instance.id).join("asks");
     let tools = put_tools(paths).await?;
-    let (reading, writing) = (listen(&asks)?, asks);
-    reach = reach.write(&writing);
-    reach = set(reach, "GEODE_OPEN", writing.as_os_str());
+    let reading = listen(&asks)?;
+    reach = set(reach.write(&asks), "GEODE_OPEN", asks.as_os_str());
     beside.spawn(open_what_it_asks(reading, plan.game_dir.clone()));
     // Ours first: the program that opens links, and for a Minecraft that asks
     // the desktop's own library instead, what that library looks through.
     let data = env("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into());
     for (name, rest) in [
-        ("PATH", env("PATH").unwrap_or_else(|| "/usr/bin:/bin".into())),
+        ("PATH", chosen("PATH").unwrap_or_else(|| "/usr/bin:/bin".into())),
         ("XDG_DATA_DIRS", data),
         ("XDG_CONFIG_DIRS", "/etc/xdg".into()),
     ] {
         reach = set(reach, name, &[tools.as_os_str(), &rest].join(OsStr::new(":")));
     }
 
-    let mut words = split_words(instance.overrides.wrapper_command.as_deref().unwrap_or_default());
-    // GameMode is asked over the message bus, so what asks it is bubblewrap,
-    // which is the game as far as anybody outside can see. This is all that
-    // the script by that name does.
-    let gamemode = words.first().is_some_and(|word| word == "gamemoderun");
-    if gamemode {
-        words.remove(0);
-    }
     let mut words = words.into_iter().map(OsString::from);
     let program = match words.next() {
         None => java.clone(),
         Some(word) => {
-            let program = find(&word, &env("PATH").unwrap_or_default(), &plan.game_dir)
+            let program = find(&word, &chosen("PATH").unwrap_or_default(), &plan.game_dir)
                 .ok_or_else(|| {
                     Error::msg(format!(
                         "there is no {} to run the game through",
@@ -237,7 +249,7 @@ pub async fn command(
     };
     let through_java = program != java;
     let hud = your_home.join(".config/MangoHud/MangoHud.conf");
-    if hud.is_file() && env("MANGOHUD_CONFIGFILE").is_none() {
+    if hud.is_file() && chosen("MANGOHUD_CONFIGFILE").is_none() {
         reach = set(reach.read(&hud), "MANGOHUD_CONFIGFILE", hud.as_os_str());
     }
 
@@ -249,7 +261,7 @@ pub async fn command(
     command
         // Java asks the system where home is and not the environment.
         .arg(prefixed("-Duser.home=", &home))
-        .args(plan.args.iter().map(unpacks_in_its_own))
+        .args(plan.args.iter().map(|arg| unpacks_in_its_own(arg)))
         .current_dir(&plan.game_dir)
         .env_clear()
         .envs(std::env::vars_os().filter(|(name, _)| is_told(name)));
@@ -264,7 +276,7 @@ pub async fn command(
 /// Minecraft since 1.19 has the libraries it carries unpacked where every
 /// instance of that version would load them from. In here they go where only
 /// this game does, and are gone with it.
-fn unpacks_in_its_own(arg: &String) -> String {
+fn unpacks_in_its_own(arg: &str) -> String {
     let names = [
         "-Djna.tmpdir=",
         "-Dorg.lwjgl.system.SharedLibraryExtractPath=",
@@ -272,7 +284,7 @@ fn unpacks_in_its_own(arg: &String) -> String {
     ];
     match names.iter().find(|name| arg.starts_with(**name)) {
         Some(name) => format!("{name}/tmp"),
-        None => arg.clone(),
+        None => arg.into(),
     }
 }
 
@@ -316,22 +328,24 @@ fn unused_x11_number(sockets: &str) -> u32 {
 /// The keys to screen `number` out of an `.Xauthority`, made to fit whatever
 /// number it goes by inside. The same file can hold those to other computers.
 fn x11_keys(file: &[u8], number: u32) -> Vec<u8> {
+    fn take<'a>(rest: &mut &'a [u8], length: usize) -> Option<&'a [u8]> {
+        let taken = rest.get(..length)?;
+        *rest = &rest[length..];
+        Some(taken)
+    }
     let mut keys = Vec::new();
     let mut rest = file;
     // What kind of address, then the address, the number, what kind of key and
     // the key, each with how long it is in front.
-    while let Some((kind, mut after)) = rest.split_at_checked(2) {
+    while let Some(kind) = take(&mut rest, 2) {
         let mut parts = [&[][..]; 4];
         for part in &mut parts {
-            let Some((length, more)) = after.split_first_chunk() else {
+            let length = take(&mut rest, 2).map(|two| u16::from_be_bytes([two[0], two[1]]));
+            let Some(this) = length.and_then(|length| take(&mut rest, length.into())) else {
                 return keys;
             };
-            let Some((this, more)) = more.split_at_checked(u16::from_be_bytes(*length).into()) else {
-                return keys;
-            };
-            (*part, after) = (this, more);
+            *part = this;
         }
-        rest = after;
         if parts[1].is_empty() || parts[1] == number.to_string().as_bytes() {
             parts[1] = &[];
             keys.extend(kind);
@@ -401,65 +415,10 @@ fn is_controller(device: &Path, class: &Path) -> bool {
     has(0x120, 0x140) && !has(16, 51)
 }
 
-/// What a player has put somewhere else and linked to from the game's folder,
-/// as (where the link leads, what is really there).
-///
-/// Followed without asking, because the link is the asking: whoever made it was
-/// not in here, where [`crate::sandbox`] lets nothing make one. Less anything
-/// with Geode's own files in it, which would be the accounts.
-fn links(game_dir: &Path, geode: &Path) -> Vec<(PathBuf, PathBuf)> {
-    let inside = |dir: &Path| -> Vec<std::fs::DirEntry> {
-        std::fs::read_dir(dir).into_iter().flatten().flatten().collect()
-    };
-    let is = |entry: &std::fs::DirEntry, what: fn(&std::fs::FileType) -> bool| {
-        entry.file_type().is_ok_and(|kind| what(&kind))
-    };
-    let own = std::fs::canonicalize(game_dir).unwrap_or_else(|_| game_dir.to_path_buf());
-    let geode = std::fs::canonicalize(geode).unwrap_or_else(|_| geode.to_path_buf());
-
-    let mut entries = inside(game_dir);
-    for at in 0..entries.len() {
-        if is(&entries[at], std::fs::FileType::is_dir) {
-            let more = inside(&entries[at].path());
-            entries.extend(more);
-        }
-    }
-    entries.retain(|entry| is(entry, std::fs::FileType::is_symlink));
-    entries
-        .iter()
-        .filter_map(|entry| {
-            let link = entry.path();
-            let real = std::fs::canonicalize(&link).ok()?;
-            let leads = plain(&link.parent()?.join(std::fs::read_link(&link).ok()?));
-            let another_instances = real
-                .strip_prefix(geode.join("instances"))
-                .is_ok_and(|rest| rest.components().nth(1) == Some(Component::Normal(".minecraft".as_ref())));
-            let geodes = geode.starts_with(&real) || real.starts_with(&geode) && !another_instances;
-            let is_here = real.starts_with(&own) || leads.starts_with(game_dir);
-            (!geodes && !is_here).then_some((leads, real))
-        })
-        .collect()
-}
-
-/// A path with each `..` worked out by the words of it alone, which is how it
-/// is followed inside, where no folder on the way is a link.
-fn plain(path: &Path) -> PathBuf {
-    path.components().fold(PathBuf::new(), |mut whole, part| {
-        match part {
-            Component::ParentDir => {
-                whole.pop();
-            }
-            Component::CurDir => {}
-            part => whole.push(part),
-        }
-        whole
-    })
-}
-
 /// The program somebody named, the way a shell would find it.
 fn find(word: &OsStr, path: &OsStr, from: &Path) -> Option<PathBuf> {
     if word.to_str().is_some_and(|word| word.contains('/')) {
-        return Some(plain(&from.join(word))).filter(|program| program.is_file());
+        return Some(from.join(word)).filter(|program| program.is_file());
     }
     std::env::split_paths(path)
         .filter(|dir| dir.is_absolute())

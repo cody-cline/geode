@@ -59,6 +59,8 @@ export interface InstanceOverrides {
   env?: Record<string, string>;
   /** Start a Minecraft that has Log4Shell without closing it. */
   allowLog4shell?: boolean | null;
+  /** Start the game with no sandbox around it. */
+  allowUnsandboxed?: boolean | null;
   /** A command to run the game through — `gamemoderun`, `mangohud`. */
   wrapperCommand?: string | null;
 }
@@ -113,6 +115,8 @@ export interface Instance {
    */
   iconPath: string | null;
   bannerPath: string | null;
+  /** Why this computer cannot sandbox a game, or null when it can. */
+  sandboxMissing: string | null;
   group?: string | null;
   notes: string;
   createdAt: number;

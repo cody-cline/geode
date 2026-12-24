@@ -3,6 +3,7 @@ import { Copy, Loader2, PackageOpen, Route, Trash2 } from "lucide-react";
 
 import ExportModal from "../../components/ExportModal";
 import ImageField from "../../components/ImageField";
+import GameSandboxSetting from "../../components/GameSandboxSetting";
 import Log4ShellSetting from "../../components/Log4ShellSetting";
 import Modal from "../../components/Modal";
 import ReplanModal from "../../components/ReplanModal";
@@ -56,6 +57,7 @@ const OVERRIDE_SECTION: Record<keyof InstanceOverrides, string> = {
   javaArgs: "Java & performance",
   javaPath: "Java & performance",
   allowLog4shell: "Java & performance",
+  allowUnsandboxed: "Java & performance",
   width: "Window",
   height: "Window",
   fullscreen: "Window",
@@ -626,6 +628,11 @@ export default function SettingsTab({ instance }: { instance: Instance }) {
               onChange={(allowed) => set("allowLog4shell", allowed || null)}
             />
           )}
+          <GameSandboxSetting
+            instance={instance}
+            allowed={overrides.allowUnsandboxed ?? false}
+            onChange={(allowed) => set("allowUnsandboxed", allowed || null)}
+          />
         </section>
 
         <section className={styles.section}>
@@ -702,9 +709,9 @@ export default function SettingsTab({ instance }: { instance: Instance }) {
             />
             <p className="hint">
               One <code>NAME=value</code> per line, set for the game and not
-              for Geode. Added to what Geode was started with, so the game
-              still gets the rest of your session. A line with no{" "}
-              <code>=</code> is ignored.
+              for Geode. Added to what Geode was started with, which in the
+              sandbox is only the part about your screen, sound, graphics and
+              language. A line with no <code>=</code> is ignored.
             </p>
           </div>
 
@@ -755,7 +762,9 @@ export default function SettingsTab({ instance }: { instance: Instance }) {
             />
           </div>
           <p className="hint">
-            Hooks run in the instance's game directory with your shell.
+            Hooks run in the instance's game directory with your shell, and
+            outside the sandbox. Do not run a file from the game's folder: a
+            mod could have changed it.
           </p>
         </section>
 

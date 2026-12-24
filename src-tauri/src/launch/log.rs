@@ -31,9 +31,9 @@ impl LogEntry {
     }
 
     /// Something Geode has to say about the game, among what the game says.
-    pub fn geode(instance_id: &str, message: String) -> Self {
+    pub fn geode(instance_id: &str, message: String, level: &str) -> Self {
         Self {
-            level: "WARN".into(),
+            level: level.into(),
             thread: Some("Geode".into()),
             ..Self::stderr(instance_id, message)
         }

@@ -459,13 +459,13 @@ pub async fn spawn(
     let mut beside = tokio::task::JoinSet::<()>::new();
     #[cfg(target_os = "linux")]
     if !instance.overrides.allow_unsandboxed.unwrap_or_default() {
+        let say = |line: String, level: &str| {
+            let line = log::LogEntry::geode(&instance.id, line, level);
+            events::emit(&Some(sink.clone()), "geode://log", &line);
+        };
         match sandbox_unavailable().await {
-            None => (command, beside) = sandbox::command(paths, instance, &plan).await?,
-            Some(why) => {
-                let said = format!("Starting with no sandbox. {why}");
-                let line = log::LogEntry::geode(&instance.id, said);
-                events::emit(&Some(sink.clone()), "geode://log", &line);
-            }
+            None => (command, beside) = sandbox::command(paths, instance, &plan, say).await?,
+            Some(why) => say(format!("Starting without a sandbox. {why}"), "WARN"),
         }
     }
     let program = command.as_std().get_program().to_os_string();
