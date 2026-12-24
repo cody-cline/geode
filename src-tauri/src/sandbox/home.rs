@@ -26,6 +26,9 @@ const AT_ONCE: usize = 256;
 /// How many refusals are told of. A program looking for devices tries them all.
 const TOLD_OF: usize = 10;
 
+/// What the thread is called that hears what one server asks.
+const LISTENING: &str = "home-network";
+
 /// The longest address there is, which is a unix socket's.
 const LONGEST: usize = 128;
 
@@ -63,7 +66,8 @@ pub fn spawn(
         scope.spawn(start).join()
     });
     let (child, asks) = started.map_err(|_| Error::other("it could not be started"))??;
-    std::thread::spawn(move || answer(Arc::new(asks), Arc::new(say)));
+    let listening = std::thread::Builder::new().name(LISTENING.into());
+    listening.spawn(move || answer(Arc::new(asks), Arc::new(say)))?;
     Ok(child)
 }
 
@@ -388,12 +392,24 @@ mod tests {
         if !possible() {
             return;
         }
-        let threads = || std::fs::read_dir("/proc/self/task").unwrap().count();
-        let before = threads();
         for _ in 0..20 {
             assert!(inside("print('x')").await.is_none_or(|(said, _)| said == "x\n"));
         }
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        assert!(threads() < before + 20, "{} threads, and {before} before", threads());
+        // The other tests in here start some too, and are over soon.
+        let listening = || {
+            let all = std::fs::read_dir("/proc/self/task").unwrap().flatten();
+            all.filter(|one| {
+                std::fs::read_to_string(one.path().join("comm"))
+                    .is_ok_and(|name| name.trim() == LISTENING)
+            })
+            .count()
+        };
+        for _ in 0..200 {
+            if listening() == 0 {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!("{} are still listening", listening());
     }
 }
