@@ -71,8 +71,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { on: windows-2022, scripts: 'pads-again pads-ct20', pads: dualshock }
-          - { on: windows-2025, scripts: 'drag-target' }
+          - { on: windows-2022, scripts: 'pads-again', pads: dualshock }
+          - { on: windows-2025, scripts: 'pads-again', pads: dualshock }
     runs-on: ${{ matrix.on }}
     timeout-minutes: 120
     env:

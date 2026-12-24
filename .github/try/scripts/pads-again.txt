@@ -23,14 +23,53 @@ echo pulled out
 run New-Item C:\vigem\pull.txt | Out-Null
 sleep 5
 say data get entity TesterNB Pos
+echo and in again
+run Remove-Item C:\vigem\pull.txt
+sleep 8
+say data get entity TesterNB Pos
+sleep 4
+say data get entity TesterNB Pos
+echo pulled out
+run New-Item C:\vigem\pull.txt | Out-Null
 sleep 5
 say data get entity TesterNB Pos
 echo and in again
 run Remove-Item C:\vigem\pull.txt
 sleep 8
 say data get entity TesterNB Pos
+sleep 4
+say data get entity TesterNB Pos
+echo pulled out
+run New-Item C:\vigem\pull.txt | Out-Null
+sleep 5
+say data get entity TesterNB Pos
+echo and in again
+run Remove-Item C:\vigem\pull.txt
 sleep 8
 say data get entity TesterNB Pos
+sleep 4
+say data get entity TesterNB Pos
+echo pulled out
+run New-Item C:\vigem\pull.txt | Out-Null
+sleep 5
+say data get entity TesterNB Pos
+echo and in again
+run Remove-Item C:\vigem\pull.txt
+sleep 8
+say data get entity TesterNB Pos
+sleep 4
+say data get entity TesterNB Pos
+echo pulled out
+run New-Item C:\vigem\pull.txt | Out-Null
+sleep 5
+say data get entity TesterNB Pos
+echo and in again
+run Remove-Item C:\vigem\pull.txt
+sleep 8
+say data get entity TesterNB Pos
+sleep 4
+say data get entity TesterNB Pos
+count NB PLUGGED
 count NB ontroller
 bad NB
 stop NB
