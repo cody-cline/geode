@@ -144,9 +144,9 @@ async fn killing_geode_takes_the_pack_host_with_it() {
 async fn a_geode_to_kill() {
     let (home, _) = a_home("to-kill").await;
     let host = Host::start(home.0.clone(), 0, None).await.unwrap();
-    println!("\nsharing on {}", host.local_addr.port());
     // Gone from the disk now, since nothing will run once it is killed.
     drop(home);
+    println!("\nsharing on {}", host.local_addr.port());
     tokio::time::sleep(Duration::from_secs(60)).await;
 }
 
