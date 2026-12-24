@@ -200,7 +200,7 @@ pub async fn install(
 
     progress.stage("Fetching installer", 1).await;
     let url = installer_url(flavor, mc_version, loader);
-    crate::net::fetch_one(client, &Download::new(url, installer_path.clone())).await?;
+    crate::net::fetch_one(client, &Download::new(url, installer_path.clone()).hash_beside()).await?;
     progress.advance(1, "installer").await;
 
     // Unpack in a blocking task: `zip` is synchronous and these archives run to
@@ -613,7 +613,9 @@ fn library_download(lib: &Library, paths: &Paths) -> Result<Option<Download>> {
         rel.to_string_lossy().replace('\\', "/")
     );
     Ok(Some(
-        Download::new(url, paths.libraries().join(rel)).label(lib.name.clone()),
+        Download::new(url, paths.libraries().join(rel))
+            .hash_beside()
+            .label(lib.name.clone()),
     ))
 }
 

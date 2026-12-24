@@ -242,6 +242,9 @@ pub struct Download {
     /// Some publishers checksum with SHA-256 instead — PaperMC does — and a
     /// hash we cannot check is a hash that protects nothing.
     pub sha256: Option<String>,
+    /// Ask for the hash a maven repository keeps beside the file, for one that
+    /// came with none.
+    pub hash_beside: bool,
     pub size: Option<u64>,
     /// Human-readable name shown in the progress detail line.
     pub label: String,
@@ -260,6 +263,7 @@ impl Download {
             dest,
             sha1: None,
             sha256: None,
+            hash_beside: false,
             size: None,
             label,
         }
@@ -277,6 +281,11 @@ impl Download {
 
     pub fn sha256(mut self, hash: Option<String>) -> Self {
         self.sha256 = hash;
+        self
+    }
+
+    pub fn hash_beside(mut self) -> Self {
+        self.hash_beside = true;
         self
     }
 
@@ -607,8 +616,66 @@ pub async fn fetch_one(client: &reqwest::Client, d: &Download) -> Result<()> {
     Err(last_err.unwrap_or_else(|| Error::msg("download failed")))
 }
 
+/// The SHA-256 in what GitHub's API says of a release file: `sha256:<hex>`.
+/// Files uploaded before GitHub kept one have none.
+pub fn github_sha256(digest: Option<String>) -> Option<String> {
+    digest?.strip_prefix("sha256:").map(str::to_string)
+}
+
+/// `d` with the hash its repository keeps beside `url`, when it keeps one.
+///
+/// Asked for as the file is fetched rather than when the list of files is
+/// drawn up, because that list is drawn up at every launch and a launch has to
+/// work offline.
+///
+/// It comes from the host the file does, so what it catches is a file damaged
+/// or swapped on the way or on a mirror. What stops somebody in the middle
+/// answering for the host itself is TLS, and [`unprotected`].
+async fn with_hash_beside(client: &reqwest::Client, d: &Download, url: &str) -> Result<Download> {
+    let mut d = d.clone();
+    for (kind, len) in [("sha256", 64), ("sha1", 40)] {
+        let resp = client.get(format!("{url}.{kind}")).send().await?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            continue;
+        }
+        let body = resp.error_for_status()?.text().await?;
+        let hash = body.split_whitespace().next().unwrap_or_default();
+        if hash.len() == len && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let hash = Some(hash.to_string());
+            return Ok(if kind == "sha256" { d.sha256(hash) } else { d.sha1(hash) });
+        }
+    }
+    d.hash_beside = false;
+    Ok(d)
+}
+
+/// Whether anybody between here and `url` could have written the answer.
+fn unprotected(url: &reqwest::Url) -> bool {
+    url.scheme() != "https"
+        && !matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
+}
+
 async fn try_fetch(client: &reqwest::Client, d: &Download, url: &str) -> Result<()> {
+    let known = d.sha1.is_some() || d.sha256.is_some();
+    let looked_up;
+    let d = if d.hash_beside && !known {
+        looked_up = with_hash_beside(client, d, url).await?;
+        &looked_up
+    } else {
+        d
+    };
     let resp = client.get(url).send().await?;
+    // `known` rather than what was just looked up: a hash that came over the
+    // same open line proves nothing. Both ends of a redirect are looked at,
+    // since either one unencrypted is enough to be handed another file.
+    let asked = reqwest::Url::parse(url).map_err(|e| Error::msg(format!("{url}: {e}")))?;
+    if !known && (unprotected(&asked) || unprotected(resp.url())) {
+        return Err(Error::msg(format!(
+            "{} is only offered over an unencrypted connection, with no checksum to tell whether \
+             it was altered on the way",
+            d.label
+        )));
+    }
     if !resp.status().is_success() {
         return Err(Error::msg(format!(
             "{} returned HTTP {}",
@@ -947,6 +1014,84 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("the half was left behind");
+    }
+
+    /// A repository holding `jar`, and beside it whatever `hash` says is its
+    /// SHA-256, or nothing.
+    fn repository(jar: &'static [u8], hash: Option<String>) -> String {
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut head = [0u8; 4096];
+                let read = stream.read(&mut head).unwrap();
+                let asked = String::from_utf8_lossy(&head[..read]).to_string();
+                let answer = if asked.starts_with("GET /a.jar ") {
+                    Some(jar.to_vec())
+                } else if asked.starts_with("GET /a.jar.sha256 ") {
+                    hash.clone().map(String::into_bytes)
+                } else {
+                    None
+                };
+                let status = if answer.is_some() { "200 OK" } else { "404 Not Found" };
+                let body = answer.unwrap_or_default();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(&body);
+            }
+        });
+        format!("{base}/a.jar")
+    }
+
+    /// A loader's installer is a program Geode runs, and it came with nothing
+    /// to check it against although the repository had a hash beside it.
+    #[tokio::test]
+    async fn a_file_is_held_to_the_hash_kept_beside_it() {
+        let scratch = Scratch::new("net-beside");
+        std::fs::create_dir_all(&scratch.paths.root).unwrap();
+        let right = hex::encode(Sha256::digest(b"the installer"));
+        for (hash, kept) in [
+            (Some(right.clone()), true),
+            (Some(format!("{right}  a.jar\n")), true),
+            (Some("0".repeat(64)), false),
+            // Not every publisher keeps one, and those files still arrive.
+            (None, true),
+        ] {
+            let dest = scratch.paths.root.join("a.jar");
+            let _ = std::fs::remove_file(&dest);
+            let url = repository(b"the installer", hash.clone());
+            let got = try_fetch(&client(), &Download::new("", dest.clone()).hash_beside(), &url).await;
+            assert_eq!(got.is_ok(), kept, "{hash:?}: {got:?}");
+            assert_eq!(dest.exists(), kept, "{hash:?}");
+            if !kept {
+                assert!(matches!(got, Err(Error::Checksum { .. })), "{got:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_an_encrypted_answer_or_this_computers_own_is_protected() {
+        for (url, open) in [
+            ("https://maven.example.com/a.jar", false),
+            ("http://127.0.0.1:4000/a.jar", false),
+            ("http://maven.example.com/a.jar", true),
+            ("http://127.0.0.1.example.com/a.jar", true),
+        ] {
+            assert_eq!(unprotected(&reqwest::Url::parse(url).unwrap()), open, "{url}");
+        }
+    }
+
+    #[test]
+    fn a_release_files_digest_is_read_only_as_the_kind_it_says_it_is() {
+        assert_eq!(github_sha256(Some("sha256:ab12".into())).as_deref(), Some("ab12"));
+        assert_eq!(github_sha256(Some("sha512:ab12".into())), None);
+        assert_eq!(github_sha256(None), None);
     }
 
     /// Bytes a test can ask for again and expect to the last one, so the

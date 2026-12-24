@@ -101,10 +101,10 @@ pub struct ServerJar {
     pub build: String,
 }
 
-/// Sortable form of a version string. Local to this module rather than shared
+/// Sortable form of a version string. Local to servers rather than shared
 /// with the planner's: that one answers questions about Minecraft releases,
 /// this one also has to order Velocity's own 4.1.x line.
-fn version_key(v: &str) -> (u32, u32, u32) {
+pub(super) fn version_key(v: &str) -> (u32, u32, u32) {
     let mut parts = v.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
     (
         parts.next().unwrap_or(0),
@@ -753,6 +753,8 @@ struct GithubAsset {
     browser_download_url: String,
     #[serde(default)]
     size: Option<u64>,
+    #[serde(default)]
+    digest: Option<String>,
 }
 
 /// Arclight publishes per-loader builds — `arclight-forge-1.21.1-1.0.1-<sha>.jar`
@@ -816,7 +818,7 @@ async fn arclight_jar(client: &reqwest::Client, game: &str) -> Result<ServerJar>
         url: asset.browser_download_url,
         file_name: asset.name.clone(),
         sha1: None,
-        sha256: None,
+        sha256: crate::net::github_sha256(asset.digest),
         size: asset.size,
         build: asset.name,
     })

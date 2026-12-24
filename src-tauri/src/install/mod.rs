@@ -218,6 +218,7 @@ fn library_download(lib: &piston::Library, paths: &Paths) -> Result<Download> {
     );
     Ok(Download::new(url, paths.libraries().join(rel))
         .sha1(lib.sha1.clone())
+        .hash_beside()
         .size(lib.size)
         .label(lib.name.clone()))
 }

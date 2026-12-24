@@ -342,7 +342,7 @@ pub async fn fetch_mingit(
     progress: &Progress,
 ) -> Result<()> {
     progress.stage("Finding the newest portable Git", 1).await;
-    let (name, url) = newest_mingit(client).await?;
+    let (name, url, sha256) = newest_mingit(client).await?;
     progress.advance(1, &name).await;
 
     let archive = paths.cache().join(&name);
@@ -350,7 +350,7 @@ pub async fn fetch_mingit(
     progress.stage("Downloading Git", 1).await;
     crate::net::fetch_one(
         client,
-        &Download::new(url, archive.clone()).label(name.clone()),
+        &Download::new(url, archive.clone()).sha256(sha256).label(name.clone()),
     )
     .await?;
     progress.advance(1, &name).await;
@@ -376,7 +376,7 @@ pub async fn fetch_mingit(
 }
 
 /// The 64-bit MinGit asset on the newest Git for Windows release.
-async fn newest_mingit(client: &reqwest::Client) -> Result<(String, String)> {
+async fn newest_mingit(client: &reqwest::Client) -> Result<(String, String, Option<String>)> {
     #[derive(serde::Deserialize)]
     struct Release {
         assets: Vec<Asset>,
@@ -385,6 +385,8 @@ async fn newest_mingit(client: &reqwest::Client) -> Result<(String, String)> {
     struct Asset {
         name: String,
         browser_download_url: String,
+        #[serde(default)]
+        digest: Option<String>,
     }
 
     let release: Release = crate::net::get_json(client, WINDOWS_RELEASE).await?;
@@ -393,7 +395,7 @@ async fn newest_mingit(client: &reqwest::Client) -> Result<(String, String)> {
         .assets
         .into_iter()
         .find(|a| is_mingit(&a.name, want))
-        .map(|a| (a.name, a.browser_download_url))
+        .map(|a| (a.name, a.browser_download_url, crate::net::github_sha256(a.digest)))
         .ok_or_else(|| {
             Error::msg(format!(
                 "the newest Git for Windows release has no MinGit{want} archive"

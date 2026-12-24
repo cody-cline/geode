@@ -80,7 +80,9 @@ pub async fn run_tool(
     progress.stage("Downloading the installer", 1).await;
     crate::net::fetch_one(
         client,
-        &Download::new(url.to_string(), tool.clone()).label(file_name.to_string()),
+        &Download::new(url.to_string(), tool.clone())
+            .hash_beside()
+            .label(file_name.to_string()),
     )
     .await?;
     progress.advance(1, file_name).await;
