@@ -8,6 +8,13 @@ if ((Get-FileHash C:\mesa7z\mesa3d-26.3.2-release-msvc.7z).Hash -ne 'C84F03AB573
 7z x -y C:\mesa7z\mesa3d-26.3.2-release-msvc.7z -oC:\mesa7z\out | Out-Null
 foreach ($one in 'opengl32.dll', 'libgallium_wgl.dll', 'dxil.dll') { Copy-Item "C:\mesa7z\out\x64\$one" C:\mesa -ErrorAction Continue }
 $env:GEODE_TEST_MESA = 'C:\mesa'; $env:GALLIUM_DRIVER = 'llvmpipe'; $env:GEODE_HOME = 'C:\try\geode'
+if ($Scripts -match 'obs') {
+  # As a graphics card's own driver is found, because OBS looks for Windows' own OpenGL.
+  Copy-Item C:\mesa\libgallium_wgl.dll C:\Windows\System32\mesadrv.dll; Copy-Item C:\mesa\dxil.dll C:\Windows\System32 -ErrorAction SilentlyContinue
+  $at = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\OpenGLDrivers\MSOGL'; New-Item $at -Force | Out-Null
+  Set-ItemProperty $at DLL mesadrv.dll; foreach ($n in @{ DriverVersion = 1; Flags = 1; Version = 2 }.GetEnumerator()) { Set-ItemProperty $at $n.Key $n.Value -Type DWord }
+  $env:GEODE_TEST_MESA = $null; Get-ItemProperty $at | Out-String
+}
 # Adoptium answers nobody today, and this machine has its Javas already.
 foreach ($v in 8, 17, 21, 25) {
   $from = [Environment]::GetEnvironmentVariable("JAVA_HOME_${v}_X64"); $to = "$env:GEODE_HOME\java\temurin-$v"

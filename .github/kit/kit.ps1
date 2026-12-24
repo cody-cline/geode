@@ -72,7 +72,7 @@ if ($What -eq 'play') { Play 'play' 'by hand' } else {
 Say ''; Say '######## what is left behind'
 Start-Sleep 3
 Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like "$work*" } | ForEach-Object { Say "still running, and stopped now: $($_.Name)"; Stop-Process -Id $_.ProcessId -Force }
-if ($What -ne 'play' -and $env:GEODE_TEST_KEEP -ne '1') { cmd /c rd /s /q "$work" 2>&1 | Out-Null }
+if ($env:GEODE_TEST_KEEP -ne '1') { cmd /c rd /s /q "$work" 2>&1 | Out-Null }
 Say "the folder with the downloads: $(if (Test-Path $work) { 'still there' } else { 'gone' })"
 Say "sandboxes left: $(@(Get-ChildItem "$env:LOCALAPPDATA\Packages" -Filter 'geode.*' -ErrorAction SilentlyContinue).Count)"
 $key = Get-Item HKCU:\Software\Geode\Sandboxes -ErrorAction SilentlyContinue

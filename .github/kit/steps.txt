@@ -1,0 +1,78 @@
+Minecraft in Geode's sandbox on a real Windows PC
+=================================================
+
+This starts Minecraft, so the owner has to say yes first. It needs no
+administrator, installs nothing and no driver, and does not touch the installed
+Geode or any account: the players are called TesterA, TesterB and so on, and are
+offline.
+
+File:    geode-voice-windows-portable.zip (on the PC: /home/codyc/.cache/geode-agents/voice-kept)
+Size:    @SIZE@ bytes
+SHA-256: @HASH@
+Built from the commit @COMMIT@ of Geode.
+In it:   test.cmd    all of it by itself, with nobody there
+         play.cmd    for playing by hand, only if somebody wants to
+         kit.ps1, scripts, geode-test.exe, sandbox-test.exe
+                     what the two use
+
+1. Before
+   - Somebody has to be signed in, with the screen unlocked, and the power cable
+     in. The lid stays open. The script keeps the PC awake by itself.
+   - Loudspeakers on and a microphone that is not muted. A tone comes out of the
+     loudspeakers, and voice chat has to hear it through the microphone. With
+     headphones in, or the microphone switched off in Windows' own settings,
+     those lines fail and nothing is wrong with Geode. "without a sandbox" right
+     below tells the two apart: when it fails too, it is the PC.
+   - Unpack it into an empty folder, C:\Users\ccline\Documents\GeodeTest\voice
+
+2. By itself: start test.cmd (through explorer.exe, as before)
+   It takes about @MINUTES@ minutes and downloads about 2 GB (four versions of
+   Minecraft, Java, mods).
+   The PC cannot be used meanwhile: Minecraft opens again and again, and the
+   script moves the mouse, clicks and types. A tone and one dragon's roar are to
+   be heard. A hand on the mouse in the middle can make a line fail.
+   It opens one page (example.com) in the browser and three screenshots of the
+   game in whatever opens pictures, and leaves those windows open.
+   Of the microphone it writes down how loud it was, and nothing else. No sound
+   is recorded to the disk.
+
+3. The result: result.txt, beside test.cmd
+   Line 1 is ALL WELL, or how many things there are to look at. Below it is one
+   line for each thing a player would notice, PASS or FAIL, and below those all
+   the details. Send the whole file.
+   While it runs the details are in there already, and the top comes at the end.
+   So a file without line 1 like that is a test that was broken off.
+
+4. The firewall
+   Windows asks about "OpenJDK Platform binary" when a server or a game opens a
+   port. Nobody has to answer: everything here is on the same PC, and the test
+   goes on with the question standing there. Only the owner answers it. Cancel
+   changes nothing for the test. The test changes no rule.
+   The port is 25590: the owner's own rule lets everybody in on 25565-25575.
+   To see that another computer gets in, somebody has to say Allow, and can then
+   join at the laptop's address and port 25590 while play.cmd is running.
+
+5. By hand, if the owner ever wants to: play.cmd
+   Minecraft 1.21.1 opens by itself in two or three minutes, in the sandbox, with
+   Simple Voice Chat and Controlify, in a server on the same PC. Close Minecraft
+   when done. The black window closes by itself about a minute later. Worth
+   trying, because no program can judge it:
+     - how voice chat sounds, with a second person in the game
+     - a real controller, and pulling it out and putting it back
+     - whether it feels as quick as usual
+     - Discord's, Steam's and NVIDIA's overlays, and recording with them
+   It downloads about 1 GB each time, and writes play.txt.
+
+What is left behind
+   Both delete their folder "work" at the end, and result.txt or play.txt says
+   whether it and the sandboxes are gone. Then delete the folder GeodeTest\voice.
+   Left over are the windows from 2., an entry in the browser's history, and in
+   Windows' list of firewall rules one line for each time the question was
+   answered, about a Java that is gone. That line does nothing, and only the owner
+   takes it out.
+   To see for yourself that no sandbox is left:
+     Get-ChildItem "$env:LOCALAPPDATA\Packages" -Filter geode.*
+     Get-Item HKCU:\Software\Geode\Sandboxes
+   The first shows nothing, and the second a key with nothing in it. If a name is
+   there (the PC was switched off in the middle), start test.cmd once more: it
+   clears up after the last time first.
