@@ -11,7 +11,7 @@ option maxFps:260
 option soundCategory_master:0.0
 file peek/peek.jar|copy:peek.jar
 java -javaagent:peek/peek.jar=fps:20
-join localhost:25590
+join 127.0.0.1:25590
 memory 3072
 game A fabric 1.21.1 boxed sodium lithium fabric-api
 wait server 400 TesterA joined the game
@@ -29,7 +29,7 @@ option maxFps:260
 option soundCategory_master:0.0
 file peek/peek.jar|copy:peek.jar
 java -javaagent:peek/peek.jar=fps:20
-join localhost:25590
+join 127.0.0.1:25590
 memory 3072
 game F fabric 1.21.1 free sodium lithium fabric-api
 wait server 400 TesterF joined the game
@@ -47,7 +47,7 @@ option maxFps:260
 option soundCategory_master:0.0
 file peek/peek.jar|copy:peek.jar
 java -javaagent:peek/peek.jar=fps:20
-join localhost:25590
+join 127.0.0.1:25590
 memory 3072
 game B fabric 1.21.1 boxed sodium lithium fabric-api
 wait server 400 TesterB joined the game

@@ -3,7 +3,7 @@ prop difficulty=0
 prop server-ip=127.0.0.1
 server vanilla 26.4.1 25590
 option guiScale:2
-join localhost:25590
+join 127.0.0.1:25590
 game A vanilla 26.4.1 boxed
 wait server 400 TesterA joined the game
 sleep 12

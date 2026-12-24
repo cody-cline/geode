@@ -5,7 +5,7 @@ server fabric 1.21.1 25590 simple-voice-chat fabric-api
 option guiScale:2
 option soundCategory_music:0.0
 file config/voicechat/voicechat-client.properties|config_version=1\nonboarding_finished=true\nmuted=false\nmicrophone_activation_type=VOICE\nvoice_activity_detection=false\nvoice_activation_threshold=-127.0\nautomatic_gain_control=false\n
-join localhost:25590
+join 127.0.0.1:25590
 game A fabric 1.21.1 boxed simple-voice-chat controlify yacl fabric-api ./geodetest.jar
 wait A 400 advancements
 wait A 60 geodetest: connected true
@@ -22,7 +22,7 @@ play A 1.21.1 links
 option guiScale:2
 option soundCategory_music:0.0
 file config/voicechat/voicechat-client.properties|config_version=1\nonboarding_finished=true\nmuted=false\nmicrophone_activation_type=VOICE\nvoice_activity_detection=false\nvoice_activation_threshold=-127.0\nautomatic_gain_control=false\n
-join localhost:25590
+join 127.0.0.1:25590
 game B fabric 1.21.1 boxed simple-voice-chat fabric-api ./geodetest.jar
 wait B 400 advancements
 wait B 60 geodetest: connected true
@@ -36,7 +36,7 @@ echo with the microphone switched off for the instance
 option guiScale:2
 option soundCategory_music:0.0
 file config/voicechat/voicechat-client.properties|config_version=1\nonboarding_finished=true\nmuted=false\nmicrophone_activation_type=VOICE\nvoice_activity_detection=false\nvoice_activation_threshold=-127.0\nautomatic_gain_control=false\n
-join localhost:25590
+join 127.0.0.1:25590
 mic off
 game C fabric 1.21.1 boxed simple-voice-chat fabric-api ./geodetest.jar
 wait C 400 advancements
@@ -51,7 +51,7 @@ echo without a sandbox, for comparison
 option guiScale:2
 option soundCategory_music:0.0
 file config/voicechat/voicechat-client.properties|config_version=1\nonboarding_finished=true\nmuted=false\nmicrophone_activation_type=VOICE\nvoice_activity_detection=false\nvoice_activation_threshold=-127.0\nautomatic_gain_control=false\n
-join localhost:25590
+join 127.0.0.1:25590
 game F fabric 1.21.1 free simple-voice-chat fabric-api ./geodetest.jar
 wait F 400 advancements
 wait F 60 geodetest: connected true
