@@ -50,6 +50,12 @@ int main() {
   // DirectInput.
   IDirectInput8W *di = 0; HRESULT hr = DirectInput8Create(c.hInstance, DIRECTINPUT_VERSION, IID_IDirectInput8W, (void **)&di, 0); int found = 0; if (di) di->EnumDevices(DI8DEVCLASS_GAMECTRL, Found, &found, DIEDFL_ATTACHEDONLY); printf("directinput: %08lx, %d\n", hr, found);
   modules("so far");
+  // XInput, as GLFW and SDL ask it, and the newest way there is.
+  { struct Pad { DWORD packet; WORD buttons; BYTE lt, rt; SHORT lx, ly, rx, ry; } pad{}; BYTE caps[20];
+    HMODULE x = LoadLibraryW(L"XInput1_4.dll"); auto state = (DWORD(WINAPI *)(DWORD, Pad *))GetProcAddress(x, "XInputGetState"); auto can = (DWORD(WINAPI *)(DWORD, DWORD, void *))GetProcAddress(x, "XInputGetCapabilities");
+    int low = 99999, high = -99999; DWORD last = 0; for (int i = 0; i < 100; i++) { last = state(0, &pad); if (!last) { low = std::min(low, (int)pad.lx); high = std::max(high, (int)pad.lx); } pump(40); }
+    printf("xinput: state %lu, moved %d to %d, can %lx %lx\n", last, low, high, can(0, 0, caps), can(0, 1, caps)); modules("by xinput");
+    HMODULE g = LoadLibraryW(L"GameInput.dll"); auto make = (HRESULT(WINAPI *)(void **))GetProcAddress(g, "GameInputCreate"); void *input = 0; if (make) printf("gameinput: %08lx\n", make(&input)); else printf("gameinput: not there\n"); modules("by gameinput"); }
   // Windows.Gaming.Input.
   try { auto t = RawGameController::RawGameControllerAdded([](auto &&, RawGameController const &g) { printf("  added: %ls %04x:%04x\n", g.DisplayName().c_str(), g.HardwareVendorId(), g.HardwareProductId()); });
     auto u = Gamepad::GamepadAdded([](auto &&, Gamepad const &) { printf("  a gamepad was added\n"); });

@@ -64,8 +64,12 @@ foreach ($kind in '{4d1e55b2-f16f-11cf-88cb-001111000030}', '{ec87f1e3-c13b-4100
 $click = Start-Process pwsh -ArgumentList '-Command', '. D:\a\geode\geode\.github\try\click.ps1' -PassThru -WindowStyle Hidden
 if ($Only -eq 'dualshock') {
   $vs = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -latest -property installationPath
-  cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && cl /nologo /std:c++17 /EHsc /O1 /MT /Fo:C:\try\ /Fe:C:\try\lib\pads.exe ..\.github\try\pads.cpp windowsapp.lib user32.lib hid.lib cfgmgr32.lib dinput8.lib dxguid.lib psapi.lib" 2>&1 | Select-Object -Last 8
-  foreach ($how in 'free', 'boxed') { "######## $how"; & $exe $how - C:\try\lib\pads.exe $lib C:\try\own 2>&1 | ForEach-Object { "$_" } }
+  cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && cl /nologo /std:c++20 /EHsc /O1 /MT /Fo:C:\try\ /Fe:C:\try\lib\pads.exe ..\.github\try\pads.cpp windowsapp.lib user32.lib hid.lib cfgmgr32.lib dinput8.lib dxguid.lib psapi.lib" 2>&1 | Select-Object -Last 8
+  foreach ($how in 'free', 'boxed') {
+    $from = Get-Date; "######## $how"; & $exe $how - C:\try\lib\pads.exe $lib C:\try\own 2>&1 | ForEach-Object { "$_" }
+    foreach ($log in 'System', 'Application') { Get-WinEvent -FilterHashtable @{ LogName = $log; StartTime = $from } -ErrorAction SilentlyContinue | Select-Object -First 12 | ForEach-Object { "event $($_.ProviderName) $($_.Id): $($_.Message -replace '\s+', ' ')" } }
+  }
+  Get-ChildItem HKLM:\SOFTWARE\Classes\CLSID -ErrorAction SilentlyContinue | Where-Object { "$($_.GetValue(''))" -match 'force ?feedback|ffbroker|Gaming.?Input|GameInput' } | ForEach-Object { "$($_.PSChildName) $($_.GetValue('')) app $($_.GetValue('AppID'))"; $a = $_.GetValue('AppID'); if ($a) { $k = Get-Item "HKLM:\SOFTWARE\Classes\AppID\$a"; foreach ($v in $k.GetValueNames()) { $b = $k.GetValue($v); if ($b -is [byte[]]) { $b = ([Security.AccessControl.RawSecurityDescriptor]::new($b, 0)).GetSddlForm('All') }; "    $v = $b" } } }
   Get-Service *gip*, *gameinput*, *xb* | Format-Table Name, Status, StartType | Out-String
   Stop-Process -Id $pads.Id, $tone.Id, $click.Id -Force -ErrorAction SilentlyContinue
   exit 0
