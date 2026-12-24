@@ -145,6 +145,12 @@ atomically. See `opens_as_archive` in `src-tauri/src/server/probe.rs`.
   argument file names the main class, so JVM option parsing stops there and
   anything after it is passed to the game instead.
 
+## One class that is not the agent
+
+`Listen` is in the jar because the jar is the only Java of Geode's own. On
+Windows it is run by itself, for a second, so that the firewall asks about the
+Java a server runs in. See `src-tauri/src/firewall.rs`.
+
 ## Building
 
 ```bash

@@ -932,9 +932,13 @@ forwarding and made it connect, and a hostile link was dropped.
   the internet, for a link that works for everyone else. The Share tab now says
   so where that admin meets it, and offers the address on this network — which
   does work from here — beside the password.
-- Windows may ask to allow Geode through its firewall the first time a server
-  is shared. Refused, the router goes on showing the port open while every
-  player times out, and only the hints on the Share tab point at it.
+- Windows asks whether to allow Geode through its firewall the first time a
+  server is shared, and until somebody has, the router shows the port open while
+  every player times out. The Share tab says so when that is the reason, and how
+  to allow it. Windows never asks about a program in a container, which the pack
+  host is, so Geode listens outside one for a moment to be asked about; the
+  answer counts for both. The same goes for the Java a server runs in
+  (`firewall.rs`). Geode reads the firewall's rules and changes none.
 - Fabric, Forge, NeoForge, plugin and vanilla servers can be shared. Quilt,
   Mohist, Arclight and Banner are refused with a reason — Geode does not record
   their client loader version — and proxies have nothing to share.
