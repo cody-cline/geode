@@ -215,6 +215,25 @@ public final class Outside {
                 Integer.parseInt(System.getenv("GEODE_LOCALHOST")));
     }
 
+    /**
+     * Where a server opens a port. One with <code>server-ip=127.0.0.1</code> is
+     * for a proxy on the same computer, and on Windows nothing outside gets to
+     * what is in here. So it leaves that address to Geode, which passes on what
+     * comes there: see <code>doors</code> in <code>sandbox/windows.rs</code>.
+     */
+    public static InetAddress bound(InetAddress asked, int port) {
+        try {
+            byte[] here = {127, 0, 0, 1};
+            if (port != 0 && Arrays.equals(here, asked.getAddress())) {
+                here[3] = 2;
+                return InetAddress.getByAddress(here);
+            }
+        } catch (Throwable t) {
+            // Then it is where it was to be.
+        }
+        return asked;
+    }
+
     /** Where datagrams for an address go, and which address one of those was asked for by. */
     private static final Map<SocketAddress, SocketAddress> WAYS =
             new ConcurrentHashMap<SocketAddress, SocketAddress>();

@@ -108,6 +108,9 @@ public final class Probe {
     /** The word in the agent's argument that asks for {@link Contained}. */
     private static final String CONTAINED = "contained";
 
+    /** And the one beside it that asks for {@link Nearby}. */
+    private static final String SERVING = "serving";
+
     /** The word in the agent's argument that asks for {@link Playing}. */
     private static final String PLAYING = "playing";
 
@@ -134,6 +137,14 @@ public final class Probe {
                 } catch (Throwable t) {
                     moan("could not teach Java about its sandbox", t);
                 }
+            }
+        }
+        if (asked.contains(SERVING) && hookOnBootstrap(inst)) {
+            inst.addTransformer(new Nearby(), true);
+            try {
+                inst.retransformClasses(Class.forName(Nearby.NET.replace('/', '.')));
+            } catch (Throwable t) {
+                moan("could not let this computer in", t);
             }
         }
         if (asked.contains(PLAYING) && hookOnBootstrap(inst)) {
@@ -169,8 +180,8 @@ public final class Probe {
                 if ("debug".equals(part.trim())) {
                     debug = true;
                 } else if (!part.trim().isEmpty() && !SHIELD.equals(part.trim())
-                        && !CONTAINED.equals(part.trim()) && !PLAYING.equals(part.trim())
-                        && !UNHEARD.equals(part.trim())) {
+                        && !CONTAINED.equals(part.trim()) && !SERVING.equals(part.trim())
+                        && !PLAYING.equals(part.trim()) && !UNHEARD.equals(part.trim())) {
                     path = part.trim();
                 }
             }
@@ -423,6 +434,56 @@ public final class Probe {
                 }
             }
         };
+    }
+
+    /**
+     * Has a server that is only for this computer listen at the address next to
+     * the usual one: see {@link Outside#bound}.
+     *
+     * <p>This is where every way Java has of opening a port comes through. In
+     * Java 8 two do not, which is what RCON and voice chat use there, and those
+     * stay out of reach.
+     */
+    private static final class Nearby implements ClassFileTransformer {
+        static final String NET = "sun/nio/ch/Net";
+        private static final String ADDRESS = "Ljava/net/InetAddress;";
+
+        public byte[] transform(ClassLoader loader, String name, Class<?> beingRedefined,
+                                ProtectionDomain domain, byte[] bytes) {
+            if (!NET.equals(name)) {
+                return null;
+            }
+            try {
+                ClassReader reader = new ClassReader(bytes);
+                ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
+                reader.accept(new ClassVisitor(Opcodes.ASM9, writer) {
+                    @Override
+                    public MethodVisitor visitMethod(int access, final String name, final String descriptor,
+                                                     String signature, String[] exceptions) {
+                        return new MethodVisitor(Opcodes.ASM9,
+                                super.visitMethod(access, name, descriptor, signature, exceptions)) {
+                            @Override
+                            public void visitCode() {
+                                super.visitCode();
+                                if (!"bind".equals(name) || !descriptor.equals("(Ljava/net/ProtocolFamily;"
+                                        + "Ljava/io/FileDescriptor;" + ADDRESS + "I)V")) {
+                                    return;
+                                }
+                                super.visitVarInsn(Opcodes.ALOAD, 2);
+                                super.visitVarInsn(Opcodes.ILOAD, 3);
+                                super.visitMethodInsn(Opcodes.INVOKESTATIC, "geode/probe/Outside", "bound",
+                                        "(" + ADDRESS + "I)" + ADDRESS, false);
+                                super.visitVarInsn(Opcodes.ASTORE, 2);
+                            }
+                        };
+                    }
+                }, 0);
+                return writer.toByteArray();
+            } catch (Throwable t) {
+                moan("could not let this computer in", t);
+                return null;
+            }
+        }
     }
 
     /**

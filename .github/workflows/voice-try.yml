@@ -11,6 +11,29 @@ defaults:
   run:
     working-directory: src-tauri
 jobs:
+  own:
+    if: contains(github.event.head_commit.message, '[own]')
+    strategy: { fail-fast: false, matrix: { on: [windows-2022, windows-2025, windows-11-arm] } }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 40
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: matrix.on != 'windows-11-arm'
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            src-tauri/target
+          key: voicetry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: voicetry-${{ runner.os }}-${{ runner.arch }}-
+      - run: cargo test --no-default-features --test voice_try --no-run
+        if: matrix.on != 'windows-11-arm'
+      - shell: pwsh
+        run: ..\.github\try\own.ps1
   devices:
     if: contains(github.event.head_commit.message, '[devices]')
     strategy:
