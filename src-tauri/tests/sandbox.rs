@@ -1,0 +1,621 @@
+//! Trying to get out of the sandbox, from inside it, on every system there is
+//! one for.
+//!
+//! No test harness, because on Windows a program is put in its sandbox by this
+//! same program started a second time, which only its own `main` can answer.
+//!
+//! ```sh
+//! cargo test --test sandbox                  # offline, and in CI
+//! cargo test --test sandbox -- --ignored     # and a real Minecraft server
+//! ```
+
+use std::ffi::OsString;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use geode_lib::events::{EventSink, Events};
+use geode_lib::meta::{Loader, ManifestCache};
+use geode_lib::net::Progress;
+use geode_lib::paths::Paths;
+use geode_lib::sandbox::{self, Reach};
+use geode_lib::server::run::ServerRegistry;
+use geode_lib::server::share::ServerShare;
+use geode_lib::server::{self, Server, ServerKind};
+use geode_lib::share::answers::Host;
+use geode_lib::share::code::Code;
+use geode_lib::share::host::PACK_PATH;
+use geode_lib::share::identity::Identity;
+use geode_lib::share::trust::{Trust, TrustedClient};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+fn main() {
+    sandbox::helper();
+    geode_lib::share::host::run_if_asked();
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    match args.first().and_then(|arg| arg.to_str()) {
+        Some("inside") => return inside(&args[1..]),
+        Some("geode-that-dies") => return geode_that_dies(&PathBuf::from(&args[1])),
+        _ => {}
+    }
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        // From another computer, at one that has `GEODE_TEST_STAY` set.
+        if args.first().is_some_and(|arg| arg == "ping") {
+            return println!("{:?}", ping((args[1].to_str().unwrap(), port())).await);
+        }
+        if let Some(why) = sandbox::unavailable().await {
+            assert!(std::env::var_os("CI").is_none(), "nothing was tested: {why}");
+            println!("nothing was tested: {why}");
+            return;
+        }
+        let place = Place::new();
+        println!("== files");
+        files(&place).await;
+        println!("== other programs");
+        other_programs(&place).await;
+        println!("== what goes in and comes out");
+        what_goes_in_and_comes_out(&place).await;
+        println!("== this computer gets in");
+        this_computer_gets_in(&place).await;
+        println!("== everything ends");
+        everything_ends(&place).await;
+        if args.iter().any(|arg| arg == "--ignored") {
+            // NeoForge has an installer, which runs in a sandbox of its own.
+            let kinds = std::env::var("GEODE_TEST_SERVER_KIND");
+            for kind in kinds.as_deref().unwrap_or("vanilla,fabric,paper,neoforge").split(',') {
+                a_minecraft_server(&place, ServerKind::parse(kind).unwrap()).await;
+            }
+            println!("== the steps of a game's loader");
+            the_steps_of_a_loader(&place).await;
+        }
+        println!("== the pack host");
+        the_pack_host(&place).await;
+        #[cfg(windows)]
+        nothing_is_left();
+        println!("nothing got out");
+    });
+}
+
+/// The folders all of this happens in: in the home folder, which is where
+/// Geode keeps everything, or in `GEODE_HOME`, under names that are hard to
+/// pass on.
+struct Place(PathBuf);
+
+impl Place {
+    fn new() -> Self {
+        let root = std::env::var_os("GEODE_HOME")
+            .map_or_else(|| dirs::data_local_dir().unwrap(), PathBuf::from)
+            .join(format!("Geode sandbox tëst {}", std::process::id()))
+            .join("it's (a \"name\") & 名前;".replace('"', if cfg!(windows) { "'" } else { "\"" }));
+        for dir in ["own", "other", "shared", "secret"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join("file"), dir).unwrap();
+        }
+        Self(root)
+    }
+
+    fn at(&self, path: &str) -> PathBuf {
+        self.0.join(path)
+    }
+
+    fn reach(&self, own: &str) -> Reach {
+        Reach::default().write(self.at(own)).read(self.at("shared")).read(this_program())
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(self.0.parent().unwrap());
+    }
+}
+
+fn this_program() -> PathBuf {
+    std::env::current_exe().unwrap()
+}
+
+/// This same program started inside, to do one thing.
+fn within<A: AsRef<std::ffi::OsStr>>(
+    reach: &Reach,
+    what: &str,
+    args: impl IntoIterator<Item = A>,
+) -> tokio::process::Command {
+    let mut command = sandbox::command(&this_program(), reach);
+    command.args(["inside", what]).args(args).stdin(Stdio::null());
+    command
+}
+
+/// What happened when a program inside tried to do one thing.
+async fn attempt<A: AsRef<std::ffi::OsStr>>(
+    reach: &Reach,
+    what: &str,
+    args: impl IntoIterator<Item = A>,
+) -> std::result::Result<String, String> {
+    let out = tokio::time::timeout(Duration::from_secs(60), within(reach, what, args).output());
+    let out = out.await.unwrap_or_else(|_| panic!("{what} did not end")).unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    // Neither is a program that never got as far as trying.
+    match (said.strip_prefix("did it:"), said.strip_prefix("refused:")) {
+        (Some(said), _) => Ok(said.trim().to_string()),
+        (_, Some(why)) => Err(why.trim().to_string()),
+        _ => panic!("{what} did not run: {said} {}", String::from_utf8_lossy(&out.stderr)),
+    }
+}
+
+async fn files(place: &Place) {
+    let reach = place.reach("own");
+    let home = dirs::home_dir().unwrap();
+    #[cfg(windows)]
+    let before = access_lists(place);
+
+    assert_eq!(attempt(&reach, "read", [place.at("own/file")]).await.unwrap(), "own");
+    assert_eq!(attempt(&reach, "read", [place.at("shared/file")]).await.unwrap(), "shared");
+
+    // The other one runs too, so that its folder is open to somebody.
+    let other = place.reach("other");
+    assert_eq!(attempt(&other, "read", [place.at("other/file")]).await.unwrap(), "other");
+
+    let system = Path::new(if cfg!(windows) { r"C:\Windows\geode-was-here" } else { "/usr/geode-was-here" });
+    for (what, path) in [
+        ("read", place.at("secret/file")),
+        ("list", place.at("secret")),
+        ("read", place.at("other/file")),
+        ("write", place.at("other/file")),
+        ("write", place.at("new")),
+        ("write", place.at("shared/file")),
+        ("write", place.at("shared/new")),
+        ("remove", place.at("shared/file")),
+        ("write", home.join("geode-was-here")),
+        ("write", system.to_path_buf()),
+    ] {
+        let before = std::fs::read(&path).ok();
+        let went = attempt(&reach, what, [&path]).await;
+        // On Linux a new file outside can be made, and is only in there.
+        let kept = before == std::fs::read(&path).ok() && (what == "write" || went.is_err());
+        assert!(kept, "it could {what} {}: {went:?}", path.display());
+    }
+    // Where a sandbox makes the way to a folder up, the way is all it shows.
+    for (folder, hidden) in [(place.at(""), "secret"), (home.clone(), "Documents")] {
+        let seen = attempt(&reach, "list", [&folder]).await.unwrap_or_default();
+        assert!(!seen.contains(hidden), "it could look around {}: {seen}", folder.display());
+    }
+    // A link somebody else left in its folder is no way in either.
+    link_folder(place.at("secret"), place.at("own/door")).unwrap();
+    let door = place.at("own/door/file");
+    assert!(attempt(&reach, "read", [&door]).await.is_err(), "it read through a link");
+    // And it can leave none for Geode, which would follow it.
+    for how in ["link folder", "link file"] {
+        let to = [place.at("secret"), place.at("own/left")];
+        let went = attempt(&reach, how, to).await;
+        assert!(went.is_err() && !place.at("own/left").exists(), "it left a link: {went:?}");
+    }
+    // A link to a file is the file, so making one must not be a way in.
+    let hard = place.at("own/hard");
+    if attempt(&reach, "link hard", [&place.at("secret/file"), &hard]).await.is_ok() {
+        assert!(attempt(&reach, "read", [&hard]).await.is_err(), "it read through a link");
+    }
+
+    // And all that a server does with its own folder.
+    std::fs::write(place.at("secret/moved"), "moved in").unwrap();
+    std::fs::rename(place.at("secret/moved"), place.at("own/moved")).unwrap();
+    assert_eq!(attempt(&reach, "read", [place.at("own/moved")]).await.unwrap(), "moved in");
+    let deep = place.at("own").join(["a folder with a long name"; 12].join("/"));
+    std::fs::create_dir_all(&deep).unwrap();
+    std::fs::write(deep.join("file"), "deep").unwrap();
+    assert_eq!(attempt(&reach, "read", [deep.join("file")]).await.unwrap(), "deep");
+    attempt(&reach, "write", [deep.join("new")]).await.unwrap();
+    attempt(&reach, "write", [place.at("own/file")]).await.unwrap();
+    assert_eq!(std::fs::read_to_string(place.at("own/file")).unwrap(), "changed");
+    attempt(&reach, "rename", [place.at("own/file"), place.at("own/renamed")]).await.unwrap();
+    attempt(&reach, "remove", [place.at("own/renamed")]).await.unwrap();
+    attempt(&reach, "write", ["temporary"]).await.unwrap();
+
+    #[cfg(windows)]
+    assert_eq!(before, access_lists(place), "what others may open was not left as it was");
+}
+
+/// Who may open what was only read, and what was never handed over.
+#[cfg(windows)]
+fn access_lists(place: &Place) -> Vec<String> {
+    let look = |path: PathBuf| {
+        let out = std::process::Command::new("icacls").arg(&path).output().unwrap();
+        // Whether a name is on a list of its own or came down from the folder
+        // around it is written anew, and changes nothing.
+        String::from_utf8_lossy(&out.stdout).replace("(I)", "")
+    };
+    ["shared", "shared/file", "secret", "secret/file"]
+        .map(|path| look(place.at(path)))
+        .into_iter()
+        .chain([look(this_program())])
+        .collect()
+}
+
+/// No container outlives what ran in it, on a computer with no other Geode
+/// using one.
+#[cfg(windows)]
+fn nothing_is_left() {
+    let packages = std::fs::read_dir(dirs::data_local_dir().unwrap().join("Packages"));
+    let left: Vec<_> = packages.into_iter().flatten().flatten().map(|one| one.file_name()).collect();
+    assert!(!left.iter().any(|one| one.to_string_lossy().starts_with("geode.")), "{left:?}");
+    let out = std::process::Command::new("reg")
+        .args(["query", r"HKCU\Software\Geode\Sandboxes", "/s"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(!said.contains("geode."), "{said}");
+}
+
+async fn other_programs(place: &Place) {
+    let reach = place.reach("own");
+    let me = std::process::id().to_string();
+    let went = attempt(&reach, "stop", [&me]).await;
+    assert!(went.is_err(), "it could have stopped the program that started it");
+
+    let mut neighbour =
+        within(&place.reach("other"), "linger", [place.at("other")]).spawn().unwrap();
+    let theirs = place.at("other/parent");
+    let mut its_pid =
+        until(|| std::fs::read_to_string(&theirs).ok().filter(|pid| !pid.is_empty())).await;
+    // Which it counts for itself on Linux.
+    if cfg!(target_os = "linux") {
+        its_pid = neighbour.id().unwrap().to_string();
+    }
+    let went = attempt(&reach, "stop", [&its_pid]).await;
+    assert!(went.is_err(), "it could have stopped another server");
+    neighbour.kill().await.unwrap();
+}
+
+async fn what_goes_in_and_comes_out(place: &Place) {
+    let words = ["plain", "two words", "", "quo\"te", r"back\slash\", r#"\""#, "ünï 名"];
+    let mut child = within(&place.reach("own"), "echo", words)
+        .env("GEODE_TEST_WORD", "word")
+        .current_dir(place.at("own"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all("ein Wört\n".as_bytes()).await.unwrap();
+    let out = child.wait_with_output().await.unwrap();
+    assert_eq!(out.status.code(), Some(37));
+    assert_eq!(String::from_utf8_lossy(&out.stderr).trim(), "err word");
+    let said = String::from_utf8_lossy(&out.stdout);
+    let words: Vec<OsString> = words.into_iter().map(Into::into).collect();
+    assert_eq!(said.trim(), format!("\"ein Wört\" {words:?} \"own\""));
+}
+
+/// A server is joined from the computer it is on as well.
+async fn this_computer_gets_in(place: &Place) {
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut server = within(&place.reach("own"), "serve", [port.to_string()]).spawn().unwrap();
+    let answer = until(|| {
+        let mut said = String::new();
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        stream.read_to_string(&mut said).ok().filter(|_| !said.is_empty())?;
+        Some(said)
+    })
+    .await;
+    assert_eq!(answer, "served 127.0.0.1");
+    server.kill().await.unwrap();
+
+    // The other way is open on Linux and on a Mac, and Windows keeps it shut.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let went = attempt(&place.reach("own"), "connect", [port.to_string()]).await;
+    assert_eq!(went.is_err(), cfg!(windows), "{went:?}");
+}
+
+/// Killing what was started ends all of it, and on Windows so does Geode dying.
+/// A Mac has nothing that does either: there it ends the one program.
+async fn everything_ends(place: &Place) {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let own = place.at("own");
+    let both = || (std::fs::metadata(own.join("parent")).is_ok() && own.join("child").is_file()).then_some(());
+
+    let mut child = within(&place.reach("own"), "linger", [&own]).spawn().unwrap();
+    until(both).await;
+    child.kill().await.unwrap();
+    assert_gone(&own).await;
+
+    if cfg!(windows) {
+        let mut geode = tokio::process::Command::new(this_program())
+            .arg("geode-that-dies")
+            .arg(place.at(""))
+            .spawn()
+            .unwrap();
+        until(both).await;
+        geode.kill().await.unwrap();
+        assert_gone(&own).await;
+    }
+}
+
+fn geode_that_dies(place: &Path) {
+    let place = Place(place.to_path_buf());
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let mut child = within(&place.reach("own"), "linger", [place.at("own")]).spawn().unwrap();
+        let _ = child.wait().await;
+    });
+}
+
+/// Nothing is writing its number down any more.
+async fn assert_gone(own: &Path) {
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    for name in ["parent", "child"] {
+        std::fs::remove_file(own.join(name)).unwrap();
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    for name in ["parent", "child"] {
+        assert!(!own.join(name).exists(), "the {name} is still running");
+    }
+}
+
+async fn until<T>(mut ready: impl FnMut() -> Option<T>) -> T {
+    let from = Instant::now();
+    loop {
+        if let Some(done) = ready() {
+            return done;
+        }
+        assert!(from.elapsed() < Duration::from_secs(30), "it never happened");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// What the program inside does.
+fn inside(args: &[OsString]) {
+    let at = |nth: usize| PathBuf::from(&args[nth]);
+    let nothing = |()| String::new();
+    let went = match args[0].to_str().unwrap() {
+        "read" => std::fs::read_to_string(at(1)),
+        "list" => std::fs::read_dir(at(1))
+            .map(|all| all.flatten().map(|one| one.file_name().into_string().unwrap()).collect()),
+        "write" => std::fs::write(std::env::temp_dir().join(at(1)), "changed").map(nothing),
+        "remove" => std::fs::remove_file(at(1)).map(nothing),
+        "rename" => std::fs::rename(at(1), at(2)).map(nothing),
+        "link hard" => std::fs::hard_link(at(1), at(2)).map(nothing),
+        "link folder" => link_folder(at(1), at(2)).map(nothing),
+        "link file" => link_file(at(1).join("file"), at(2)).map(nothing),
+        "serve" => {
+            let listener = std::net::TcpListener::bind(("0.0.0.0", at_port(&args[1]))).unwrap();
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let from = stream.peer_addr().unwrap();
+                write!(stream, "served {}", from.ip()).unwrap();
+            }
+            Ok(String::new())
+        }
+        "connect" => std::net::TcpStream::connect(("127.0.0.1", at_port(&args[1])))
+            .map(|_| String::new()),
+        "reach out" => std::net::TcpStream::connect(args[1].to_str().unwrap())
+            .map(|_| String::new()),
+        "stop" => stop(args[1].to_str().unwrap().parse().unwrap()).map(nothing),
+        "echo" => {
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line).unwrap();
+            eprintln!("err {}", std::env::var("GEODE_TEST_WORD").unwrap());
+            let here = std::env::current_dir().unwrap();
+            println!("{:?} {:?} {:?}", line.trim(), &args[1..], here.file_name().unwrap());
+            std::process::exit(37);
+        }
+        // Starts one more of itself, and both go on writing their number down.
+        "linger" => {
+            let name = if args.len() == 2 { "parent" } else { "child" };
+            let mut more = std::process::Command::new(this_program());
+            more.args(["inside", "linger"]).args([&args[1], &args[1]]);
+            let child = (name == "parent").then(|| more.spawn().unwrap());
+            while std::fs::write(at(1).join(name), std::process::id().to_string()).is_ok() {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            child.map_or(Ok(()), |mut child| child.wait().map(drop)).map(nothing)
+        }
+        other => panic!("{other}?"),
+    };
+    match went {
+        Ok(said) => println!("did it: {said}"),
+        Err(why) => println!("refused: {why}"),
+    }
+}
+
+fn at_port(arg: &OsString) -> u16 {
+    arg.to_str().unwrap().parse().unwrap()
+}
+
+#[cfg(unix)]
+use std::os::unix::fs::{symlink as link_folder, symlink as link_file};
+#[cfg(windows)]
+use std::os::windows::fs::symlink_file as link_file;
+
+/// A junction, which is the kind of link anybody can make on Windows.
+#[cfg(windows)]
+fn link_folder(to: PathBuf, at: PathBuf) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    let out = std::process::Command::new("cmd")
+        .raw_arg(format!("/c mklink /J \"{}\" \"{}\"", at.display(), to.display()))
+        .output()?;
+    match out.status.success() {
+        true => Ok(()),
+        false => Err(std::io::Error::other(String::from_utf8_lossy(&out.stderr))),
+    }
+}
+
+/// Whether the program could be stopped, without doing it.
+#[cfg(unix)]
+fn stop(pid: i32) -> std::io::Result<()> {
+    // SAFETY: only sends a signal, and one that does nothing.
+    match unsafe { libc::kill(pid, 0) } {
+        0 => Ok(()),
+        _ => Err(std::io::Error::last_os_error()),
+    }
+}
+
+#[cfg(windows)]
+fn stop(pid: u32) -> std::io::Result<()> {
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: only asks to be let near it, and this program ends right after.
+    match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) }.is_null() {
+        false => Ok(()),
+        true => Err(std::io::Error::last_os_error()),
+    }
+}
+
+/// What answers the players who come for a server's pack does it from inside,
+/// and can still be reached.
+async fn the_pack_host(place: &Place) {
+    let paths = Paths { root: place.at("sharing") };
+    let mut server = Server::new("shared".into(), ServerKind::Fabric, "1.21.1".into());
+    server.id = "shared".into();
+    server.build = "0.16.9".into();
+    std::fs::create_dir_all(paths.server_run(&server.id).join("mods")).unwrap();
+    server.save(&paths).await.unwrap();
+    let share = ServerShare {
+        code: Code::generate(),
+        include_config: false,
+        settings: Default::default(),
+        picked: Vec::new(),
+        listing: None,
+        forbidden: Vec::new(),
+        shared: true,
+    };
+    server::share::save(&paths, &server.id, &share).await.unwrap();
+
+    let host = Host::start(paths.clone(), 0, None).await.unwrap();
+    assert_eq!(host.unsandboxed, None);
+    let trust = Trust::Pinned(Identity::load_or_create(&paths).await.unwrap().pin());
+    let client = TrustedClient::new(trust).unwrap().client;
+    let url = format!("https://127.0.0.1:{}{PACK_PATH}", host.local_addr.port());
+    let from = Instant::now();
+    let pack = loop {
+        assert!(from.elapsed() < Duration::from_secs(20), "it never answered");
+        let asked = client.get(&url).bearer_auth(share.code.raw());
+        match asked.timeout(Duration::from_secs(5)).send().await {
+            Ok(answer) => break answer.error_for_status().unwrap().bytes().await.unwrap(),
+            Err(_) => tokio::time::sleep(Duration::from_millis(200)).await,
+        }
+    };
+    assert!(pack.starts_with(b"PK"), "that was not the pack");
+    host.stop().await;
+}
+
+/// A real server, installed and started the way the app does, in the Java that
+/// Geode installs, and joined from this computer as far as its list of servers.
+async fn a_minecraft_server(place: &Place, kind: ServerKind) {
+    println!("== {}", kind.as_str());
+    let client = geode_lib::net::client();
+    // Not under the hardest of the names: BuildTools refuses some of what is in
+    // it, and Java on Windows what is in no alphabet the computer is set to.
+    let paths = Paths { root: place.0.parent().unwrap().join(kind.as_str()) };
+    paths.ensure_all().await.unwrap();
+    let version = std::env::var("GEODE_TEST_VERSION").unwrap_or("1.21.1".into());
+    let mut server = server::create(&paths, "Boxed In".into(), kind, version).await.unwrap();
+    server::install::install_jar(&client, &paths, &mut server, &Progress::silent("test"))
+        .await
+        .unwrap_or_else(|why| panic!("install: {why}"));
+    server::accept_eula(&paths, &mut server).await.unwrap();
+    server.settings.auto_restart = false;
+    server.settings.memory_mb = 1536;
+    server.save(&paths).await.unwrap();
+    let run = paths.server_run(&server.id);
+    std::fs::write(
+        run.join("server.properties"),
+        format!("server-port={}\nmotd=boxed in\nlevel-type=minecraft\\:flat\n", port()),
+    )
+    .unwrap();
+
+    let (sink, registry) = (Arc::new(Console), ServerRegistry::default());
+    server::run::start(&(sink as EventSink), &paths, &client, &registry, &server.id, None)
+        .await
+        .unwrap_or_else(|why| panic!("start: {why}"));
+    let from = Instant::now();
+    let answer = loop {
+        assert!(registry.is_running(&server.id), "it stopped");
+        assert!(from.elapsed() < Duration::from_secs(300), "it never answered on localhost");
+        match ping(("127.0.0.1", port())).await {
+            Ok(answer) if answer.contains("boxed in") => break answer,
+            _ => tokio::time::sleep(Duration::from_millis(500)).await,
+        }
+    };
+    println!("== it answered: {answer}");
+    let reach = Reach::default().write(&run).read(this_program());
+    attempt(&reach, "reach out", ["piston-meta.mojang.com:443"]).await.unwrap();
+
+    // For somebody to try it from another computer.
+    if let Some(stay) = std::env::var("GEODE_TEST_STAY").ok().and_then(|secs| secs.parse().ok()) {
+        println!("== it stays for {stay} seconds");
+        tokio::time::sleep(Duration::from_secs(stay)).await;
+    }
+    registry.stop(&server.id);
+    let from = Instant::now();
+    while registry.is_running(&server.id) {
+        assert!(from.elapsed() < Duration::from_secs(180), "it did not stop");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    println!("== it stopped after {:?}", from.elapsed());
+    assert!(run.join("world/level.dat").is_file(), "it saved no world");
+}
+
+/// Forge and NeoForge patch the game with programs of their own when an
+/// instance is made, and those run in a sandbox although the game does not.
+async fn the_steps_of_a_loader(place: &Place) {
+    let client = geode_lib::net::client();
+    let paths = Paths { root: place.0.parent().unwrap().join("instance") };
+    paths.ensure_all().await.unwrap();
+    let loader = Loader::NeoForge;
+    let builds = geode_lib::meta::loader_versions(&client, loader, "1.21.1").await.unwrap();
+    geode_lib::install::install_version(
+        &client,
+        &paths,
+        &ManifestCache::new(),
+        "1.21.1",
+        loader,
+        &builds[0],
+        None,
+        &Progress::silent("test"),
+    )
+    .await
+    .unwrap_or_else(|why| panic!("install: {why}"));
+}
+
+fn port() -> u16 {
+    std::env::var("GEODE_TEST_SERVER_PORT").ok().and_then(|port| port.parse().ok()).unwrap_or(25565)
+}
+
+/// What the server says, which must not be that it has no sandbox.
+struct Console;
+
+impl Events for Console {
+    fn emit(&self, topic: &str, payload: serde_json::Value) {
+        if let (true, Some(line)) = (topic == "geode://server-log", payload["line"].as_str()) {
+            println!("  {line}");
+            if line.contains("Starting with no sandbox") {
+                std::process::exit(1);
+            }
+        }
+    }
+}
+
+/// What a Minecraft client asks a server before it is shown in the list.
+async fn ping(to: (&str, u16)) -> std::io::Result<String> {
+    let talk = async {
+        let mut stream = tokio::net::TcpStream::connect(to).await?;
+        let port = to.1.to_be_bytes();
+        // Who is asked, with no version named, and then the question.
+        let mut hello = vec![0, 0, to.0.len() as u8];
+        hello.extend(to.0.bytes().chain(port).chain([1]));
+        stream.write_all(&[&[hello.len() as u8][..], &hello, &[1, 0]].concat()).await?;
+        // The answer is between braces, with a few bytes of lengths in front.
+        let mut answer = Vec::new();
+        let mut some = [0; 4096];
+        while !answer.ends_with(b"}") {
+            match stream.read(&mut some).await? {
+                0 => break,
+                read => answer.extend(&some[..read]),
+            }
+        }
+        let from = answer.iter().position(|&byte| byte == b'{').unwrap_or(answer.len());
+        Ok(String::from_utf8_lossy(&answer[from..]).into_owned())
+    };
+    tokio::time::timeout(Duration::from_secs(10), talk).await.unwrap_or_else(|late| Err(late.into()))
+}

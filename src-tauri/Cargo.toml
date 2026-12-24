@@ -30,6 +30,11 @@ required-features = ["desktop"]
 name = "geoded"
 path = "src/bin/geoded.rs"
 
+# Its own `main`, because it is started a second time to be the sandbox's helper.
+[[test]]
+name = "sandbox"
+harness = false
+
 [features]
 default = ["desktop"]
 desktop = [
