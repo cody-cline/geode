@@ -6,6 +6,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
+import java.lang.reflect.Method;
 import java.net.DatagramSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -15,9 +16,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.jar.JarFile;
 
 import org.objectweb.asm.ClassReader;
@@ -25,6 +28,7 @@ import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.Type;
 
 /**
  * Reads a Minecraft server's real command tree, from inside the server.
@@ -133,6 +137,9 @@ public final class Probe {
         if (asked.contains(PLAYING) && hookOnBootstrap(inst)) {
             if (asked.contains(UNHEARD)) {
                 inst.addTransformer(new Unheard(), false);
+            }
+            if (File.separatorChar == '\\') {
+                inst.addTransformer(new Padded(), false);
             }
             inst.addTransformer(new Playing(), true);
             try {
@@ -391,6 +398,66 @@ public final class Probe {
                         ? sentOutside(bytes) : null;
             } catch (Throwable t) {
                 moan("could not send " + name + " outside", t);
+                return null;
+            }
+        }
+    }
+
+    /**
+     * Has every method of GLFW that {@link Pads} knows end by asking it. All of
+     * them or none: a mod that is told of a controller asks about it at once.
+     */
+    private static final class Padded implements ClassFileTransformer {
+        public byte[] transform(ClassLoader loader, String name, Class<?> beingRedefined,
+                                ProtectionDomain domain, byte[] bytes) {
+            if (!"org/lwjgl/glfw/GLFW".equals(name)) {
+                return null;
+            }
+            try {
+                final Set<String> left = new HashSet<String>();
+                for (Method hook : Pads.class.getMethods()) {
+                    if (hook.getDeclaringClass() == Pads.class) {
+                        left.add(hook.getName() + Type.getMethodDescriptor(hook));
+                    }
+                }
+                ClassReader reader = new ClassReader(bytes);
+                ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
+                reader.accept(new ClassVisitor(Opcodes.ASM9, writer) {
+                    @Override
+                    public MethodVisitor visitMethod(int access, final String name, String descriptor,
+                                                     String signature, String[] exceptions) {
+                        MethodVisitor mv = super.visitMethod(access, name, descriptor, signature, exceptions);
+                        final Type answers = Type.getReturnType(descriptor);
+                        final Type[] takes = Type.getArgumentTypes(descriptor);
+                        final String hook = answers == Type.VOID_TYPE ? descriptor
+                                : "(" + answers + descriptor.substring(1);
+                        if (!left.remove(name + hook)) {
+                            return mv;
+                        }
+                        return new MethodVisitor(Opcodes.ASM9, mv) {
+                            @Override
+                            public void visitInsn(int opcode) {
+                                if (opcode >= Opcodes.IRETURN && opcode <= Opcodes.RETURN) {
+                                    int at = 0;
+                                    for (Type one : takes) {
+                                        super.visitVarInsn(one.getOpcode(Opcodes.ILOAD), at);
+                                        at += one.getSize();
+                                    }
+                                    super.visitMethodInsn(Opcodes.INVOKESTATIC, "geode/probe/Pads",
+                                            name, hook, false);
+                                }
+                                super.visitInsn(opcode);
+                            }
+                        };
+                    }
+                }, 0);
+                if (!left.isEmpty()) {
+                    return null;
+                }
+                Pads.loader = loader;
+                return writer.toByteArray();
+            } catch (Throwable t) {
+                moan("could not look for controllers", t);
                 return null;
             }
         }

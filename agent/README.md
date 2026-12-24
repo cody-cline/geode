@@ -97,6 +97,10 @@ through `DatagramSocket` and through a channel, because voice chat mods talk tha
 way, and what comes back is said to be from the address that was asked. A mod
 that connects by other means does not get there.
 
+On Windows it also answers for GLFW about controllers, which GLFW cannot find in a
+container: `Pads`. It hangs on the end of GLFW's own methods in LWJGL, all of them
+or none, and answers only where GLFW had nothing to say.
+
 The word `unheard` beside it is for a game that may not use the microphone. Both
 ways to record in Java, OpenAL's and its own, then find none, and the log says so
 once.

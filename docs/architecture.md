@@ -202,7 +202,12 @@ library with no webview in its dependency tree at all.
     game is lent it: `lend_the_mouse` there.
   - *Controllers* are there on Windows only for a program that asks in a newer
     way than most do. SDL can, and is told to by two variables unless the player
-    set them.
+    set them. GLFW cannot, so the agent answers for it (`Pads` in `agent/`), and
+    only where GLFW has nothing itself. It has what Windows says of an Xbox
+    controller to go by. So there are four at most, no wheels or flight sticks,
+    a PlayStation controller shows as an Xbox one, its middle button is not
+    there, and its directional pad does nothing while two ways are pressed. What
+    Minecraft 1.12.2 and older had for controllers, LWJGL 2's own, finds none.
   - *The microphone* is given to a game on both unless `allow_microphone` is
     `false`. macOS asks the player as well, about Geode, because Geode is what
     started the game: `Info.plist` says what for and `Entitlements.plist` lets it
