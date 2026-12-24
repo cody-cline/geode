@@ -211,8 +211,8 @@ pub async fn run(unlocked: Option<String>) -> Result<()> {
         notice(
             &host.sink,
             format!(
-                "not in a sandbox, so somebody who breaks into this host has the account it \
-                 runs as: {why}"
+                "not in a sandbox of its own, so somebody who broke in would reach whatever \
+                 this account can. {why}"
             ),
         );
     }
