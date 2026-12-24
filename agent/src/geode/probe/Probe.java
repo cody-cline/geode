@@ -26,6 +26,7 @@ import java.util.jar.JarFile;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.Label;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
@@ -320,6 +321,9 @@ public final class Probe {
                             "()Ljava/nio/file/Path;", false);
                     mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Object", "toString",
                             "()Ljava/lang/String;", false);
+                } else if ("getSpace".equals(name)) {
+                    room(mv);
+                    return null;
                 } else if ("getGroupIDs".equals(name)) {
                     mv.visitCode();
                     mv.visitInsn(Opcodes.ICONST_0);
@@ -346,6 +350,47 @@ public final class Probe {
             }
         }, 0);
         return writer.toByteArray();
+    }
+
+    /**
+     * How much room there is, for <code>File.getUsableSpace</code> and the two
+     * like it: none where there is nothing, and else what <code>FileStore</code>
+     * says about the folder this was started in.
+     */
+    private static void room(MethodVisitor mv) {
+        String file = "java/io/File";
+        String store = "java/nio/file/FileStore";
+        mv.visitCode();
+        mv.visitVarInsn(Opcodes.ALOAD, 1);
+        mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, file, "exists", "()Z", false);
+        Label there = new Label();
+        mv.visitJumpInsn(Opcodes.IFNE, there);
+        mv.visitInsn(Opcodes.LCONST_0);
+        mv.visitInsn(Opcodes.LRETURN);
+        // In the order Java numbers them.
+        String[] asked = {"getTotalSpace", "getUnallocatedSpace", "getUsableSpace"};
+        Label next = there;
+        for (int what = 0; what < asked.length; what++) {
+            mv.visitLabel(next);
+            mv.visitFrame(Opcodes.F_SAME, 0, null, 0, null);
+            next = new Label();
+            if (what < asked.length - 1) {
+                mv.visitVarInsn(Opcodes.ILOAD, 2);
+                mv.visitIntInsn(Opcodes.BIPUSH, what);
+                mv.visitJumpInsn(Opcodes.IF_ICMPNE, next);
+            }
+            mv.visitTypeInsn(Opcodes.NEW, file);
+            mv.visitInsn(Opcodes.DUP);
+            mv.visitLdcInsn(".");
+            mv.visitMethodInsn(Opcodes.INVOKESPECIAL, file, "<init>", "(Ljava/lang/String;)V", false);
+            mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, file, "toPath", "()Ljava/nio/file/Path;", false);
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, "java/nio/file/Files", "getFileStore",
+                    "(Ljava/nio/file/Path;)L" + store + ";", false);
+            mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, store, asked[what], "()J", false);
+            mv.visitInsn(Opcodes.LRETURN);
+        }
+        mv.visitMaxs(0, 0);
+        mv.visitEnd();
     }
 
     /** The same method, with no call to the two that open the drive. */

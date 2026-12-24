@@ -2,12 +2,14 @@ package geode.probe;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.lang.management.ManagementFactory;
 import java.net.DatagramPacket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.NetworkInterface;
 import java.net.Socket;
 import java.net.SocketAddress;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -30,9 +32,12 @@ import javax.sound.sampled.LineUnavailableException;
 public final class Outside {
     private Outside() {}
 
-    /** What to start in place of this command, when all it does is open something. */
+    /** What to start in place of this command: see {@link #opened}, {@link #java}. */
     public static List<String> started(List<String> command) {
         try {
+            if (command.get(0).matches("(?i)(.*[/\\\\])?javaw?(\\.exe)?")) {
+                return java(command);
+            }
             String what = opened(command);
             if (what == null || !open(what)) {
                 return command;
@@ -44,6 +49,21 @@ public final class Outside {
         } catch (Throwable t) {
             return command;
         }
+    }
+
+    /**
+     * Another Java, which a mod starts to say why the game crashed or to load
+     * itself. It is in the same sandbox and has to be told the same about it.
+     */
+    private static List<String> java(List<String> command) {
+        List<String> told = new ArrayList<String>(command);
+        for (String arg : ManagementFactory.getRuntimeMXBean().getInputArguments()) {
+            if ((arg.startsWith("-javaagent:") && arg.contains("geode-probe.jar=")
+                    || arg.startsWith("-Duser.home=")) && !command.contains(arg)) {
+                told.add(1, arg);
+            }
+        }
+        return told;
     }
 
     /** What this command would open, or null when that is not what it is for. */
@@ -179,7 +199,8 @@ public final class Outside {
                 return way;
             }
             InetAddress to = ((InetSocketAddress) asked).getAddress();
-            if (!to.isLoopbackAddress() && !to.isSiteLocalAddress()) {
+            if (System.getenv("GEODE_LOCALHOST") == null
+                    || !to.isLoopbackAddress() && !to.isSiteLocalAddress()) {
                 return asked;
             }
             way = asked;

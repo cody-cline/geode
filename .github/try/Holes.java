@@ -123,17 +123,7 @@ public class Holes {
         on("desktop reveal", 8, () -> { Desktop.getDesktop().browseFileDirectory(shot.toFile()); return "went"; });
         on("desktop edit", 8, () -> { Desktop.getDesktop().edit(shot.toFile()); return "went"; });
 
-        on("awt text", 10, () -> { Clipboard c = Toolkit.getDefaultToolkit().getSystemClipboard(); String before = (String) c.getData(DataFlavor.stringFlavor); c.setContents(new StringSelection("from awt"), null); return "was " + before + ", now " + c.getData(DataFlavor.stringFlavor); });
-        on("awt image", 10, () -> {
-            BufferedImage image = new BufferedImage(40, 30, BufferedImage.TYPE_INT_RGB);
-            Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new Transferable() {
-                public DataFlavor[] getTransferDataFlavors() { return new DataFlavor[] {DataFlavor.imageFlavor}; }
-                public boolean isDataFlavorSupported(DataFlavor f) { return f.equals(DataFlavor.imageFlavor); }
-                public Object getTransferData(DataFlavor f) { return image; }
-            }, null);
-            System.out.println("COPIED"); System.out.flush(); Thread.sleep(4000);
-            return Toolkit.getDefaultToolkit().getSystemClipboard().isDataFlavorAvailable(DataFlavor.imageFlavor);
-        });
+        awt();
         on("awt window", 10, () -> { Frame f = new Frame("holes"); f.setSize(200, 100); f.setVisible(true); Thread.sleep(1000); boolean shows = f.isShowing(); f.dispose(); return shows; });
         on("swing chooser", 12, () -> { var c = new javax.swing.JFileChooser(); return c.getCurrentDirectory() + " " + (c.getCurrentDirectory() == null ? null : c.getCurrentDirectory().list() == null ? "unreadable" : c.getCurrentDirectory().list().length); });
 
@@ -150,9 +140,27 @@ public class Holes {
         });
         on("glfw text", 20, () -> null);
         if (only.isEmpty() || only.contains("glfw")) glfw();
+        dialogs();
+        Runtime.getRuntime().halt(0);
+    }
+
+    static void awt() {
+        on("awt text", 10, () -> { Clipboard c = Toolkit.getDefaultToolkit().getSystemClipboard(); String before = (String) c.getData(DataFlavor.stringFlavor); c.setContents(new StringSelection("from awt"), null); return "was " + before + ", now " + c.getData(DataFlavor.stringFlavor); });
+        on("awt image", 10, () -> {
+            BufferedImage image = new BufferedImage(40, 30, BufferedImage.TYPE_INT_RGB);
+            Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new Transferable() {
+                public DataFlavor[] getTransferDataFlavors() { return new DataFlavor[] {DataFlavor.imageFlavor}; }
+                public boolean isDataFlavorSupported(DataFlavor f) { return f.equals(DataFlavor.imageFlavor); }
+                public Object getTransferData(DataFlavor f) { return image; }
+            }, null);
+            System.out.println("COPIED"); System.out.flush(); Thread.sleep(4000);
+            return Toolkit.getDefaultToolkit().getSystemClipboard().isDataFlavorAvailable(DataFlavor.imageFlavor);
+        });
+    }
+
+    static void dialogs() {
         on("dialog message", 9, () -> { Class<?> t = Class.forName("org.lwjgl.util.tinyfd.TinyFileDialogs"); System.out.println("DIALOG"); System.out.flush(); return t.getMethod("tinyfd_messageBox", CharSequence.class, CharSequence.class, CharSequence.class, CharSequence.class, boolean.class).invoke(null, "Holes", "Hello", "ok", "info", true); });
         on("dialog open", 12, () -> { Class<?> t = Class.forName("org.lwjgl.util.tinyfd.TinyFileDialogs"); System.out.println("DIALOG"); System.out.flush(); return t.getMethod("tinyfd_openFileDialog", CharSequence.class, CharSequence.class, PointerBuffer(), CharSequence.class, boolean.class).invoke(null, "Pick one", System.getProperty("pick", ""), null, null, false); });
-        Runtime.getRuntime().halt(0);
     }
 
     static Class<?> PointerBuffer() throws Exception { return Class.forName("org.lwjgl.PointerBuffer"); }
@@ -177,6 +185,16 @@ public class Holes {
             GLFW.glfwSetWindowMonitor(w, 0, 50, 50, 300, 200, 0);
             System.out.println("GLFW WAITS"); System.out.flush();
             for (int i = 0; i < 100; i++) { GLFW.glfwPollEvents(); Thread.sleep(50); }
+            if (WINDOWS) {
+                // As a mod has it: the game's own window is the one in front.
+                on("speech", 30, () -> run("powershell.exe", "-NoProfile", "-Command", "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.GetInstalledVoices().Count; $s.Speak('hello'); 'spoke'; (New-Object -ComObject SAPI.SpVoice).Speak('hello')"));
+                GLFW.glfwShowWindow(w); GLFW.glfwFocusWindow(w); GLFW.glfwPollEvents();
+                System.out.println("in front " + GLFW.glfwGetWindowAttrib(w, GLFW.GLFW_FOCUSED));
+                awt();
+                GLFW.glfwFocusWindow(w); GLFW.glfwPollEvents();
+                System.out.println("in front " + GLFW.glfwGetWindowAttrib(w, GLFW.GLFW_FOCUSED));
+                dialogs();
+            }
             GLFW.glfwDestroyWindow(w);
         } catch (Throwable t) { System.out.println("glfw FAILS " + t); }
     }

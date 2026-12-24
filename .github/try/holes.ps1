@@ -25,7 +25,7 @@ foreach ($how in 'free', 'boxed') {
   "==== $how"
   $own = "C:\try\own-$how"; mkdir $own -Force | Out-Null
   powershell -STA -Command "Set-Clipboard 'from outside'"
-  Set-Content C:\try\lib\args.txt "-cp `"$($cp -replace '\\', '/')`" -Dpick=C:/try/pick.txt Holes"
+  Set-Content C:\try\lib\args.txt "-cp `"$($cp -replace '\\', '/')`" -Dpick=C:/try/pick.txt -XX:+BytecodeVerificationLocal Holes"
   $log = "C:\try\$how.txt"
   $p = Start-Process $exe -ArgumentList $how, '-', $java, $lib, $own, '@C:\try\lib\args.txt' -PassThru -NoNewWindow -RedirectStandardOutput $log -RedirectStandardError "$log.err"
   $seen = @{}
@@ -57,4 +57,13 @@ foreach ($how in 'free', 'boxed') {
   Get-Process explorer, rundll32, cmd -ErrorAction SilentlyContinue | ForEach-Object { "    runs: $($_.Name) $($_.MainWindowTitle)" }
 }
 Stop-Job $discord
+"==== how much room, by each Java"
+Set-Content C:\try\Room.java 'public class Room { public static void main(String[] a) throws Exception { java.io.File f = new java.io.File("."); System.out.println(System.getProperty("java.version") + " total " + (f.getTotalSpace() >> 30) + " free " + (f.getFreeSpace() >> 30) + " usable " + (f.getUsableSpace() >> 30) + " of nothing " + new java.io.File("no such").getUsableSpace() + " appdata " + System.getenv("APPDATA")); } }'
+& C:\try\jdk\bin\javac.exe --release 8 -d C:\try\lib C:\try\Room.java 2>$null
+foreach ($which in '8', '11', '17', '21', '25') {
+  $from = (Get-ChildItem "env:JAVA_HOME_$($which)_*" -ErrorAction SilentlyContinue | Select-Object -First 1).Value
+  if (-not $from) { "no Java $which here"; continue }
+  Copy-Item -Recurse $from "C:\try\jdk$which"
+  foreach ($how in 'free', 'boxed') { "$how`: " + ((& $exe $how - "C:\try\jdk$which\bin\java.exe" C:\try\lib "C:\try\own-$how" '-XX:+BytecodeVerificationLocal' -cp C:/try/lib Room 2>&1 | Select-String -NotMatch 'Sharing is only') -join ' | ') }
+}
 exit 0

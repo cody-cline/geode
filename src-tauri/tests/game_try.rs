@@ -9,6 +9,7 @@
 //!   game A fabric 1.21.1 boxed mod mod      with what was said above, which is then forgotten
 //!   wait A 300 text | sleep 5 | say <to the server> | count A text | tail A 20
 //!   front | key f11 | type text | click 100 200 | move 60 10 | hold w 3 | rect | windows | shake 20
+//!   run <something for the shell>
 //!   stop A | stopserver | echo text
 
 use std::collections::BTreeMap;
@@ -293,6 +294,13 @@ async fn main() {
             "move" => hands::shift(words[0].parse().unwrap(), words[1].parse().unwrap()),
             "rect" => println!("         {}", hands::rect()),
             "windows" => println!("         {}", hands::windows().join(" | ")),
+            "run" => {
+                let (shell, with) = if cfg!(windows) { ("pwsh", "-Command") } else { ("bash", "-c") };
+                let done = tokio::process::Command::new(shell).args([with, rest]).env("OUT", &out).output().await.unwrap();
+                for line in String::from_utf8_lossy(&[done.stdout, done.stderr].concat()).lines().take(40) {
+                    println!("         {}", line.chars().take(300).collect::<String>());
+                }
+            }
             _ => panic!("no such line: {line}"),
         }
     }

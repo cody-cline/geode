@@ -1,0 +1,22 @@
+server vanilla 1.12.2 25590
+option guiScale:2
+arg --server
+arg localhost
+arg --port
+arg 25590
+game A vanilla 1.12.2 boxed
+wait server 200 joined the game
+sleep 6
+front
+say tellraw @a {"text":"LINKLINKLINKLINKLINK","clickEvent":{"action":"open_url","value":"https://example.com/from-chat"}}
+key t
+sleep 1
+run import -window root $OUT/chat.png
+rect
+click 60 389
+sleep 2
+run import -window root $OUT/asked.png
+click 216 292
+sleep 3
+run import -window root $OUT/after.png
+tail A 8

@@ -2,11 +2,12 @@
 memory 3072
 server neoforge 1.21.1 25590 create create-tweaked-controllers
 option guiScale:2
+file peek/peek.jar|copy:peek.jar
 option key_key.use:key.keyboard.u
-java -javaagent:mods/peek.jar=com.getitemfromblock.create_tweaked_controllers.input.GamepadInputs#axis,buttons,selectedGamepad;com.getitemfromblock.create_tweaked_controllers.controller.TweakedLinkedControllerClientHandler#MODE
+java -javaagent:peek/peek.jar=com.getitemfromblock.create_tweaked_controllers.input.GamepadInputs#axis,buttons,selectedGamepad;com.getitemfromblock.create_tweaked_controllers.controller.TweakedLinkedControllerClientHandler#MODE
 join localhost:25590
 memory 3072
-game TF neoforge 1.21.1 free create create-tweaked-controllers ./peek.jar
+game TF neoforge 1.21.1 free create create-tweaked-controllers
 wait TF 400 advancements
 sleep 20
 say item replace entity TesterTF weapon.mainhand with create_tweaked_controllers:tweaked_linked_controller
@@ -19,11 +20,12 @@ tail TF 5
 bad TF
 stop TF
 option guiScale:2
+file peek/peek.jar|copy:peek.jar
 option key_key.use:key.keyboard.u
-java -javaagent:mods/peek.jar=com.getitemfromblock.create_tweaked_controllers.input.GamepadInputs#axis,buttons,selectedGamepad;com.getitemfromblock.create_tweaked_controllers.controller.TweakedLinkedControllerClientHandler#MODE
+java -javaagent:peek/peek.jar=com.getitemfromblock.create_tweaked_controllers.input.GamepadInputs#axis,buttons,selectedGamepad;com.getitemfromblock.create_tweaked_controllers.controller.TweakedLinkedControllerClientHandler#MODE
 join localhost:25590
 memory 3072
-game TB neoforge 1.21.1 boxed create create-tweaked-controllers ./peek.jar
+game TB neoforge 1.21.1 boxed create create-tweaked-controllers
 wait TB 400 advancements
 sleep 20
 say item replace entity TesterTB weapon.mainhand with create_tweaked_controllers:tweaked_linked_controller

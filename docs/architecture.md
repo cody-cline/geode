@@ -175,11 +175,10 @@ library with no webview in its dependency tree at all.
   home are opened to what is in one, and the app asks it in a system dialog the
   window cannot answer (`desktop.rs`). Without a yes nothing in that save is
   written. `geoded` has no window and does not ask: whoever holds its token may
-  change this. Not working in there: links in chat
-  in 1.12.2 and older, where Java asks the message bus whether there is a
-  browser, dragging a file onto the window, an input method that needs the
-  message bus, and a `-javaagent` or any other file named by a path outside the
-  instance, unless there is a link to its folder in `.minecraft`.
+  change this. Not working in there: dragging a file onto the window, an input
+  method that needs the message bus, and a `-javaagent` or any other file named
+  by a path outside the instance, unless there is a link to its folder in
+  `.minecraft`.
 
   On Windows and macOS (`launch/sandbox_elsewhere.rs`) the same is there and is
   off until somebody turns it on for an instance, because nobody has played for
@@ -197,7 +196,8 @@ library with no webview in its dependency tree at all.
     TCP through netty, as the game does it, and UDP the way Java does it, which
     is what voice chat mods talk (`sandbox/datagrams.rs`). UDP to a port from
     49152 up is left alone: that is the voice chat of a world open in the same
-    game, so on one computer nobody hears the other player in one of those.
+    game, so on one computer nobody hears the other player in one of those. What
+    a mod has open in the game itself is connected to in there.
   - *The mouse* cannot be held by a program in a container on Windows, and a
     game is lent it: `lend_the_mouse` there.
   - *Controllers* are there on Windows only for a program that asks in a newer
@@ -205,9 +205,9 @@ library with no webview in its dependency tree at all.
     set them. GLFW cannot, so the agent answers for it (`Pads` in `agent/`), and
     only where GLFW has nothing itself. It has what Windows says of an Xbox
     controller to go by. So there are four at most, no wheels or flight sticks,
-    a PlayStation controller shows as an Xbox one, and its middle button is not
-    there. What Minecraft 1.12.2 and older had for controllers, LWJGL 2's own,
-    finds none.
+    a PlayStation controller shows as an Xbox one, its middle button is not
+    there, and its directional pad does nothing while two ways are pressed. What
+    Minecraft 1.12.2 and older had for controllers, LWJGL 2's own, finds none.
   - *The microphone* is given to a game on both unless `allow_microphone` is
     `false`. macOS asks the player as well, about Geode, because Geode is what
     started the game: `Info.plist` says what for and `Entitlements.plist` lets it
