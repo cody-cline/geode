@@ -17,6 +17,7 @@ use crate::error::{Error, Result};
 use crate::meta::piston::{Library, VersionJson};
 use crate::net::{sha1_file, Download, Progress};
 use crate::paths::{maven_relative_path, Paths};
+use crate::sandbox::Reach;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Flavor {
@@ -534,12 +535,19 @@ async fn run_processor(
         .map(|a| expand_arg(a, tokens, paths))
         .collect::<Result<_>>()?;
 
-    let mut command = tokio::process::Command::new(java_exe);
     // A Forge processor is a jar from Forge's own manifest, run here on this
-    // machine, so it is given no more of Geode's environment than a server is.
-    // See [`crate::childenv`].
-    crate::childenv::keep_geodes_own_out(&mut command);
-    let output = command
+    // machine, so it gets a sandbox as a server does: the library store, which
+    // is where what it makes goes, and the other things it is told about.
+    let mut reach = Reach::default().write(paths.libraries());
+    for (name, value) in tokens {
+        reach = match name.as_str() {
+            "MINECRAFT_JAR" | "INSTALLER" => reach.read(value),
+            "ROOT" => reach.write(value),
+            _ => reach,
+        };
+    }
+    let output = crate::sandbox::java(java_exe, Some(reach))
+        .await?
         .arg("-cp")
         .arg(cp.join(sep))
         .arg(&main_class)
@@ -1028,6 +1036,8 @@ mod tests {
     /// An installer whose one processor is handed a file out of the installer.
     #[cfg(unix)]
     fn patching_installer(paths: &Paths, loader: &str) {
+        std::fs::create_dir_all(&paths.root).unwrap();
+        std::fs::write(paths.root.join("client.jar"), "").unwrap();
         let mut tool = std::io::Cursor::new(Vec::new());
         {
             use std::io::Write;
@@ -1096,7 +1106,7 @@ mod tests {
                     Flavor::NeoForge,
                     "1.21.1",
                     "21.1.248",
-                    Path::new("client.jar"),
+                    &paths.root.join("client.jar"),
                     HashMap::new(),
                     java,
                     &Progress::silent("forge"),
@@ -1124,7 +1134,7 @@ mod tests {
 
         let scratch = crate::paths::Scratch::new("forge-apart");
         let paths = &scratch.paths;
-        let started = paths.root.join("started");
+        let started = paths.libraries().join("started");
         patching_installer(paths, "21.1.248");
         // Run once with nothing, to see that it can be, and then as a step.
         let java = stand_in_java(
@@ -1145,7 +1155,7 @@ mod tests {
         let run = |mc: &'static str, loader: &'static str, progress: Progress| {
             let (client, java) = (&client, &java);
             async move {
-                let vanilla = Path::new("client.jar");
+                let vanilla = &paths.root.join("client.jar");
                 install(
                     client, paths, Flavor::NeoForge, mc, loader, vanilla, HashMap::new(), java,
                     &progress,

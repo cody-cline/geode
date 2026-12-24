@@ -1575,10 +1575,10 @@ mod tests {
     /// A Brigadier tree in the shape the probe writes one, so
     /// [`super::probe::read`] is the thing under test alongside the rest.
     async fn write_command_tree(paths: &Paths, id: &str) {
-        let dir = paths.server(id);
-        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let file = super::super::probe::tree_file(paths, id);
+        tokio::fs::create_dir_all(file.parent().unwrap()).await.unwrap();
         tokio::fs::write(
-            super::super::probe::tree_file(paths, id),
+            file,
             r#"{"type":"root","children":{
                  "ban":{"type":"literal"},
                  "ban-ip":{"type":"literal"},

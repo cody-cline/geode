@@ -132,6 +132,8 @@ async fn put_in_place(
                 &builder.jar.file_name,
                 &paths.cache(),
                 &workspace,
+                &run,
+                !server.settings.allow_unsandboxed,
                 &args,
                 builder.heap_mb,
                 builder.stage,

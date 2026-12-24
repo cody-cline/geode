@@ -289,6 +289,9 @@ pub struct ServerSettings {
     /// Only for somebody who has a reason and has read the warning: anybody
     /// who can join can then run programs on this machine.
     pub allow_log4shell: bool,
+    /// Start it with no sandbox around it, on the whole computer as whoever
+    /// runs Geode. For somebody who has read the warning, like the one above.
+    pub allow_unsandboxed: bool,
     /// Start this server when a headless host starts.
     ///
     /// Off by default, and asked for rather than inferred: a host that
@@ -315,6 +318,7 @@ impl Default for ServerSettings {
             keep_backups: Some(10),
             read_commands: true,
             allow_log4shell: false,
+            allow_unsandboxed: false,
             start_with_host: false,
         }
     }

@@ -825,13 +825,20 @@ where
     let bytes = tokio::fs::read(staging.join("server.json"))
         .await
         .map_err(|_| Error::msg("what arrived holds no server.json, so it is not a server"))?;
-    let record: crate::server::Server = serde_json::from_slice(&bytes)
+    let mut record: crate::server::Server = serde_json::from_slice(&bytes)
         .map_err(|e| Error::json("the transferred server.json", e))?;
     if record.id != id {
         return Err(Error::msg(format!(
             "that transfer holds the server '{}', not '{id}'",
             record.id
         )));
+    }
+    // Neither is anybody else's to turn off on this computer.
+    if record.settings.allow_unsandboxed || record.settings.allow_log4shell {
+        record.settings.allow_unsandboxed = false;
+        record.settings.allow_log4shell = false;
+        let whole = serde_json::to_vec_pretty(&record)?;
+        crate::server::write_atomic(&staging.join("server.json"), &whole).await?;
     }
 
     // Checked again: the clash check at the start of a transfer is minutes old

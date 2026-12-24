@@ -25,6 +25,7 @@ use tokio::io::BufReader;
 use crate::error::{Error, Result};
 use crate::net::{Download, Progress};
 use crate::paths::Paths;
+use crate::sandbox::Reach;
 
 /// How to start what an installer produced.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,11 +55,13 @@ const SILENCE: u32 = 60;
 
 /// Download a tool and run it, streaming its output into the progress detail.
 ///
-/// `work_dir` is both the working directory and, for every tool here, where the
-/// result is written. The output is streamed rather than buffered because these
-/// runs are long — a Forge install fetches a full library set, and a Spigot
-/// build compiles Minecraft from source for ten minutes or more — and a still
-/// progress bar for that long is indistinguishable from a hang.
+/// `work_dir` is the working directory and `run` the server the result is
+/// written into, which for an installer is the same folder. Those two and the
+/// tool are all it reaches of this computer, unless the server is one whose
+/// sandbox was turned off. The output is streamed rather than buffered because
+/// these runs are long — a Forge install fetches a full library set, and a
+/// Spigot build compiles Minecraft from source for ten minutes or more — and a
+/// still progress bar for that long is indistinguishable from a hang.
 #[allow(clippy::too_many_arguments)] // one tool invocation's parts, travelling together
 pub async fn run_tool(
     client: &reqwest::Client,
@@ -67,6 +70,8 @@ pub async fn run_tool(
     file_name: &str,
     cache_dir: &Path,
     work_dir: &Path,
+    run: &Path,
+    sandboxed: bool,
     args: &[String],
     heap_mb: Option<u32>,
     stage: &str,
@@ -91,7 +96,18 @@ pub async fn run_tool(
     // total would be inventing progress.
     progress.stage(stage, 0).await;
 
-    let mut command = tokio::process::Command::new(java);
+    let reach = Reach::default().read(&tool).write(work_dir).write(run);
+    let mut command = crate::sandbox::java(java, sandboxed.then_some(reach)).await?;
+    if sandboxed && work_dir != run && crate::sandbox::unavailable().await.is_none() {
+        // BuildTools keeps Git's settings and Maven's downloads in the home
+        // folder, and it is not given that one. Java takes no notice of `HOME`
+        // and the Javas it starts take none of its arguments.
+        let home = work_dir.join("home");
+        tokio::fs::create_dir_all(&home).await?;
+        let mut options = std::env::var("JAVA_TOOL_OPTIONS").unwrap_or_default();
+        options.push_str(&format!(" -Duser.home='{}'", home.display()));
+        command.env("HOME", &home).env("JAVA_TOOL_OPTIONS", options);
+    }
     // Left to itself the JVM sizes the heap from the machine's memory, which is
     // how BuildTools ends up refusing to start on a small one.
     if let Some(mb) = heap_mb {
@@ -111,11 +127,6 @@ pub async fn run_tool(
         .map_err(|e| Error::msg(format!("could not build a PATH for the tool: {e}")))?;
         command.env("PATH", combined);
     }
-    // Last, so it also covers anything set above naming one of them: an
-    // installer is a jar somebody else wrote, downloaded a moment ago, and a
-    // command keeps the last word said about each name. See
-    // [`crate::childenv`].
-    crate::childenv::keep_geodes_own_out(&mut command);
     let child = command
         .arg("-jar")
         .arg(&tool)
