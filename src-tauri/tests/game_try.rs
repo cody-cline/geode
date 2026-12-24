@@ -81,6 +81,12 @@ struct Next {
 async fn main() {
     geode_lib::sandbox::helper();
     geode_lib::instance::pack_reader::run_if_asked();
+    // A click is at a dot of the screen, also where Windows makes everything larger.
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::UI::HiDpi::*;
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let script = std::fs::read_to_string(&args[0]).unwrap_or_else(|why| panic!("{}: {why}", args[0]));
     let out = PathBuf::from(&args[1]);
@@ -96,6 +102,7 @@ async fn main() {
     let mut server_id = String::new();
     let mut next = Next::default();
     let mut verdicts: Vec<String> = Vec::new();
+    let (mut marks, mut rates) = (BTreeMap::<String, usize>::new(), BTreeMap::<String, f64>::new());
     let from = Instant::now();
     for line in script.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')) {
         println!("[{:6.1}] {line}", from.elapsed().as_secs_f32());
@@ -265,6 +272,46 @@ async fn main() {
                 for line in seen.iter().rev().take(3).rev() {
                     println!("           {}", line.chars().take(260).collect::<String>());
                 }
+            }
+            // What voice chat heard since then: "loudest A over 100 <a verdict, or - for none>".
+            "mark" => drop(marks.insert(words[0].to_string(), said[words[0]].lines.lock().unwrap().len())),
+            "loudest" => {
+                let from = marks.get(words[0]).copied().unwrap_or(0);
+                let all = said[words[0]].lines.lock().unwrap();
+                let heard = all.iter().skip(from).filter(|line| line.contains("geodetest: mic"));
+                let heard: Vec<i64> = heard.filter_map(|line| line.split_whitespace().last()?.parse().ok()).collect();
+                let most = heard.iter().max().copied().unwrap_or(0);
+                println!("         heard in {} seconds, loudest {most} of 32767", heard.len());
+                let limit: i64 = words[2].parse().unwrap();
+                let what = words[3..].join(" ");
+                if what != "-" {
+                    let well = if words[1] == "over" { most > limit } else { most < limit };
+                    println!("         {} {}: {what}", if well { "PASS" } else { "FAIL" }, words[0]);
+                    verdicts.push(format!("{} {}: {what}", if well { "PASS" } else { "FAIL" }, words[0]));
+                }
+            }
+            "seen" => {
+                let (text, what) = rest.split_once(' ').unwrap().1.split_once('|').unwrap();
+                let seen = said[words[0]].has(text);
+                println!("         {} lines, {}", seen.len(), seen.first().map_or("", |line| line));
+                verdicts.push(format!("{} {}: {what}", if seen.is_empty() { "FAIL" } else { "PASS" }, words[0]));
+            }
+            "rate" => {
+                let half = |line: &String| line.split("half above ").nth(1)?.split(',').next()?.parse::<f64>().ok();
+                let seen = said[words[0]].has("frames: half");
+                seen.iter().for_each(|line| println!("           {line}"));
+                // Not the first, in which the world is still coming in.
+                let mut all: Vec<f64> = seen.iter().skip(1).filter_map(half).collect();
+                all.sort_by(f64::total_cmp);
+                rates.insert(words[0].to_string(), all.get(all.len() / 2).copied().unwrap_or(0.0));
+                println!("         {} frames a second", rates[words[0]]);
+            }
+            "nearly" => {
+                let part = rates[words[0]] / rates[words[1]];
+                println!("         {part:.2} of what it is without");
+                let what = words[3..].join(" ");
+                let well = part >= words[2].parse::<f64>().unwrap();
+                verdicts.push(format!("{} {}: {what} ({} frames a second, {} without)", if well { "PASS" } else { "FAIL" }, words[0], rates[words[0]], rates[words[1]]));
             }
             "tail" => {
                 let all = said[words[0]].lines.lock().unwrap();
@@ -462,11 +509,12 @@ async fn main() {
                         let before = hands::windows();
                         hands::key("t", None);
                         nap(1.2).await;
-                        // The newest line of the chat, from the bottom of a window as it opens.
-                        hands::click(x, 389);
+                        // The newest line of the chat, from the bottom of the window.
+                        let (wide, high) = hands::size();
+                        hands::click(x, high - 91);
                         nap(1.5).await;
                         if yes {
-                            hands::click(216, 292);
+                            hands::click(wide / 2 - 211, high / 2 + 52);
                         }
                         let mut new = Vec::new();
                         for _ in 0..40 {
@@ -498,8 +546,8 @@ async fn main() {
                 }
             }
             "run" => {
-                let (shell, with) = if cfg!(windows) { ("pwsh", "-Command") } else { ("bash", "-c") };
-                let done = tokio::process::Command::new(shell).args([with, rest]).env("OUT", &out).output().await.unwrap();
+                let (shell, with) = if cfg!(windows) { (if std::env::var_os("GITHUB_ACTIONS").is_some() { "pwsh" } else { "powershell" }, "-Command") } else { ("bash", "-c") };
+                let done = tokio::process::Command::new(shell).args([with, rest]).env("OUT", &out).env("HERE", &beside).output().await.unwrap();
                 for line in String::from_utf8_lossy(&[done.stdout, done.stderr].concat()).lines().take(40) {
                     println!("         {}", line.chars().take(300).collect::<String>());
                 }
@@ -581,6 +629,9 @@ mod hands {
     }
     pub fn rect() -> String {
         xdotool(&["getwindowgeometry", &window()]).replace('\n', " ")
+    }
+    pub fn size() -> (i32, i32) {
+        (854, 480)
     }
     pub fn close(_: &[&str]) {}
     pub fn windows() -> Vec<String> {
@@ -666,6 +717,13 @@ mod hands {
             ClientToScreen(window(), &mut p);
             let screen = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
             format!("at {},{} size {}x{} on a screen of {screen:?}", p.x, p.y, r.right, r.bottom)
+        }
+    }
+    pub fn size() -> (i32, i32) {
+        unsafe {
+            let mut r: RECT = std::mem::zeroed();
+            GetClientRect(window(), &mut r);
+            (r.right, r.bottom)
         }
     }
     unsafe fn press(vk: u16, down: bool) {
@@ -774,6 +832,9 @@ mod hands {
         script(&format!("{JAVA} to set frontmost to true"));
         std::thread::sleep(std::time::Duration::from_millis(500));
         rect()
+    }
+    pub fn size() -> (i32, i32) {
+        (854, 480)
     }
     pub fn rect() -> String {
         let screen = unsafe { CGDisplayBounds(CGMainDisplayID()) };

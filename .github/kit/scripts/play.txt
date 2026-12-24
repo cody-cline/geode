@@ -1,0 +1,6 @@
+# For a person, until they close the game.
+server fabric 1.21.1 25590 simple-voice-chat fabric-api
+join localhost:25590
+game You fabric 1.21.1 boxed simple-voice-chat controlify yacl fabric-api
+wait You 36000 nothing ever says this
+stopserver

@@ -1,0 +1,13 @@
+# An old one with Forge, which has another way with the window and the mouse.
+server vanilla 1.12.2 25590
+option guiScale:2
+arg --server
+arg localhost
+arg --port
+arg 25590
+game A forge 1.12.2 boxed
+wait server 400 TesterA joined the game
+sleep 12
+play A 1.12.2
+stop A
+stopserver

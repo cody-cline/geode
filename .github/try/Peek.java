@@ -18,6 +18,14 @@ public class Peek {
                         for (Field f : c.getDeclaredFields())
                             if (f.getType() == int.class && (f.getModifiers() & (Modifier.STATIC | Modifier.FINAL)) == Modifier.STATIC) {
                                 f.setAccessible(true); fps = f; System.out.println("frames: from " + f);
+                                for (Method m : c.getDeclaredMethods())
+                                    if (m.getReturnType() == c && m.getParameterCount() == 0 && Modifier.isStatic(m.getModifiers())) try {
+                                        m.setAccessible(true); Object game = m.invoke(null);
+                                        ((java.util.concurrent.Executor) game).execute(() -> { try {
+                                            Method get = c.getClassLoader().loadClass("org.lwjgl.opengl.GL11").getMethod("glGetString", int.class);
+                                            System.out.println("frames: drawn by " + get.invoke(null, 0x1F01) + ", " + get.invoke(null, 0x1F02));
+                                        } catch (Throwable e) { System.out.println("frames: drawn by nobody knows: " + e); } });
+                                    } catch (Throwable e) { System.out.println("frames: " + e); }
                             }
                     }
                     try { if (fps != null) seen.add(fps.getInt(null)); } catch (Throwable e) { }

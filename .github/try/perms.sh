@@ -4,7 +4,7 @@ sw_vers; csrutil status
 lib=/tmp/try/lib; mkdir -p $lib
 clang -fobjc-arc -Wno-deprecated-declarations -framework AppKit -framework AVFoundation -framework IOKit -framework ApplicationServices -o $lib/perm ../.github/try/perm.m || exit 1
 codesign -f -s - $lib/perm
-exe=$(find target/debug -type f -perm +111 -name 'voice_try-*' | grep -v '\.' | head -1)
+exe=$(ls -t $(find target/debug -type f -perm +111 -name 'voice_try-*' | grep -v '\.') | head -1)
 app=/tmp/try/perm.app; mkdir -p $app/Contents/MacOS; cp "$exe" $app/Contents/MacOS/geode
 cat > $app/Contents/Info.plist <<P
 <?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

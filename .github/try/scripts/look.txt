@@ -1,0 +1,17 @@
+option guiScale:2
+game A vanilla 1.21.1 boxed
+wait A 100 textures/atlas/gui.png-atlas
+sleep 8
+click 324 404
+sleep 2
+run import -window root $OUT/1-options.png
+stop A
+option guiScale:2
+game B vanilla 26.4.1 boxed
+wait B 100 gui
+sleep 14
+run import -window root $OUT/2-title.png
+click 324 404
+sleep 2
+run import -window root $OUT/2-options.png
+stop B

@@ -152,7 +152,11 @@ library with no webview in its dependency tree at all.
     game's behalf. Geode opens web pages, and for anything in the instance's
     `.minecraft` that folder itself: never a file, which would run as the
     player, and never the folder that was named, which a game could swap for a
-    file in between. One at a time, and what is asked for too soon is dropped.
+    file in between. A screenshot is the exception, because people click on its
+    name in the chat: Geode reads it and opens a picture that it made anew from
+    the dots (`launch/screenshot.rs`), in `cache/opened/`, where no game
+    reaches. One at a time, twenty in ten minutes, and what is asked for too
+    soon is dropped.
   - *An instance's variables and wrapper command* apply inside only, because an
     imported pack can bring both. Which sockets and folders are given is
     decided from Geode's own environment.
@@ -184,7 +188,7 @@ library with no webview in its dependency tree at all.
   off until somebody turns it on for an instance, because nobody has played for
   long in one: `SANDBOXED_UNLESS_SAID` in `instance/mod.rs` is the line to
   change. The game gets the same folders, and the jars in `mods/` only to read.
-  Six things are arranged differently:
+  Nine things are arranged differently:
   - *Skins* are downloaded into the middle of the assets, which every instance
     reads. So a game is told of an assets folder of its own, with links to the
     shared ones and a real `skins` in it.
@@ -216,6 +220,20 @@ library with no webview in its dependency tree at all.
     has no switch for one program. So there it is only the agent that says no
     (`Unheard`), to the two ways a mod has of recording in Java. That is every
     voice chat mod looked at, and not one with a library of its own.
+  - *The narrator* looks up on Windows, in a part of the registry that nothing in
+    a container can read, where its sound goes, and says nothing without an
+    answer. The agent gives it the loudspeaker (`withASpeaker`). That is
+    Minecraft since 1.19.3; the narrator of an older one stays silent.
+  - *A picture that a mod copies* goes through Geode on Windows, which lets a
+    program in a container leave words on the clipboard and nothing else. The
+    agent hands over its size and its dots (`Outside.copied`), and
+    `launch/picture.rs` puts it there. That is Java's own way of copying. A mod
+    with a library of its own, such as Screencopy, leaves an empty clipboard,
+    and so does one that copies a file.
+  - *Filling the screen* begins in Minecraft up to 1.12.2 with setting the screen
+    to the size it already has. Windows refuses a container even that, and the
+    game ended over it, so the agent has it go on (`nSwitchDisplayMode` in
+    `Probe.java`).
 
   Neither takes a wrapper command: the launch is refused rather than started
   without it.

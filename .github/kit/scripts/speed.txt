@@ -1,0 +1,61 @@
+# How fast it is, inside and outside, and with which graphics card.
+memory 2048
+prop level-type=minecraft\:normal
+server fabric 1.21.1 25590 fabric-api
+option guiScale:2
+option renderDistance:10
+option enableVsync:false
+option maxFps:260
+option soundCategory_master:0.0
+file peek/peek.jar|copy:peek.jar
+java -javaagent:peek/peek.jar=fps:20
+join localhost:25590
+memory 3072
+game A fabric 1.21.1 boxed sodium lithium fabric-api
+wait server 400 TesterA joined the game
+sleep 10
+front
+roam A 125
+seen A frames: drawn by|it says which graphics card draws
+rate A
+run Get-Process java* | ForEach-Object { "$($_.ProcessName) $([int]($_.WorkingSet64/1MB)) MB, private $([int]($_.PrivateMemorySize64/1MB)) MB, handles $($_.HandleCount), threads $($_.Threads.Count), cpu $([int]$_.CPU) s" }
+stop A
+option guiScale:2
+option renderDistance:10
+option enableVsync:false
+option maxFps:260
+option soundCategory_master:0.0
+file peek/peek.jar|copy:peek.jar
+java -javaagent:peek/peek.jar=fps:20
+join localhost:25590
+memory 3072
+game F fabric 1.21.1 free sodium lithium fabric-api
+wait server 400 TesterF joined the game
+sleep 10
+front
+roam F 125
+seen F frames: drawn by|it says which graphics card draws
+rate F
+run Get-Process java* | ForEach-Object { "$($_.ProcessName) $([int]($_.WorkingSet64/1MB)) MB, private $([int]($_.PrivateMemorySize64/1MB)) MB, handles $($_.HandleCount), threads $($_.Threads.Count), cpu $([int]$_.CPU) s" }
+stop F
+option guiScale:2
+option renderDistance:10
+option enableVsync:false
+option maxFps:260
+option soundCategory_master:0.0
+file peek/peek.jar|copy:peek.jar
+java -javaagent:peek/peek.jar=fps:20
+join localhost:25590
+memory 3072
+game B fabric 1.21.1 boxed sodium lithium fabric-api
+wait server 400 TesterB joined the game
+sleep 10
+front
+roam B 125
+seen B frames: drawn by|it says which graphics card draws
+rate B
+run Get-Process java* | ForEach-Object { "$($_.ProcessName) $([int]($_.WorkingSet64/1MB)) MB, private $([int]($_.PrivateMemorySize64/1MB)) MB, handles $($_.HandleCount), threads $($_.Threads.Count), cpu $([int]$_.CPU) s" }
+stop B
+nearly A F 0.8 the sandbox does not slow it down
+nearly B F 0.8 nor at the second start
+stopserver
