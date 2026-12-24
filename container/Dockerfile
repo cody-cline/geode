@@ -106,7 +106,10 @@ ENV GEODE_HOME=/data
 # out of the environment the server itself was given. A path is not a
 # credential; whoever can read the file could have read the token anyway.
 
-# The management API. Minecraft's own ports are published per server by the
+# The management API, over TLS with a certificate the host makes for itself and
+# keeps in /data. It prints the certificate's fingerprint when it starts, to
+# check when Geode asks. GEODE_PLAIN_HTTP=1 serves plain HTTP instead, for a
+# proxy of your own in front of it. Minecraft's own ports are published per server by the
 # person running this, since only they know which ones they want exposed.
 #
 # `geoded` defaults to loopback, which inside a container means nothing can
@@ -125,8 +128,12 @@ EXPOSE 8765
 # `curl` promised one. The address is read back out of GEODE_LISTEN rather than
 # written again, so a host told to listen somewhere else is still asked there —
 # shell form rather than exec form, because exec form expands nothing.
+#
+# `-k` because the host signs its own certificate, and there is nothing to lose
+# in asking this machine whether it answers. Plain HTTP second, for a host with
+# GEODE_PLAIN_HTTP on.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-    CMD curl -fsS "http://${GEODE_LISTEN}/health" || exit 1
+    CMD curl -fsSk "https://${GEODE_LISTEN}/health" || curl -fsS "http://${GEODE_LISTEN}/health" || exit 1
 
 # A server is asked to shut down and given up to two minutes to save, so the
 # stop timeout has to be longer than that or Docker's SIGKILL arrives mid-save

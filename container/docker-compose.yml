@@ -3,9 +3,13 @@
 #   openssl rand -hex 32 > geode_token.local && chmod 600 geode_token.local
 #   docker compose up -d
 #
-# Then, in Geode: Servers › Add a host, and give it this machine's address and
-# the token in that file. The container keeps running whether or not Geode is
-# open.
+# Then, in Geode: Settings › Server hosts, and give it this machine's address
+# and the token in that file. It shows you the host's fingerprint, which has to
+# be the one this prints:
+#
+#   docker compose logs geode-host | grep fingerprint
+#
+# The container keeps running whether or not Geode is open.
 
 services:
   geode-host:
@@ -55,10 +59,14 @@ services:
       # will take the machine down with it.
       GEODE_MAX_HEAP_MB: "${GEODE_MAX_HEAP_MB:-8192}"
 
+      # Only for a proxy of your own that does the encrypting. The host then
+      # serves plain HTTP, so let nothing but that proxy reach its port.
+      #   GEODE_PLAIN_HTTP: "1"
+
     ports:
-      # The management API. Do NOT publish this to the internet without TLS in
-      # front of it — a reverse proxy, or a tunnel. On a home network, leave it
-      # bound to the LAN.
+      # The management API, encrypted by the host itself. As written only this
+      # machine can reach it. For Geode on another computer, make it
+      # "8765:8765".
       - "127.0.0.1:8765:8765"
 
       # Minecraft itself. Add a line per server you actually want reachable;
@@ -67,8 +75,9 @@ services:
       - "25565:25565"
 
     volumes:
-      # Worlds, backups, downloaded JDKs. Everything you would be upset to
-      # lose is in here, and nothing outside it matters.
+      # Worlds, backups, downloaded JDKs, the certificate Geode knows this host
+      # by. Everything you would be upset to lose is in here, and nothing
+      # outside it matters.
       - geode-data:/data
 
     # A modded server will happily use everything it is given. These are the
@@ -80,8 +89,10 @@ services:
 
     healthcheck:
       # The API answering is the only useful definition of healthy: a server
-      # can legitimately be stopped, so process count proves nothing.
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8765/health"]
+      # can legitimately be stopped, so process count proves nothing. `-k`
+      # because the host signs its own certificate, and plain HTTP second for
+      # GEODE_PLAIN_HTTP.
+      test: ["CMD-SHELL", "curl -fsSk https://127.0.0.1:8765/health || curl -fsS http://127.0.0.1:8765/health"]
       interval: 30s
       timeout: 5s
       start_period: 20s
