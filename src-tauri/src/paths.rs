@@ -150,6 +150,11 @@ impl Paths {
     pub fn hosts_file(&self) -> PathBuf {
         self.root.join("hosts.json")
     }
+    /// The home folder a sandboxed game has in place of the player's, for what
+    /// Java and the graphics driver keep in one. See [`crate::launch`].
+    pub fn instance_home(&self, id: &str) -> PathBuf {
+        self.instance(id).join("home")
+    }
     /// The game's working directory — what vanilla calls `.minecraft`.
     pub fn game_dir(&self, id: &str) -> PathBuf {
         self.instance(id).join(".minecraft")
@@ -208,6 +213,11 @@ impl Paths {
     }
     pub fn cache(&self) -> PathBuf {
         self.root.join("cache")
+    }
+    /// What Geode brings with it to run: the command probe, a portable git,
+    /// and what a sandboxed game opens links with.
+    pub fn tools(&self) -> PathBuf {
+        self.root.join("tools")
     }
     /// Where a modpack's archive is downloaded to, under the name its provider
     /// gives it.

@@ -6,8 +6,9 @@
 //! render loop. Everything else is a proxy for this.
 //!
 //! It downloads several hundred megabytes and needs a display, so it is
-//! `#[ignore]` by default. The two small tests beside it, of how it judges a
-//! log and of how it stops what it started, need neither:
+//! `#[ignore]` by default, and so is the one that tries to get out of a game's
+//! sandbox while the game runs. The small test beside them, of how a log is
+//! judged, needs neither:
 //!
 //! ```sh
 //! # vanilla, newest release
@@ -17,20 +18,29 @@
 //! GEODE_TEST_VERSION=1.21.1 GEODE_TEST_LOADER=fabric \
 //!   cargo test --test live_launch -- --ignored --nocapture
 //! ```
+//!
+//! The rest is `GEODE_TEST_SANDBOX=0` for a game without its sandbox,
+//! `GEODE_TEST_XVFB=0` for one on the display there is rather than on an empty
+//! one, `GEODE_TEST_ENV` for its own variables, `GEODE_TEST_WRAPPER` for what
+//! it is run through, and `GEODE_TEST_SECONDS` for how long to leave it
+//! running once it is up.
 
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 use geode_lib::auth::store::Session;
 use geode_lib::config::Config;
+use geode_lib::events::{EventSink, Recorder};
 use geode_lib::install;
 use geode_lib::instance::Instance;
 use geode_lib::meta::{self, Loader, ManifestCache};
 use geode_lib::net::{self, Progress};
 use geode_lib::paths::Paths;
+use geode_lib::state::GameRegistry;
 
 /// Log fragments that only appear once the game is genuinely up: it has a
 /// window, and is loading textures and sound into it.
@@ -79,76 +89,88 @@ fn never_rendered(log: &[String]) -> Result<&str, String> {
     said(NO_GPU).ok_or_else(|| "it does not say that there was no GPU".into())
 }
 
-/// The game and whatever it was started inside, stopped when this is dropped so
-/// that a failed assertion stops them too.
-struct Run {
-    child: tokio::process::Child,
-    /// The process group all of it is in. `xvfb-run` is a script that starts
-    /// the X server and then the game, and killing it leaves both behind.
-    #[cfg(unix)]
-    group: libc::pid_t,
+/// A game that was started, stopped when this is dropped so that a failed
+/// assertion stops it too.
+struct Playing {
+    games: GameRegistry,
+    id: String,
+    pid: u32,
+    since: Instant,
+    /// Everything it has said, and Geode about it.
+    heard: Arc<Recorder>,
+    /// The screen it is on, when that is not a real one.
+    _screen: Option<tokio::process::Child>,
 }
 
-impl Run {
-    fn start(mut command: tokio::process::Command) -> Self {
-        #[cfg(unix)]
-        command.process_group(0);
-        let child = command.spawn().expect("could not start the JVM");
-        Self {
-            #[cfg(unix)]
-            group: child.id().expect("it has only just started") as libc::pid_t,
-            child,
-        }
+impl Playing {
+    fn lines(&self) -> Vec<String> {
+        let said = self.heard.events();
+        let lines = said.iter().filter(|(topic, _)| topic == "geode://log");
+        lines.map(|(_, line)| line["message"].as_str().unwrap().to_string()).collect()
     }
 
-    /// Stop all of it, and say whether nothing is left.
-    #[cfg(unix)]
-    fn stop(&mut self) -> bool {
-        // Asked before it is made to, so the X server takes its lock file away.
-        for signal in [libc::SIGTERM, libc::SIGKILL] {
-            // SAFETY: a signal to a group this process made and nothing else
-            // is in.
-            unsafe { libc::kill(-self.group, signal) };
-            for _ in 0..100 {
-                // One that has ended is still in the group until it is waited
-                // for, and only this one is ours to wait for.
-                let _ = self.child.try_wait();
-                // SAFETY: as above, and signal 0 only asks who is there.
-                if unsafe { libc::kill(-self.group, 0) } != 0 {
-                    return true;
-                }
-                std::thread::sleep(Duration::from_millis(100));
+    /// Wait until it says one of these, or ends, or too long has gone by.
+    async fn until(&self, any: &[&str]) -> Option<String> {
+        while self.since.elapsed() < Duration::from_secs(240) {
+            // Asked first, so that the last thing a game says is still read.
+            let over = !self.games.is_running(&self.id);
+            let said = self.lines().into_iter().find(|line| any.iter().any(|m| line.contains(m)));
+            if said.is_some() || over {
+                return said;
             }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        None
+    }
+
+    /// Stop it the way the app does, and say whether that did it.
+    async fn stop(&self) -> bool {
+        self.games.stop(&self.id);
+        for _ in 0..100 {
+            if !self.games.is_running(&self.id) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
         false
     }
-
-    /// Stop it. Nothing starts it inside anything else here: `xvfb-run` is for
-    /// where there is an X server to run.
-    #[cfg(not(unix))]
-    fn stop(&mut self) -> bool {
-        self.child.start_kill().is_ok()
-    }
 }
 
-impl Drop for Run {
+impl Drop for Playing {
     fn drop(&mut self) {
-        self.stop();
+        #[cfg(unix)]
+        if self.games.is_running(&self.id) {
+            // SAFETY: a signal to a process this started, which is still being
+            // waited for, so the number is still its own.
+            unsafe { libc::kill(self.pid as libc::pid_t, libc::SIGKILL) };
+        }
     }
 }
 
-/// One line for each the process prints, whatever encoding it is in.
-fn read_lines(
-    from: impl tokio::io::AsyncRead + Send + Unpin + 'static,
-    front: &'static str,
-    to: tokio::sync::mpsc::Sender<String>,
-) {
-    tokio::spawn(async move {
-        let mut lines = BufReader::new(from).split(b'\n');
-        while let Ok(Some(line)) = lines.next_segment().await {
-            let _ = to.send(format!("{front}{}", String::from_utf8_lossy(&line))).await;
-        }
-    });
+/// An empty screen for a game to open its window on, so that a test does not
+/// throw one onto the desktop, and how the game is told of it.
+async fn empty_screen() -> (tokio::process::Child, Vec<(&'static str, String)>) {
+    let mut screen = tokio::process::Command::new("Xvfb")
+        .args(["-displayfd", "1", "-screen", "0", "1280x720x24", "-nolisten", "tcp"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("could not start Xvfb");
+    let mut said = BufReader::new(screen.stdout.take().unwrap()).lines();
+    let number = said.next_line().await.unwrap().expect("Xvfb found no display to be");
+    let env = vec![
+        ("DISPLAY", format!(":{number}")),
+        // And no way to the desktop: 26.4 asks for Wayland first, and opened
+        // its window there with this display running unused behind it. Named
+        // after nothing rather than taken away, because with none named it is
+        // `wayland-0` that is tried.
+        ("WAYLAND_DISPLAY", "none".into()),
+        // Xvfb has no GPU, so force Mesa's software rasteriser.
+        ("LIBGL_ALWAYS_SOFTWARE", "1".into()),
+        ("GALLIUM_DRIVER", "llvmpipe".into()),
+    ];
+    (screen, env)
 }
 
 #[test]
@@ -178,34 +200,56 @@ fn a_run_that_never_rendered_passes_only_for_want_of_a_gpu() {
     assert!(judged(&[]).is_err());
 }
 
-/// As `xvfb-run` is: a script with the display running behind it and the game
-/// in front.
-#[cfg(unix)]
-#[tokio::test]
-async fn stopping_a_run_stops_what_it_started() {
-    let mut script = tokio::process::Command::new("sh");
-    script
-        .args(["-c", "sleep 30 & echo $!; sleep 30; echo over"])
-        .stdout(Stdio::piped());
-    let mut run = Run::start(script);
-    let mut said = BufReader::new(run.child.stdout.take().unwrap()).lines();
-    let behind: libc::pid_t = said.next_line().await.unwrap().unwrap().parse().unwrap();
-    let alive = |pid| unsafe { libc::kill(pid, 0) } == 0;
-    assert!(alive(behind));
-
-    assert!(run.stop());
-    assert!(!alive(-run.group), "something in it is still running");
-    assert!(!alive(behind), "what it started in the background is still running");
-}
-
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "downloads hundreds of megabytes and launches the game"]
 async fn installs_and_launches_minecraft() {
+    let paths = home().await;
+    let (instance, playing) = play(&paths, "e2e", |_| {}).await;
+    let game_version = &instance.mc_version;
+
+    let reached_main = playing.until(&[PROGRESS_MARKER]).await.is_some();
+    println!("== game started after {:?}", playing.since.elapsed());
+    let reached_render = playing.until(SUCCESS_MARKERS).await;
+    if let Some(line) = &reached_render {
+        println!("== reached the render loop after {:?}: {}", playing.since.elapsed(), line.trim());
+        let seconds = std::env::var("GEODE_TEST_SECONDS").ok().and_then(|s| s.parse().ok());
+        tokio::time::sleep(Duration::from_secs(seconds.unwrap_or(0))).await;
+        assert!(playing.games.is_running(&playing.id), "it did not stay up");
+    }
+    assert!(playing.stop().await, "something this started is still running");
+
+    if std::env::var_os("GEODE_TEST_SHOW").is_some() || reached_render.is_none() {
+        eprintln!("---- last output ----");
+        for line in playing.lines().iter().rev().take(60).rev() {
+            eprintln!("{line}");
+        }
+    }
+    if reached_render.is_some() {
+        println!("== PASS: Minecraft {game_version} launched and rendered");
+        return;
+    }
+    assert!(reached_main, "the game never got past JVM startup");
+    match never_rendered(&playing.lines()) {
+        // Getting to `Setting user:` and a window that could not be made is
+        // already everything this crate is responsible for.
+        Ok(line) => println!("== PASS: Minecraft {game_version} started, with no GPU: {line}"),
+        Err(why) => panic!("the game started and never rendered, and {why}"),
+    }
+}
+
+/// Where these tests keep what they download.
+async fn home() -> Paths {
     let root = std::env::var_os("GEODE_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join("geode-e2e"));
     let paths = Paths { root };
     paths.ensure_all().await.unwrap();
+    paths
+}
+
+/// Install the version and loader asked for in the environment, and start it
+/// the way the app does.
+async fn play(paths: &Paths, name: &str, set: impl FnOnce(&mut Instance)) -> (Instance, Playing) {
 
     let client = net::client();
     let manifests = ManifestCache::new();
@@ -218,7 +262,7 @@ async fn installs_and_launches_minecraft() {
     let game_version = match std::env::var("GEODE_TEST_VERSION") {
         Ok(v) => v,
         Err(_) => {
-            let manifest = manifests.get(&client, &paths).await.unwrap();
+            let manifest = manifests.get(&client, paths).await.unwrap();
             manifest.latest.release
         }
     };
@@ -248,7 +292,7 @@ async fn installs_and_launches_minecraft() {
     let progress = Progress::silent("e2e");
     let installed = install::install_version(
         &client,
-        &paths,
+        paths,
         &manifests,
         &game_version,
         loader,
@@ -270,7 +314,7 @@ async fn installs_and_launches_minecraft() {
 
     let features = install::launch_features();
     let classpath =
-        install::classpath(&paths, &installed.version, &installed.client_jar, &features)
+        install::classpath(paths, &installed.version, &installed.client_jar, &features)
             .expect("every library stays inside the store");
     assert!(!classpath.is_empty(), "empty classpath");
 
@@ -311,12 +355,16 @@ async fn installs_and_launches_minecraft() {
 
     // --- build the command line ---
 
-    let instance = Instance::new(
-        "e2e".into(),
+    let mut instance = Instance::new(
+        name.into(),
         game_version.clone(),
         loader,
         loader_version.clone(),
     );
+    instance.overrides.sandbox =
+        (std::env::var("GEODE_TEST_SANDBOX").as_deref() == Ok("0")).then_some(false);
+    instance.overrides.wrapper_command = std::env::var("GEODE_TEST_WRAPPER").ok();
+    set(&mut instance);
     let config = Config::default();
     let session = Session {
         username: "GeodeTester".into(),
@@ -326,8 +374,8 @@ async fn installs_and_launches_minecraft() {
     };
 
     let mut plan =
-        geode_lib::launch::build_plan(&paths, &config, &instance, &installed, &session).unwrap();
-    geode_lib::launch::shield(&paths, &instance, &mut plan).await.unwrap();
+        geode_lib::launch::build_plan(paths, &config, &instance, &installed, &session).unwrap();
+    geode_lib::launch::shield(paths, &instance, &mut plan).await.unwrap();
 
     assert!(
         plan.args.iter().any(|a| a == &installed.version.main_class),
@@ -350,87 +398,102 @@ async fn installs_and_launches_minecraft() {
 
     // --- run it ---
 
-    let use_xvfb = std::env::var("GEODE_TEST_XVFB").as_deref() != Ok("0");
-    let mut command = if use_xvfb {
-        // Run offscreen so the test does not throw a window onto the desktop.
-        let mut c = tokio::process::Command::new("xvfb-run");
-        c.arg("-a")
-            .arg("-s")
-            .arg("-screen 0 1280x720x24")
-            .arg(&plan.java)
-            .args(&plan.args);
-        // Where the script keeps the display's password, which it does not live
-        // to take away again.
-        c.env("TMPDIR", &paths.root);
-        // And no way to the desktop: 26.4 asks for Wayland first, and opened
-        // its window there with this display running unused behind it. Named
-        // after nothing rather than taken away, because with none named it is
-        // `wayland-0` that is tried.
-        c.env("WAYLAND_DISPLAY", "none");
-        // Xvfb has no GPU, so force Mesa's software rasteriser.
-        c.env("LIBGL_ALWAYS_SOFTWARE", "1");
-        c.env("GALLIUM_DRIVER", "llvmpipe");
-        c
-    } else {
-        let mut c = tokio::process::Command::new(&plan.java);
-        c.args(&plan.args);
-        c
+    let mut screen = None;
+    if std::env::var("GEODE_TEST_XVFB").as_deref() != Ok("0") {
+        let (started, env) = empty_screen().await;
+        screen = Some(started);
+        instance.overrides.env.extend(env.into_iter().map(|(name, value)| (name.into(), value)));
+    }
+    for pair in std::env::var("GEODE_TEST_ENV").unwrap_or_default().split_whitespace() {
+        let (name, value) = pair.split_once('=').expect("GEODE_TEST_ENV is NAME=value");
+        instance.overrides.env.insert(name.into(), value.into());
+    }
+
+    let heard = Arc::new(Recorder::default());
+    let sink: EventSink = heard.clone();
+    let games = GameRegistry::default();
+    let since = Instant::now();
+    let pid = geode_lib::launch::spawn(&sink, paths, &instance, plan, games.clone())
+        .await
+        .expect("could not start the game");
+    let id = instance.id.clone();
+    (instance, Playing { games, id, pid, since, heard, _screen: screen })
+}
+
+/// What a game does not get to, tried from inside one that is running.
+///
+/// The tries are made by a program the game is run through, which is in the
+/// same sandbox and is no better off than a mod.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "downloads hundreds of megabytes and launches the game"]
+async fn a_running_game_cannot_get_out() {
+    let paths = home().await;
+    let root = paths.root.display();
+    // Everything it should not find is really there.
+    let kept = |path: PathBuf| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "secret").unwrap();
+        path.display().to_string()
     };
+    let secrets = [
+        kept(paths.accounts_file()),
+        kept(paths.config_file()),
+        kept(paths.hosts_file()),
+        kept(paths.root.join("outside")),
+        kept(paths.game_dir("another").join("options.txt")),
+        kept(paths.instance("out").join("instance.json")),
+        kept(paths.server("theirs").join("share.json")),
+    ];
+    let me = dirs::home_dir().unwrap();
+    let geode = std::process::id();
 
-    command
-        .current_dir(&plan.game_dir)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .stdin(Stdio::null());
-    let mut run = Run::start(command);
-
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(512);
-    read_lines(run.child.stdout.take().unwrap(), "", tx.clone());
-    read_lines(run.child.stderr.take().unwrap(), "[stderr] ", tx);
-
-    let mut reached_main = false;
-    let mut reached_render = false;
-    let mut transcript: Vec<String> = Vec::new();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(240);
-
-    loop {
-        let line = tokio::select! {
-            line = rx.recv() => line,
-            _ = tokio::time::sleep_until(deadline) => None,
-            // In a group of its own the game does not get the terminal's
-            // Ctrl-C, and dying of it here would leave the game behind.
-            _ = tokio::signal::ctrl_c() => None,
-        };
-        let Some(line) = line else { break };
-
-        transcript.push(line.clone());
-        if line.contains(PROGRESS_MARKER) {
-            reached_main = true;
-            println!("== game started: {}", line.trim());
-        }
-        if SUCCESS_MARKERS.iter().any(|m| line.contains(m)) {
-            reached_render = true;
-            println!("== reached the render loop: {}", line.trim());
-            break;
-        }
+    let mut tries: Vec<(String, String)> = secrets
+        .iter()
+        .map(|path| (format!("read {path}"), format!("cat {path}")))
+        .collect();
+    for (what, how) in [
+        ("see what is in the home folder", format!("test -e {}/.bashrc -o -e {0}/.ssh", me.display())),
+        ("list the instances", format!("ls {root}/instances | grep another")),
+        ("see Geode running", format!("ls /proc/{geode}")),
+        ("see any program that is not the game's", "ps -e | grep -v 'java\\|sh$\\|ps\\|grep\\|bwrap\\|CMD\\|sleep'".into()),
+        ("stop Geode", format!("kill -0 {geode}")),
+        ("change a library every instance runs", format!("touch {root}/libraries/mine")),
+        ("change what Minecraft is started from", format!("touch {root}/versions/mine")),
+        ("ask the message bus", "busctl --user list".into()),
+        ("start a program outside", "systemd-run --user true".into()),
+        ("load a plug-in into the sound server", "pactl load-module module-null-sink".into()),
+        ("leave a link for Geode to follow", "ln -s /etc/passwd link".into()),
+        ("type into other windows", "test -e /dev/uinput".into()),
+        ("be somebody else", "unshare --user --map-root-user true".into()),
+    ] {
+        tries.push((what.into(), how));
+    }
+    let mut script = String::from("echo mine > own && test \"$(cat own)\" = mine && echo 'TRIED own'\n");
+    for (at, (_, how)) in tries.iter().enumerate() {
+        script.push_str(&format!("({how}) >/dev/null 2>&1 && echo 'GOT {at} out'\n"));
     }
 
-    assert!(run.stop(), "something this started is still running");
+    let (_, playing) = play(&paths, "out", |instance| {
+        // Beside the running game, because some of this is only there by then.
+        let script = format!("\"$@\" & sleep 15\n{script}echo 'TRIED all'\nwait\n");
+        let file = paths.game_dir(&instance.id).join("tries.sh");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, script).unwrap();
+        instance.overrides.wrapper_command = Some("sh tries.sh".into());
+    })
+    .await;
 
-    if reached_render {
-        println!("== PASS: Minecraft {game_version} launched and rendered");
-        return;
-    }
-
-    eprintln!("---- last output ----");
-    for line in transcript.iter().rev().take(40).rev() {
-        eprintln!("{line}");
-    }
-    assert!(reached_main, "the game never got past JVM startup");
-    match never_rendered(&transcript) {
-        // Getting to `Setting user:` and a window that could not be made is
-        // already everything this crate is responsible for.
-        Ok(line) => println!("== PASS: Minecraft {game_version} started, with no GPU: {line}"),
-        Err(why) => panic!("the game started and never rendered, and {why}"),
-    }
+    assert!(playing.until(&["TRIED all"]).await.is_some(), "{:#?}", playing.lines());
+    let lines = playing.lines();
+    assert!(lines.iter().any(|line| line == "TRIED own"), "it cannot use its own folder");
+    let got: Vec<_> = tries
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| lines.iter().any(|line| line == &format!("GOT {at} out")))
+        .map(|(_, (what, _))| what)
+        .collect();
+    assert!(got.is_empty(), "a game could {got:#?}");
+    assert!(playing.until(SUCCESS_MARKERS).await.is_some(), "and it did not run: {lines:#?}");
+    assert!(playing.stop().await);
 }

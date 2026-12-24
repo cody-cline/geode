@@ -1,6 +1,10 @@
 //! Assembling the command line and running the game.
 
 pub mod log;
+#[cfg(target_os = "linux")]
+mod sandbox;
+#[cfg(target_os = "linux")]
+mod sound;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -306,8 +310,18 @@ impl RunningGame {
     }
 }
 
+/// Why this computer cannot sandbox a game, or `None` when it can.
+pub async fn sandbox_unavailable() -> Option<&'static str> {
+    #[cfg(target_os = "linux")]
+    return crate::sandbox::unavailable().await;
+    #[cfg(not(target_os = "linux"))]
+    Some("Geode can only do this for a game on Linux so far.")
+}
+
 /// Run a shell command and fail the launch if it does not succeed.
 /// The command a launch spawns, built but not started.
+///
+/// The one for a game with no sandbox: see [`sandbox::command`] for the other.
 ///
 /// Its own function so the three things an instance can change about it — the
 /// wrapper, the environment and the working directory — can be read off a
@@ -442,6 +456,18 @@ pub async fn spawn(
     // What actually runs: the JVM, or the JVM inside whatever the instance
     // asked to wrap it in, with whatever environment the instance asked for.
     let mut command = game_command(&plan, &instance.overrides);
+    let mut beside = tokio::task::JoinSet::<()>::new();
+    #[cfg(target_os = "linux")]
+    if instance.overrides.sandbox.unwrap_or(true) {
+        match sandbox_unavailable().await {
+            None => (command, beside) = sandbox::command(paths, instance, &plan).await?,
+            Some(why) => {
+                let said = format!("Starting with no sandbox. {why}");
+                let line = log::LogEntry::geode(&instance.id, said);
+                events::emit(&Some(sink.clone()), "geode://log", &line);
+            }
+        }
+    }
     let program = command.as_std().get_program().to_os_string();
     let mut child = command
         .stdout(Stdio::piped())
@@ -515,6 +541,7 @@ pub async fn spawn(
                 child.wait().await
             }
         };
+        beside.shutdown().await;
 
         registry.remove(&instance_id);
         let played = started_at.elapsed().as_secs();

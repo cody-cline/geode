@@ -59,6 +59,11 @@ pub struct InstanceOverrides {
     /// and never by a pack, which is why nothing that imports one names it.
     #[serde(default)]
     pub allow_log4shell: Option<bool>,
+    /// Whether the game may reach only this instance. `None` is yes, wherever
+    /// Geode can do it. `false` is somebody having read the warning, and like
+    /// the one above it is never a pack's to say.
+    #[serde(default)]
+    pub sandbox: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

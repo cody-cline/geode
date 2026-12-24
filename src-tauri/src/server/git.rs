@@ -38,7 +38,7 @@ const WINDOWS_RELEASE: &str = "https://api.github.com/repos/git-for-windows/git/
 /// because it is the same kind of thing: a tool the build needs, kept in
 /// Geode's own directory rather than installed onto the machine.
 fn portable_dir(paths: &Paths) -> PathBuf {
-    paths.root.join("tools").join("git")
+    paths.tools().join("git")
 }
 
 /// The directories a Geode-fetched Git must contribute to PATH.

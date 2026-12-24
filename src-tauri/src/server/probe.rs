@@ -69,7 +69,7 @@ pub struct CommandNode {
 const MAX_DEPTH: usize = 12;
 
 fn agent_jar(paths: &Paths) -> PathBuf {
-    paths.root.join("tools").join("geode-probe.jar")
+    paths.tools().join("geode-probe.jar")
 }
 
 /// Where a server's tree lives: beside Geode's own record of the server, not in
