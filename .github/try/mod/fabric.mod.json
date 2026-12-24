@@ -1,0 +1,2 @@
+{ "schemaVersion": 1, "id": "geodetest", "version": "1", "name": "geodetest", "environment": "*",
+  "entrypoints": { "voicechat": [ "geodetest.Voice" ] }, "depends": { "voicechat": "*" } }

@@ -41,6 +41,8 @@ pub struct Reach {
     options: Vec<std::ffi::OsString>,
     #[cfg(not(target_os = "linux"))]
     plays: bool,
+    #[cfg(target_os = "macos")]
+    records: bool,
     #[cfg(not(target_os = "linux"))]
     told: Vec<(std::ffi::OsString, std::ffi::OsString)>,
 }
@@ -174,6 +176,13 @@ impl Reach {
     #[cfg(not(target_os = "linux"))]
     pub fn plays(mut self) -> Self {
         self.plays = true;
+        self
+    }
+
+    /// And let it use the microphone, which macOS still asks the player about.
+    #[cfg(target_os = "macos")]
+    pub fn records(mut self) -> Self {
+        self.records = true;
         self
     }
 

@@ -1,4 +1,5 @@
 # Temporary: a sound card and two controllers that are not there, and who sees them.
+param([string]$Only = '')
 $ErrorActionPreference = 'Continue'
 . "$PSScriptRoot\native.ps1"
 $arm = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'Arm64'
@@ -48,7 +49,7 @@ if ((Get-FileHash C:\vigem\client.zip).Hash -ne 'FF460031B33E0882CD1166FE2D072D0
 Expand-Archive C:\vigem\client.zip C:\vigem\client
 # The client has no library for ARM, where the others are run as well.
 $shell = if ($arm) { 'C:\Windows\SysWOW64\WindowsPowerShell\v1.0\powershell.exe' } else { 'pwsh' }
-$pads = Start-Process $shell -ArgumentList '-ExecutionPolicy', 'Bypass', '-File', "$PSScriptRoot\pads.ps1" -PassThru -NoNewWindow -RedirectStandardOutput C:\vigem\pads.txt -RedirectStandardError C:\vigem\pads.err
+$pads = Start-Process $shell -ArgumentList '-ExecutionPolicy', 'Bypass', '-File', "$PSScriptRoot\pads.ps1", "-Only", "$(if ($Only) { $Only } else { 'both' })" -PassThru -NoNewWindow -RedirectStandardOutput C:\vigem\pads.txt -RedirectStandardError C:\vigem\pads.err
 Start-Sleep 40
 Get-Content C:\vigem\pads.txt, C:\vigem\pads.err
 Get-PnpDevice -PresentOnly | Where-Object { $_.FriendlyName -match 'ViGEm|Xbox|Wireless|game|HID|Virtual' -or $_.InstanceId -match 'VID_045E|VID_054C' -or $_.Status -ne 'OK' } | Format-Table Status, Problem, Class, FriendlyName, InstanceId -AutoSize | Out-String -Width 220
@@ -66,6 +67,27 @@ foreach ($kind in '{4d1e55b2-f16f-11cf-88cb-001111000030}', '{ec87f1e3-c13b-4100
 }
 # Clicks on the window of whoever is being tried, as a player does.
 $click = Start-Process pwsh -ArgumentList '-Command', '. D:\a\geode\geode\.github\try\click.ps1' -PassThru -WindowStyle Hidden
+if ($Only) {
+  Get-Service *gip*, *gameinput*, *xb* -ErrorAction SilentlyContinue | Format-Table Name, Status, StartType | Out-String
+  Get-Process explorer, dwm, ShellExperienceHost, StartMenuExperienceHost -ErrorAction SilentlyContinue | Format-Table Name, SessionId | Out-String
+  foreach ($round in 1, 2) {
+    "==== round $round"
+    Try-It free - @('xinput', 'glfw')
+    Try-It boxed - @('xinput', 'glfw')
+    $env:SDL_JOYSTICK_WGI = '1'; $env:SDL_XINPUT_ENABLED = '0'; $env:SDL_JOYSTICK_HIDAPI = '0'; $env:SDL_JOYSTICK_DIRECTINPUT = '0'; $env:SDL_JOYSTICK_RAWINPUT = '0'
+    "== only WGI"
+    Try-It free - @(, 'sdl')
+    Try-It boxed - @(, 'sdl')
+    Remove-Item env:SDL_JOYSTICK_WGI, env:SDL_XINPUT_ENABLED, env:SDL_JOYSTICK_HIDAPI, env:SDL_JOYSTICK_DIRECTINPUT, env:SDL_JOYSTICK_RAWINPUT
+    if ($round -eq 1) {
+      Get-Service *gip*, *gameinput* | ForEach-Object { Set-Service $_.Name -StartupType Manual -ErrorAction Continue; Start-Service $_.Name -ErrorAction Continue }
+      Start-Sleep 5
+      Get-Service *gip*, *gameinput* | Format-Table Name, Status, StartType | Out-String
+    }
+  }
+  Stop-Process -Id $pads.Id, $tone.Id, $click.Id -Force -ErrorAction SilentlyContinue
+  exit 0
+}
 "==== one after another in one program"
 Try-It free - @('glfw', 'xinput')
 Try-It boxed - @('glfw', 'xinput')

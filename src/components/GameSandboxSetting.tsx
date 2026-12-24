@@ -36,8 +36,9 @@ export default function GameSandboxSetting({
           <span>
             <strong>Let this game use the microphone</strong>
             <span className={viewStyles.settingWhy}>
-              Voice chat mods need it. Turn it off and no mod can listen. Takes
-              effect next start.
+              Voice chat mods need it. Turn it off and they cannot hear you. On
+              Windows that does not stop a mod that is out to spy. Takes effect
+              next start.
             </span>
           </span>
         </label>
