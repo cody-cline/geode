@@ -343,7 +343,7 @@ export const PROPERTY_INFO: Record<string, PropertyInfo> = {
       "Off means anyone can join under any username. Only correct behind a proxy on a closed network.",
     control: bool(),
     danger:
-      "Turning this off lets anyone join as anyone, including as an operator. It is the most consequential switch in this file.",
+      "Turning this off lets anyone join as anyone, including as an operator, and stops Minecraft encrypting what players and the server send each other. It is the most consequential switch in this file.",
   },
   "enable-status": {
     group: "Network",
@@ -394,7 +394,7 @@ export const PROPERTY_INFO: Record<string, PropertyInfo> = {
     description: "Allow remote console access over the network.",
     control: bool(),
     danger:
-      "RCON refuses to start with a blank password, and the password is stored here in plain text.",
+      "RCON is not encrypted, so anyone on the way can read the password and take over the console. It refuses to start with a blank one.",
   },
   "rcon.port": {
     group: "Network",
