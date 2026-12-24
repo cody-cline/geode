@@ -760,8 +760,8 @@ fn refused_because(why: &rustls::CertificateError) -> Option<&'static str> {
         // without its key.
         ApplicationVerificationFailure | BadSignature => Some(
             "is not the one you accepted when you added it. If you set the host up again, add it \
-             here again and check its new fingerprint. If you did not, another machine may be \
-             answering in its place.",
+             again in Settings → Server hosts and check its new fingerprint. If you did not, \
+             another machine may be answering in its place.",
         ),
         Expired | ExpiredContext { .. } => Some("has expired — renew it where it is served from"),
         NotValidYet | NotValidYetContext { .. } => {
