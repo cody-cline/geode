@@ -141,10 +141,14 @@ public final class Probe {
         }
         if (asked.contains(SERVING) && hookOnBootstrap(inst)) {
             inst.addTransformer(new Nearby(), true);
-            try {
-                inst.retransformClasses(Class.forName(Nearby.NET.replace('/', '.')));
-            } catch (Throwable t) {
-                moan("could not let this computer in", t);
+            for (String name : Nearby.CLASSES) {
+                try {
+                    inst.retransformClasses(Class.forName(name.replace('/', '.')));
+                } catch (ClassNotFoundException e) {
+                    // The second one, in a newer Java.
+                } catch (Throwable t) {
+                    moan("could not let this computer in", t);
+                }
             }
         }
         if (asked.contains(PLAYING) && hookOnBootstrap(inst)) {
@@ -438,19 +442,18 @@ public final class Probe {
 
     /**
      * Has a server that is only for this computer listen at the address next to
-     * the usual one: see {@link Outside#bound}.
+     * the usual one, and what is in it find it there: see {@link Outside#bound}.
      *
-     * <p>This is where every way Java has of opening a port comes through. In
-     * Java 8 two do not, which is what RCON and voice chat use there, and those
-     * stay out of reach.
+     * <p>Every way Java has of opening a port, and of connecting, comes through
+     * the first of these, and up to Java 12 a plain socket through the second.
      */
     private static final class Nearby implements ClassFileTransformer {
-        static final String NET = "sun/nio/ch/Net";
+        static final String[] CLASSES = {"sun/nio/ch/Net", "java/net/AbstractPlainSocketImpl"};
         private static final String ADDRESS = "Ljava/net/InetAddress;";
 
         public byte[] transform(ClassLoader loader, String name, Class<?> beingRedefined,
                                 ProtectionDomain domain, byte[] bytes) {
-            if (!NET.equals(name)) {
+            if (!Arrays.asList(CLASSES).contains(name)) {
                 return null;
             }
             try {
@@ -458,22 +461,24 @@ public final class Probe {
                 ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
                 reader.accept(new ClassVisitor(Opcodes.ASM9, writer) {
                     @Override
-                    public MethodVisitor visitMethod(int access, final String name, final String descriptor,
+                    public MethodVisitor visitMethod(int access, String name, String descriptor,
                                                      String signature, String[] exceptions) {
-                        return new MethodVisitor(Opcodes.ASM9,
-                                super.visitMethod(access, name, descriptor, signature, exceptions)) {
+                        MethodVisitor mv = super.visitMethod(access, name, descriptor, signature, exceptions);
+                        final String asks = "bind".equals(name) ? "bound"
+                                : "connect".equals(name) || "doConnect".equals(name) ? "nearby" : null;
+                        // The address, and the port right after it.
+                        final int at = descriptor.startsWith("(" + ADDRESS + "I") ? 1
+                                : descriptor.startsWith("(Ljava/net/ProtocolFamily;Ljava/io/FileDescriptor;"
+                                        + ADDRESS + "I)") ? 2 : 0;
+                        return asks == null || at == 0 ? mv : new MethodVisitor(Opcodes.ASM9, mv) {
                             @Override
                             public void visitCode() {
                                 super.visitCode();
-                                if (!"bind".equals(name) || !descriptor.equals("(Ljava/net/ProtocolFamily;"
-                                        + "Ljava/io/FileDescriptor;" + ADDRESS + "I)V")) {
-                                    return;
-                                }
-                                super.visitVarInsn(Opcodes.ALOAD, 2);
-                                super.visitVarInsn(Opcodes.ILOAD, 3);
-                                super.visitMethodInsn(Opcodes.INVOKESTATIC, "geode/probe/Outside", "bound",
+                                super.visitVarInsn(Opcodes.ALOAD, at);
+                                super.visitVarInsn(Opcodes.ILOAD, at + 1);
+                                super.visitMethodInsn(Opcodes.INVOKESTATIC, "geode/probe/Outside", asks,
                                         "(" + ADDRESS + "I)" + ADDRESS, false);
-                                super.visitVarInsn(Opcodes.ASTORE, 2);
+                                super.visitVarInsn(Opcodes.ASTORE, at);
                             }
                         };
                     }

@@ -215,6 +215,9 @@ public final class Outside {
                 Integer.parseInt(System.getenv("GEODE_LOCALHOST")));
     }
 
+    /** The ports a server has open that Geode has as well, at the usual address. */
+    private static final Map<Integer, Boolean> SHARED = new ConcurrentHashMap<Integer, Boolean>();
+
     /**
      * Where a server opens a port. One with <code>server-ip=127.0.0.1</code> is
      * for a proxy on the same computer, and on Windows nothing outside gets to
@@ -223,15 +226,31 @@ public final class Outside {
      */
     public static InetAddress bound(InetAddress asked, int port) {
         try {
-            byte[] here = {127, 0, 0, 1};
-            if (port != 0 && Arrays.equals(here, asked.getAddress())) {
-                here[3] = 2;
-                return InetAddress.getByAddress(here);
+            boolean here = Arrays.equals(new byte[] {127, 0, 0, 1}, asked.getAddress());
+            if (port != 0 && (here || asked.isAnyLocalAddress())) {
+                SHARED.put(port, true);
             }
+            return port != 0 && here ? nextToIt() : asked;
         } catch (Throwable t) {
             // Then it is where it was to be.
+            return asked;
         }
-        return asked;
+    }
+
+    /**
+     * And where a plugin finds one of those, because what answers at the usual
+     * address is Geode, outside, where nothing in here gets to.
+     */
+    public static InetAddress nearby(InetAddress asked, int port) {
+        try {
+            return asked.isLoopbackAddress() && SHARED.containsKey(port) ? nextToIt() : asked;
+        } catch (Throwable t) {
+            return asked;
+        }
+    }
+
+    private static InetAddress nextToIt() throws Exception {
+        return InetAddress.getByAddress(new byte[] {127, 0, 0, 2});
     }
 
     /** Where datagrams for an address go, and which address one of those was asked for by. */
