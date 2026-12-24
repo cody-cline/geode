@@ -24,6 +24,11 @@ public static class Mouse {
 }
 "@
 $env:NAT = $nat; $env:GEODE_HOME = 'C:\try\geode'
+# Adoptium answers nobody today, and this machine has its Javas already.
+foreach ($v in 8, 17, 21, 25) {
+  $from = [Environment]::GetEnvironmentVariable("JAVA_HOME_${v}_X64"); $to = "$env:GEODE_HOME\java\temurin-$v"
+  if ($from -and -not (Test-Path $to)) { mkdir "$env:GEODE_HOME\java" -Force | Out-Null; Copy-Item -Recurse $from $to; '' | Set-Content "$to\.geode-unpacked"; "own Java $v" }
+}
 mkdir C:\mesa, C:\mesa7z -Force | Out-Null
 gh release download 26.3.2 --repo pal1000/mesa-dist-win --pattern mesa3d-26.3.2-release-msvc.7z --dir C:\mesa7z
 if ((Get-FileHash C:\mesa7z\mesa3d-26.3.2-release-msvc.7z).Hash -ne 'C84F03AB5732298821E9D72C9D459F5301A1F1A98CE9A195F0E5FABFC8056D08') { throw 'not that Mesa' }

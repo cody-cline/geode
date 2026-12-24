@@ -8,6 +8,11 @@ if ((Get-FileHash C:\mesa7z\mesa3d-26.3.2-release-msvc.7z).Hash -ne 'C84F03AB573
 7z x -y C:\mesa7z\mesa3d-26.3.2-release-msvc.7z -oC:\mesa7z\out | Out-Null
 foreach ($one in 'opengl32.dll', 'libgallium_wgl.dll', 'dxil.dll') { Copy-Item "C:\mesa7z\out\x64\$one" C:\mesa -ErrorAction Continue }
 $env:GEODE_TEST_MESA = 'C:\mesa'; $env:GALLIUM_DRIVER = 'llvmpipe'; $env:GEODE_HOME = 'C:\try\geode'
+# Adoptium answers nobody today, and this machine has its Javas already.
+foreach ($v in 8, 17, 21, 25) {
+  $from = [Environment]::GetEnvironmentVariable("JAVA_HOME_${v}_X64"); $to = "$env:GEODE_HOME\java\temurin-$v"
+  if ($from -and -not (Test-Path $to)) { mkdir "$env:GEODE_HOME\java" -Force | Out-Null; Copy-Item -Recurse $from $to; '' | Set-Content "$to\.geode-unpacked"; "own Java $v" }
+}
 # A tone, over and over, out of the loudspeaker that is the microphone's other end.
 $rate = 48000; $n = $rate * 2; $wav = [IO.MemoryStream]::new(); $w = [IO.BinaryWriter]::new($wav)
 $w.Write([Text.Encoding]::ASCII.GetBytes('RIFF')); $w.Write([int](36 + $n * 2)); $w.Write([Text.Encoding]::ASCII.GetBytes('WAVEfmt ')); $w.Write(16); $w.Write([int16]1); $w.Write([int16]1); $w.Write($rate); $w.Write($rate * 2); $w.Write([int16]2); $w.Write([int16]16); $w.Write([Text.Encoding]::ASCII.GetBytes('data')); $w.Write([int]($n * 2))

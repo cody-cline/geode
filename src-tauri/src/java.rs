@@ -372,11 +372,21 @@ async fn download_runtime(
             "{api}/assets/latest/{major}/hotspot?architecture={arch}&image_type={image}&os={os}&vendor=eclipse"
         )
     };
-    let mut assets: Vec<AdoptiumAsset> = crate::net::get_json(client, &builds(image)).await?;
+    // Not when the request went nowhere, which is this computer's connection
+    // and says so itself.
+    let down = |why| match why {
+        Error::Http(_) => why,
+        why => Error::msg(format!(
+            "Try again later, or pick a Java {major} already on this machine under Settings → \
+             Java & Memory. The download is down at Adoptium, where Geode gets Java from: {why}"
+        )),
+    };
+    let mut assets: Vec<AdoptiumAsset> =
+        crate::net::get_json(client, &builds(image)).await.map_err(down)?;
     // Some majors only ever came out as a JDK. 16 is one, and it is the Java
     // Minecraft 1.17 asks for. A JDK runs whatever a JRE does.
     if assets.is_empty() && image == "jre" {
-        assets = crate::net::get_json(client, &builds("jdk")).await?;
+        assets = crate::net::get_json(client, &builds("jdk")).await.map_err(down)?;
     }
     let asset = assets.into_iter().next().ok_or_else(|| {
         Error::msg(format!(
@@ -1122,6 +1132,26 @@ mod tests {
             !detect(paths).await.iter().any(|j| j.major == 97),
             "a runtime whose unpack never finished was offered as a working one"
         );
+    }
+
+    /// Adoptium turned everybody away for hours, and pressing Play answered
+    /// with an address and "403 Forbidden".
+    #[tokio::test]
+    async fn a_download_that_is_down_says_to_try_again_later() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 2000]);
+            let page = "HTTP/1.1 403 Forbidden\r\nContent-Length: 7\r\nConnection: close\r\n\r\noffline";
+            stream.write_all(page.as_bytes()).unwrap();
+        });
+        let scratch = crate::paths::Scratch::new("java-down");
+        let (client, progress) = (crate::net::client(), Progress::silent("java"));
+        let got = download_runtime(&client, &api, &scratch.paths, 97, "jre", &progress).await;
+        let why = got.unwrap_err().to_string();
+        assert!(why.starts_with("Try again later") && why.contains("403"), "{why}");
     }
 
     /// Two majors at once are two downloads that do not touch each other.

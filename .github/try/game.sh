@@ -1,6 +1,7 @@
 #!/bin/bash
 # Temporary: the real game on a Mac by the scripts named, with a sound card that is not there.
 export GEODE_HOME=/tmp/try/geode; mkdir -p /tmp/try/lib /tmp/try/shots $GEODE_HOME /tmp/try/out
+mkdir -p $GEODE_HOME/java; for v in 17 21 25; do from=JAVA_HOME_${v}_arm64; from=${!from}; [ -n "$from" ] && [ ! -d $GEODE_HOME/java/temurin-$v ] && cp -R "$from" $GEODE_HOME/java/temurin-$v && touch $GEODE_HOME/java/temurin-$v/.geode-unpacked && echo "own Java $v"; done
 arch=$([ "$(uname -m)" = arm64 ] && echo -arm64)
 jdk=$([ -n "$arch" ] && echo "$JAVA_HOME_21_arm64" || echo "$JAVA_HOME_21_X64")
 for one in lwjgl lwjgl-openal lwjgl-glfw lwjgl-sdl; do for kind in "" "-natives-macos$arch"; do
