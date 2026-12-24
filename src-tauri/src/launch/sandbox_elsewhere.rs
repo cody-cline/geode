@@ -95,6 +95,13 @@ pub async fn command(
     let mut own_home = OsString::from("-Duser.home=");
     own_home.push(&home);
     command.arg(playing).arg(own_home).current_dir(&plan.game_dir);
+    // Where some mods keep what is for every instance, or look for it.
+    #[cfg(windows)]
+    {
+        let own = home.join("AppData").join("Roaming");
+        tokio::fs::create_dir_all(&own).await?;
+        command.env("APPDATA", own);
+    }
     let shared = paths.assets();
     // Without these a library is unpacked in the folder for temporary files,
     // which in there is the game's own.
