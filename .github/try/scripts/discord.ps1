@@ -18,7 +18,7 @@ public static class Discord {
           int op = BitConverter.ToInt32(Get(pipe, 4), 0), length = BitConverter.ToInt32(Get(pipe, 4), 0);
           string said = Encoding.UTF8.GetString(Get(pipe, length)); Note(file, "#" + nth + " op " + op + " " + said);
           if (op == 0) Put(pipe, 1, "{\"cmd\":\"DISPATCH\",\"data\":{\"v\":1,\"config\":{\"cdn_host\":\"cdn.discordapp.com\",\"api_endpoint\":\"//discord.com/api\",\"environment\":\"production\"},\"user\":{\"id\":\"53908232506183680\",\"username\":\"made.up\",\"discriminator\":\"0\",\"global_name\":\"Made Up\",\"avatar\":null,\"bot\":false,\"flags\":0,\"premium_type\":0}},\"evt\":\"READY\",\"nonce\":null}");
-          if (op == 1) Put(pipe, 1, "{\"cmd\":" + Regex.Match(said, "\"cmd\"\\s*:\\s*(\"[^\"]*\")").Groups[1].Value + ",\"data\":null,\"evt\":null,\"nonce\":" + (Regex.IsMatch(said, "\"nonce\"") ? Regex.Match(said, "\"nonce\"\\s*:\\s*(\"[^\"]*\"|-?\\d+)").Groups[1].Value : "null") + "}");
+          if (op == 1) Put(pipe, 1, "{\"cmd\":" + Regex.Match(said, "\"cmd\"\\s*:\\s*(\"[^\"]*\")").Groups[1].Value + ",\"data\":{},\"evt\":null,\"nonce\":" + (Regex.IsMatch(said, "\"nonce\"") ? Regex.Match(said, "\"nonce\"\\s*:\\s*(\"[^\"]*\"|-?\\d+)").Groups[1].Value : "null") + "}");
           if (op == 3) Put(pipe, 4, said);
         }
       } catch (Exception e) { Note(file, "#" + nth + " over " + e.GetType().Name); }

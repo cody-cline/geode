@@ -200,8 +200,11 @@ library with no webview in its dependency tree at all.
   - *Opening a page or a folder* goes to Geode through a file that the agent
     writes (`Outside` in `agent/`), under the same rules as on Linux.
   - *Discord* has the same stand-in as on Linux. On a Mac it listens in the
-    game's folder for temporary files, and on Windows at one of the later of the
-    ten names that mods try, which only this game's container may open.
+    game's folder for temporary files. On Windows mods stop at the first of
+    Discord's names, which is Discord, so the agent has them look for a name of
+    this game's own, which only its container may open (`Named` in `agent/`). A
+    mod with a library of its own for this, as some before 1.13 have, looks past
+    that and shows nothing there.
   - *A server on this computer* is out of reach on Windows, where a container
     and what is around it cannot connect to each other. The agent sends such a
     connection to a helper that can: `way_out` in `sandbox/windows.rs`. That is

@@ -1,0 +1,19 @@
+#!/bin/bash
+# Temporary: the windows for a mod's files, by Geode's own code, with something else in front.
+mkdir -p /tmp/try/shots "/tmp/try/her files"; cd "/tmp/try/her files"; echo one > one.txt; echo two > two.txt; echo x > other.png; cd - > /dev/null
+exe=$(ls -t $(find target/debug -type f -perm +111 -name 'pick_try-*' | grep -v '\.') | head -1)
+front() { lsappinfo info -only name "$(lsappinfo front)"; }
+keys() { osascript -e "tell application \"System Events\" to $1" 2>&1 | head -2; }
+export PICK_WAIT=10
+for how in open many save; do
+  echo "== $how"
+  "$exe" $how "/tmp/try/her files" > /tmp/try/$how.txt 2>&1 & p=$!
+  sleep 3; open -a TextEdit "/tmp/try/her files/two.txt"; sleep 4; echo "in front before: $(front)"
+  sleep 8; echo "in front after: $(front)"; screencapture -x /tmp/try/shots/$how-0.png
+  [ $how = save ] || { keys 'keystroke "one"'; sleep 1; }
+  [ $how = many ] && keys 'keystroke "a" using command down'
+  sleep 1; keys 'key code 36'; sleep 4; screencapture -x /tmp/try/shots/$how-1.png
+  keys 'key code 53'; sleep 3; echo "in front in the end: $(front)"
+  cat /tmp/try/$how.txt; kill $p 2>/dev/null; wait $p; echo "exit code $?"
+done
+pkill -x TextEdit

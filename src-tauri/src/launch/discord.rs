@@ -299,7 +299,7 @@ mod system {
 
 #[cfg(windows)]
 mod system {
-    use std::io::{Error, ErrorKind, Result};
+    use std::io::{Error, Result};
 
     use tokio::net::windows::named_pipe::{
         ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
@@ -310,18 +310,20 @@ mod system {
     };
     use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 
-    fn name(nth: u32) -> String {
-        format!(r"\\.\pipe\discord-ipc-{nth}")
+    fn name(start: &str, nth: u32) -> String {
+        format!(r"\\.\pipe\{start}{nth}")
     }
 
-    /// Where a game finds the stand-in. There are ten names, and a mod tries
-    /// them all until one lets it in. Discord takes the first that is free, so
-    /// the later half is for these, and each game has one of its own.
+    /// Where a game finds the stand-in. A mod gives up at the first of
+    /// Discord's names that does not let it in, and that is where Discord is. So
+    /// each game has a name of its own, and in there the agent has mods look for
+    /// that one (`Named` in `agent/`).
     ///
     /// Several wait at once, as Discord has it. A mod looks first whether there
     /// is one, which takes one up, and gives up if the next is not there yet.
     pub struct Listener {
-        name: String,
+        /// What the name has in place of `discord-ipc-`, and as long as that.
+        pub start: String,
         who: String,
         waiting: Vec<NamedPipeServer>,
     }
@@ -330,28 +332,24 @@ mod system {
         /// Only the container `game` may connect, and nothing else in one.
         pub fn open(game: &str) -> Result<Self> {
             let who = format!("D:(A;;GA;;;OW)(A;;GRGW;;;{game})");
-            let free = (5..10).map(name).find_map(|name| {
-                let waiting = pipe(&name, &who, true).ok()?;
-                Some((name, waiting))
-            });
-            let (name, first) = free.ok_or(ErrorKind::AddrInUse)?;
-            let mut waiting = vec![first];
+            let start = format!("geode-{}-", &uuid::Uuid::new_v4().simple().to_string()[..5]);
+            let mut waiting = vec![pipe(&start, &who, true)?];
             for _ in 0..3 {
-                waiting.push(pipe(&name, &who, false)?);
+                waiting.push(pipe(&start, &who, false)?);
             }
-            Ok(Self { name, who, waiting })
+            Ok(Self { start, who, waiting })
         }
 
         pub async fn next(&mut self) -> Result<NamedPipeServer> {
             let all = self.waiting.iter().map(|one| Box::pin(one.connect()));
             let (came, at, _) = futures::future::select_all(all).await;
             came?;
-            let next = pipe(&self.name, &self.who, false)?;
+            let next = pipe(&self.start, &self.who, false)?;
             Ok(std::mem::replace(&mut self.waiting[at], next))
         }
     }
 
-    fn pipe(name: &str, who: &str, first: bool) -> Result<NamedPipeServer> {
+    fn pipe(start: &str, who: &str, first: bool) -> Result<NamedPipeServer> {
         let who: Vec<u16> = who.encode_utf16().chain([0]).collect();
         let mut descriptor = std::ptr::null_mut();
         // SAFETY: a string that ends in a NUL, and what comes back of it is
@@ -373,7 +371,7 @@ mod system {
             };
             let made = ServerOptions::new()
                 .first_pipe_instance(first)
-                .create_with_security_attributes_raw(name, std::ptr::from_mut(&mut security).cast());
+                .create_with_security_attributes_raw(name(start, 0), std::ptr::from_mut(&mut security).cast());
             LocalFree(descriptor);
             made
         }
@@ -381,7 +379,7 @@ mod system {
 
     /// Discord, in the first of the places where it listens.
     pub async fn find() -> Option<NamedPipeClient> {
-        (0..5).find_map(|nth| ClientOptions::new().open(name(nth)).ok())
+        (0..10).find_map(|nth| ClientOptions::new().open(name("discord-ipc-", nth)).ok())
     }
 
     #[cfg(test)]
@@ -391,15 +389,15 @@ mod system {
 
         let mut game = Listener::open("S-1-15-2-1").unwrap();
         for _ in 0..20 {
-            let look = || ClientOptions::new().open(&game.name).unwrap();
+            let look = || ClientOptions::new().open(name(&game.start, 0)).unwrap();
             drop(look());
             let mut there = look();
             there.write_all(b"x").await.unwrap();
             // The one that is gone again has nothing to say.
             while game.next().await.unwrap().read_u8().await.is_err() {}
         }
-        // And another game has another.
-        assert_ne!(Listener::open("S-1-15-2-1").unwrap().name, game.name);
+        // The agent puts one in the place of the other as it is.
+        assert_eq!(game.start.len(), "discord-ipc-".len());
     }
 }
 

@@ -91,6 +91,10 @@ pub async fn command(
     let discord = crate::sandbox::who(&reach)
         .and_then(|game| Ok(super::discord::Listener::open(&game)?));
     if let Ok(discord) = discord {
+        #[cfg(windows)]
+        {
+            reach = reach.told("GEODE_DISCORD", &discord.start);
+        }
         beside.spawn(super::discord::stand_in(discord));
     }
     reach = reach.told("GEODE_OPEN", &asks);

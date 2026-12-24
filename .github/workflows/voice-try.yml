@@ -254,6 +254,26 @@ jobs:
           plutil -p "$app/Contents/Info.plist"
           codesign -d --entitlements - --verbose=2 "$app" 2>&1
           codesign --verify --strict --verbose=2 "$app" 2>&1
+  picks:
+    if: contains(github.event.head_commit.message, '[picks]')
+    strategy: { fail-fast: false, matrix: { on: [windows-2022, windows-2025, macos-15-intel, macos-15] } }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: mkdir ../dist && echo x > ../dist/index.html
+        shell: bash
+      - run: cargo test --test pick_try --no-run
+      - run: ../.github/try/picks.sh
+        if: runner.os == 'macOS'
+        timeout-minutes: 10
+      - run: ..\.github\try\picks.ps1
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 10
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with: { name: 'picks-${{ matrix.on }}', path: "/tmp/try/shots\nC:\\t\\shots", retention-days: 3 }
   macapp:
     if: contains(github.event.head_commit.message, '[macapp]')
     runs-on: macos-15-intel
