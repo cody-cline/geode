@@ -63,6 +63,15 @@ pub async fn unavailable() -> Option<&'static str> {
     Some(if in_a_container() {
         "Geode is running in a container, and those do not allow it. The container still \
          keeps its servers away from the rest of this computer, but not from each other."
+    } else if std::fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+        .is_ok_and(|on| on.trim() == "1")
+    {
+        // Ubuntu, which has the rule that allows this and does not put it in
+        // place itself before 25.04.
+        "Ubuntu does not let programs make one until you allow it. Run this in a terminal and \
+         start the server again: sudo apt install apparmor-profiles && sudo install -m 644 \
+         /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/ && sudo \
+         apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict"
     } else {
         "This system does not let programs make one. Allow unprivileged user namespaces for \
          bubblewrap (bwrap)."
@@ -173,6 +182,20 @@ fn build(program: &Path, reach: &Reach, flags: &[&str]) -> Command {
     command
 }
 
+/// The first process inside, looking down from the one Geode started: the one
+/// that has a number of its own in there. Linux ends the others with it.
+pub fn first_inside(mut pid: u32) -> Option<i32> {
+    loop {
+        let children = std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).ok()?;
+        pid = children.split_whitespace().next()?.parse().ok()?;
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+        let numbers = status.lines().find_map(|line| line.strip_prefix("NSpid:"))?;
+        if numbers.split_whitespace().count() > 1 {
+            return Some(pid as i32);
+        }
+    }
+}
+
 /// Whether Linux can keep a program from the unix sockets that are in no folder.
 ///
 /// Hiding folders does not hide those. X11 listens on one, and whoever reaches
@@ -259,7 +282,10 @@ fn refused_calls(no_sockets: bool) -> std::io::Result<std::fs::File> {
         (AT_LEAST, 0, 1, 0x4000_0000),
         (ANSWER, 0, 0, refuse),
     ];
-    for call in calls {
+    // Keys the login session holds, for a disk or a network drive, are in no
+    // folder either.
+    let keys = [libc::SYS_add_key, libc::SYS_request_key, libc::SYS_keyctl];
+    for call in calls.iter().chain(&keys) {
         rules.extend([(IS, 0, 1, *call as u32), (ANSWER, 0, 0, refuse)]);
     }
     if no_sockets {
@@ -439,12 +465,9 @@ mod tests {
             lock.try_lock_shared().is_err()
         };
         assert!(held());
-        child.kill().await.unwrap();
-        let killed = std::time::Instant::now();
-        while held() {
-            assert!(killed.elapsed().as_secs() < 10, "what it started is still running");
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
+        crate::sandbox::kill(&mut child).unwrap();
+        child.wait().await.unwrap();
+        assert!(!held(), "it is said to be over and is not");
 
         // The signal reaches the two in between as well as what is inside,
         // which here takes no notice of it and has something left to do.
@@ -479,6 +502,25 @@ mod tests {
             let out = command(python, reach).args(["-c", &ask]).output().await.unwrap();
             let said = String::from_utf8_lossy(&out.stderr);
             assert!(said.contains("PermissionError"), "{said}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_keys_of_the_login_session_cannot_be_asked_for() {
+        let python = Path::new("/usr/bin/python3");
+        if unavailable().await.is_some() || !python.exists() {
+            return;
+        }
+        // `KEYCTL_GET_KEYRING_ID` of `KEY_SPEC_SESSION_KEYRING`.
+        let ask = format!(
+            "import ctypes; print(ctypes.CDLL(None).syscall({}, 0, -3, 0))",
+            libc::SYS_keyctl
+        );
+        for (mut command, refused) in
+            [(Command::new(python), false), (command(python, &Reach::default()), true)]
+        {
+            let out = command.args(["-c", &ask]).output().await.unwrap();
+            assert_eq!(out.stdout == b"-1\n", refused, "{}", String::from_utf8_lossy(&out.stdout));
         }
     }
 

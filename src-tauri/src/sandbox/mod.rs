@@ -12,7 +12,7 @@
 
 use std::path::{Path, PathBuf};
 
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 
 use crate::error::{Error, Result};
 
@@ -22,6 +22,7 @@ pub struct Reach {
     read: Vec<PathBuf>,
     write: Vec<PathBuf>,
     outlives_geode: bool,
+    #[cfg(target_os = "linux")]
     no_sockets: bool,
     #[cfg(target_os = "linux")]
     options: Vec<std::ffi::OsString>,
@@ -90,7 +91,10 @@ impl Reach {
                 let geodes = geode.starts_with(&real) || real.starts_with(&geode) && !anothers;
                 let (name, at) = (link.strip_prefix(&own).unwrap_or(&link).display(), real.display());
                 if geodes {
-                    say(format!("{name} is a link to {at}. Geode keeps its own files there, so {who} cannot follow it."));
+                    say(format!(
+                        "{name} is a link to {at}. Geode keeps its own files there, so {who} \
+                         cannot follow it."
+                    ));
                     continue;
                 }
                 say(format!("{name} is a link to {at}, so {who} can use that too."));
@@ -103,7 +107,10 @@ impl Reach {
                         part => named.push(part),
                     }
                 }
-                self = self.write(named);
+                // A link with another link on its way can mean somewhere else
+                // once it is worked out like that, and was not looked at.
+                let same = std::fs::canonicalize(&named).is_ok_and(|at| at == real);
+                self = self.write(if same { &named } else { &real });
                 if deeper > 0 && real.is_dir() {
                     folders.push((real, deeper - 1));
                 }
@@ -163,11 +170,26 @@ pub async fn java(java: &Path, reach: Option<Reach>) -> Result<Command> {
         }
         let home = java.parent().and_then(Path::parent).filter(|dir| is_java(dir));
         // No server talks to the desktop, and none of this needs to.
+        #[cfg(target_os = "linux")]
         let reach = Reach { no_sockets: true, ..reach };
         command(java, &reach.read(home.unwrap_or(java)))
     };
     crate::childenv::keep_only_what_java_needs(&mut command);
     Ok(command)
+}
+
+/// Kill what runs inside a sandbox, and leave what stands around it to end by
+/// itself. Then waiting for `child` is waiting for all of it, and a server that
+/// is over no longer holds its port or its world.
+pub fn kill(child: &mut Child) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    if let Some(inside) = child.id().and_then(system::first_inside) {
+        // SAFETY: a signal, to a process that is not gone before the one above
+        // it, which has not been waited for, has seen it go.
+        unsafe { libc::kill(inside, libc::SIGKILL) };
+        return Ok(());
+    }
+    child.start_kill()
 }
 
 /// Whether `dir` is a Java and not only a folder with a `bin` in it. A script
