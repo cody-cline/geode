@@ -126,7 +126,7 @@ jobs:
       # Geode's own programs and look at what those can reach.
       # Paths and sockets are where a platform differs first, so these are
       # worth more on the two platforms nobody has run than they are here.
-      - run: cargo test --test backup_roundtrip --test header_wire_format --test curseforge_fingerprints --test pack_host --test host_lock
+      - run: cargo test --test backup_roundtrip --test header_wire_format --test curseforge_fingerprints --test pack_host --test pack_reader --test host_lock
         working-directory: src-tauri
       # A warning is a failure, the same rule the project holds itself to
       # locally. A new stable can add a lint and fail a run that nothing
