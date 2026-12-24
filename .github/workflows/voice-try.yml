@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        on: [windows-2025, windows-2022]
+        on: [windows-2025, windows-11-arm]
     runs-on: ${{ matrix.on }}
     timeout-minutes: 60
     env:
@@ -31,8 +31,8 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             src-tauri/target
-          key: voicetry-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.lock') }}
-          restore-keys: voicetry-${{ runner.os }}-
+          key: voicetry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: voicetry-${{ runner.os }}-${{ runner.arch }}-
       - run: cargo test --no-default-features --test voice_try --test sandbox --no-run
       # A sound card that is not there. Nothing from this job is kept.
       - uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925
