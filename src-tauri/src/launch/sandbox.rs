@@ -93,14 +93,12 @@ fn is_told(name: &OsStr) -> bool {
 }
 
 /// The game, set up to run with nothing but this instance to reach, and what
-/// has to go on beside it. `microphone_refused` is called the first time it
-/// asks for the microphone, if it may not have it.
+/// has to go on beside it. `say` puts a line in the game's log, also later on.
 pub async fn command(
     paths: &Paths,
     instance: &Instance,
     plan: &LaunchPlan,
-    say: impl Fn(String, &str),
-    microphone_refused: impl Fn() + Send + Sync + 'static,
+    say: impl Fn(String, &str) + Clone + Send + Sync + 'static,
 ) -> Result<(Command, Beside)> {
     let home = paths.instance_home(&instance.id);
     let natives = paths.root.join("natives");
@@ -219,7 +217,10 @@ pub async fn command(
                 reach = set(reach, "PULSE_SERVER", &prefixed("unix:", &own));
             }
             let once = std::sync::Once::new();
-            let refuse = move || once.call_once(&microphone_refused);
+            let say = say.clone();
+            let refused = "Something in this game asked for the microphone, which is off in this \
+                           instance's Settings, and did not get it.";
+            let refuse = move || once.call_once(|| say(refused.into(), "WARN"));
             beside.spawn(async move {
                 let _gone_with_the_game = RemoveOnDrop(own);
                 super::sound::pass_on(listener, server, (!microphone).then_some(refuse)).await;
@@ -241,7 +242,7 @@ pub async fn command(
     let tools = put_tools(paths).await?;
     let reading = listen(&asks)?;
     reach = set(reach.write(&asks), "GEODE_OPEN", asks.as_os_str());
-    beside.spawn(open_what_it_asks(reading, plan.game_dir.clone(), paths.opened(), open));
+    beside.spawn(open_what_it_asks(reading, plan.game_dir.clone(), paths.opened(), open, say));
     // Ours first: the program that opens links, and for a Minecraft that asks
     // the desktop's own library instead, what that library looks through.
     let data = env("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into());
@@ -510,6 +511,7 @@ async fn open_what_it_asks(
     game_dir: PathBuf,
     copies: PathBuf,
     open: impl Fn(OsString),
+    say: impl Fn(String, &str),
 ) {
     // As much as a pipe takes in one piece, so one ask is one read.
     let mut asked = [0; 4096];
@@ -518,7 +520,7 @@ async fn open_what_it_asks(
         // Cut short is not what was asked for.
         let line = asked[..length].split_inclusive(|byte| *byte == b'\n').next();
         let line = line.and_then(|line| std::str::from_utf8(line).ok()?.strip_suffix('\n'));
-        if let Some(line) = line.filter(|_| before.one_more()) {
+        if let Some(line) = line.filter(|_| before.one_more(&say)) {
             if let Some(what) = to_open(line, &game_dir, &copies).await {
                 open(what);
             }
@@ -571,7 +573,7 @@ mod tests {
         let args = vec!["--assetsDir".into(), paths.assets().display().to_string()];
         let plan = LaunchPlan { java, args, game_dir };
         let (mut command, _beside) =
-            command(paths, &instance, &plan, |_, _| {}, || {}).await.unwrap();
+            command(paths, &instance, &plan, |_, _| {}).await.unwrap();
         let out = command.output().await.unwrap();
         Some(String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned())
     }
@@ -756,7 +758,7 @@ mod tests {
         let copies = scratch.paths.opened();
         beside.spawn(open_what_it_asks(listen(&at).unwrap(), scratch.paths.root.clone(), copies, move |what| {
             kept.lock().unwrap().push(what.into_string().unwrap())
-        }));
+        }, |_, _| {}));
         let soon = || tokio::time::sleep(std::time::Duration::from_millis(100));
 
         ask("https://example.com/first\n--help\n");

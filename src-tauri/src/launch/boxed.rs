@@ -11,15 +11,23 @@ pub const BETWEEN_ASKS: Duration = Duration::from_secs(2);
 /// When a game asked for something. Nobody clicks on twenty links in ten
 /// minutes, and a mod that means to fill the screen with windows gets no more.
 #[derive(Default)]
-pub struct Asked(VecDeque<Instant>);
+pub struct Asked {
+    when: VecDeque<Instant>,
+    said: bool,
+}
 
 impl Asked {
-    /// Whether it may have one more now.
-    pub fn one_more(&mut self) -> bool {
-        self.0.retain(|at| at.elapsed() < Duration::from_secs(600));
-        let more = self.0.len() < 20;
+    /// Whether it may have one more now. `say` hears the first time that it may
+    /// not, or a player who clicks would wonder.
+    pub fn one_more(&mut self, say: impl Fn(String, &str)) -> bool {
+        self.when.retain(|at| at.elapsed() < Duration::from_secs(600));
+        let more = self.when.len() < 20;
         if more {
-            self.0.push_back(Instant::now());
+            self.when.push_back(Instant::now());
+        } else if !std::mem::replace(&mut self.said, true) {
+            let line = "This game had twenty links, folders or pictures opened in ten minutes. \
+                        Geode opens no more for it until some time has passed.";
+            say(line.into(), "WARN");
         }
         more
     }
@@ -153,8 +161,11 @@ mod tests {
     #[test]
     fn a_game_opens_twenty_things_and_then_waits() {
         let mut asked = Asked::default();
-        assert_eq!((0..100).filter(|_| asked.one_more()).count(), 20);
-        asked.0[0] -= Duration::from_secs(600);
-        assert_eq!((0..100).filter(|_| asked.one_more()).count(), 1);
+        let said = std::cell::Cell::new(0);
+        let say = |_, _: &str| said.set(said.get() + 1);
+        assert_eq!((0..100).filter(|_| asked.one_more(say)).count(), 20);
+        asked.when[0] -= Duration::from_secs(600);
+        assert_eq!((0..100).filter(|_| asked.one_more(say)).count(), 1);
+        assert_eq!(said.get(), 1);
     }
 }

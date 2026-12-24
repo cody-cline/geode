@@ -24,14 +24,13 @@ use crate::sandbox::Reach;
 pub type Beside = JoinSet<()>;
 
 /// The game, set up to run with nothing but this instance to reach, and what
-/// has to go on beside it. When it may not have the microphone, `Outside` is
-/// what refuses it and says so.
+/// has to go on beside it. `say` puts a line in the game's log, also later on.
+/// When it may not have the microphone, `Outside` is what refuses it and says so.
 pub async fn command(
     paths: &Paths,
     instance: &Instance,
     plan: &LaunchPlan,
-    say: impl Fn(String, &str),
-    _microphone_refused: impl Fn() + Send + Sync + 'static,
+    say: impl Fn(String, &str) + Clone + Send + Sync + 'static,
 ) -> Result<(Command, Beside)> {
     // It would have to be let in there with the game, and nobody can say what
     // it needs. Leaving it out would be a launch that is not what was asked for.
@@ -112,7 +111,7 @@ pub async fn command(
         };
     }
     let mut beside = Beside::new();
-    beside.spawn(open_what_it_asks(asks, plan.game_dir.clone(), paths.opened(), open));
+    beside.spawn(open_what_it_asks(asks, plan.game_dir.clone(), paths.opened(), open, say));
     Ok((command, beside))
 }
 
@@ -168,6 +167,7 @@ async fn open_what_it_asks(
     game_dir: PathBuf,
     copies: PathBuf,
     open: impl Fn(OsString),
+    say: impl Fn(String, &str),
 ) {
     let mut before = Asked::default();
     loop {
@@ -190,7 +190,7 @@ async fn open_what_it_asks(
             continue;
         }
         let _ = tokio::fs::write(&asks, "").await;
-        if before.one_more() {
+        if before.one_more(&say) {
             if let Some(what) = to_open(line, &game_dir, &copies).await {
                 open(what);
             }
@@ -246,7 +246,7 @@ mod tests {
         let copies = scratch.paths.opened();
         let beside = tokio::spawn(open_what_it_asks(asks.clone(), game_dir.clone(), copies, move |what| {
             opened.send(what).unwrap();
-        }));
+        }, |_, _| {}));
 
         for (asked, answer) in [
             ("https://example.com/?a=b&c\n", "https://example.com/?a=b&c".into()),
