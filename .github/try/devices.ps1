@@ -1,8 +1,11 @@
 # Temporary: a sound card and two controllers that are not there, and who sees them.
 $ErrorActionPreference = 'Continue'
-$jdk = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { $env:JAVA_HOME_21_arm64 } else { $env:JAVA_HOME_21_X64 }
-$arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { '-arm64' } else { '' }
-"jdk $jdk"; [Environment]::OSVersion.VersionString; (Get-ComputerInfo OsName, OsBuildNumber | Out-String).Trim()
+. "$PSScriptRoot\native.ps1"
+$arm = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'Arm64'
+Get-ChildItem env:JAVA_HOME* | ForEach-Object { "$($_.Name) $($_.Value)" }
+$jdk = (Get-ChildItem env:JAVA_HOME_21* | Select-Object -First 1).Value
+$arch = if ((& "$jdk\bin\java.exe" -XshowSettings:properties -version 2>&1 | Out-String) -match 'os.arch = aarch64') { '-arm64' } else { '' }
+"jdk $jdk $arch"; [Environment]::OSVersion.VersionString; (Get-ComputerInfo OsName, OsBuildNumber | Out-String).Trim()
 $lib = 'C:\try\lib'
 mkdir $lib, C:\try\own, C:\vigem | Out-Null
 Copy-Item -Recurse $jdk C:\try\jdk
@@ -19,16 +22,17 @@ $exe = 'C:\try\voice_try.exe'
 icacls C:\try /grant "${env:USERNAME}:(OI)(CI)F" /T /Q | Out-Null
 function Try-It($how, $caps, $what) {
   "---- $how caps $caps"
-  & $exe $how $caps $java $lib C:\try\own '-cp' $cp Try @what 2>&1 | ForEach-Object { "$_" } | Select-String -NotMatch 'mixer|Sharing is only|^\s+at '
+  & $exe $how $caps $java $lib C:\try\own '-cp' $cp $(if ($extra) { $extra } else { '-Dnone=1' }) Try @what 2>&1 | ForEach-Object { "$_" } | Select-String -NotMatch 'mixer|Sharing is only|^\s+at '
 }
 # The same by somebody with no rights over this computer.
-function Try-Plain($how, $what) {
-  "---- $how, no administrator"
-  Remove-Item C:\try\plain.txt -ErrorAction SilentlyContinue
-  Set-Content C:\try\plain.cmd "@echo off`r`nwhoami /groups | findstr /c:`"Mandatory Label`" /c:`"BUILTIN\Administrators`" > C:\try\plain.txt`r`n$exe $how - $java $lib C:\try\plainown -cp $cp Try $($what -join ' ') >> C:\try\plain.txt 2>&1`r`necho done >> C:\try\plain.txt"
-  runas /trustlevel:0x20000 "cmd.exe /c C:\try\plain.cmd" | Out-Null
-  for ($i = 0; $i -lt 90 -and -not (Select-String -Quiet '^done' C:\try\plain.txt -ErrorAction SilentlyContinue); $i++) { Start-Sleep 1 }
-  Get-Content C:\try\plain.txt | Select-String -NotMatch 'mixer|Sharing is only|^\s+at '
+$plain = 0
+function Try-Plain($how, $caps, $what) {
+  "---- $how caps $caps, no administrator"
+  $script:plain++
+  $out = "C:\try\plain$plain.txt"
+  Set-Content "C:\try\plain$plain.cmd" "@echo off`r`nwhoami /groups | findstr /c:`"Mandatory Label`" /c:`"BUILTIN\Administrators`" > $out`r`n$exe $how $caps $java $lib C:\try\plainown -cp $cp $extra Try $($what -join ' ') >> $out 2>&1"
+  [N]::Plain("cmd.exe /c C:\try\plain$plain.cmd", 90000)
+  Get-Content $out | Select-String -NotMatch 'mixer|Sharing is only|^\s+at '
 }
 
 # The controllers.
@@ -40,7 +44,9 @@ Get-ChildItem C:\Windows\INF\xusb*, C:\Windows\System32\DriverStore\FileReposito
 Invoke-WebRequest https://api.nuget.org/v3-flatcontainer/nefarius.vigem.client/1.21.256/nefarius.vigem.client.1.21.256.nupkg -OutFile C:\vigem\client.zip
 if ((Get-FileHash C:\vigem\client.zip).Hash -ne 'FF460031B33E0882CD1166FE2D072D0FE97578480C61ED85DCCFA6C930FDB55E') { throw 'not that client' }
 Expand-Archive C:\vigem\client.zip C:\vigem\client
-$pads = Start-Process pwsh -ArgumentList '-File', "$PSScriptRoot\pads.ps1" -PassThru -NoNewWindow -RedirectStandardOutput C:\vigem\pads.txt -RedirectStandardError C:\vigem\pads.err
+# The client has no library for ARM, where the others are run as well.
+$shell = if ($arm) { 'C:\Windows\SysWOW64\WindowsPowerShell\v1.0\powershell.exe' } else { 'pwsh' }
+$pads = Start-Process $shell -ArgumentList '-ExecutionPolicy', 'Bypass', '-File', "$PSScriptRoot\pads.ps1" -PassThru -NoNewWindow -RedirectStandardOutput C:\vigem\pads.txt -RedirectStandardError C:\vigem\pads.err
 Start-Sleep 40
 Get-Content C:\vigem\pads.txt, C:\vigem\pads.err
 Get-PnpDevice -PresentOnly | Where-Object { $_.FriendlyName -match 'ViGEm|Xbox|Wireless|game|HID|Virtual' -or $_.InstanceId -match 'VID_045E|VID_054C' -or $_.Status -ne 'OK' } | Format-Table Status, Problem, Class, FriendlyName, InstanceId -AutoSize | Out-String -Width 220
@@ -50,17 +56,32 @@ $tone = Start-Process $java -ArgumentList '-cp', $cp, 'Try', 'tone' -PassThru -N
 Start-Sleep 3
 Get-Content C:\try\tone.txt, C:\try\tone.err
 
-$see = @('glfw', 'sdl')
+$extra = ''
+"==== who may open what"
+$hidgame = @()
+foreach ($kind in '{4d1e55b2-f16f-11cf-88cb-001111000030}', '{ec87f1e3-c13b-4100-b5f7-8b84d54260cb}') {
+  foreach ($path in [N]::Paths($kind)) { "$path"; "    $([N]::Who($path))"; if ($path -match '05c4|028e') { $hidgame += $path } }
+}
+$extra = "-Dpaths=$($hidgame -join ';')"
+$see = @('glfw', 'sdl', 'hid')
+$hid = 'S-1-15-3-1293833650-298840431-285264776-805306385'
+$hidname = 'S-1-15-3-1024-1046399399-2930200366-2987218432-2534044392-2246125859-3426736648-2380978411-3024971649'
+$gameinput = 'S-1-15-3-1024-1828551933-416747153-221681872-936600194-1425571674-2906894549-3838206237-1413186407'
 Try-It free - $see
 Try-It boxed - $see
-Try-Plain boxed $see
+Try-It boxed $hid $see
+Try-It boxed $hidname $see
+Try-It boxed $gameinput $see
+Try-Plain free - $see
+Try-Plain boxed - $see
+Try-Plain boxed "$hid,$hidname,$gameinput" $see
 
 $hear = @('openal', 'javax')
 $store = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone'
 Try-It free - $hear
 Try-It boxed - $hear
-Try-Plain free $hear
-Try-Plain boxed $hear
+Try-Plain free - $hear
+Try-Plain boxed - $hear
 Get-ChildItem -Recurse $store | ForEach-Object { "$($_.Name) $($_.GetValueNames() | ForEach-Object { "$_=" + $_ })"; (Get-ItemProperty $_.PSPath).Value }
 $own = "$store\NonPackaged\C:#try#jdk#bin#java.exe"
 "==== this Java denied, by the list Windows keeps"

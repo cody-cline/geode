@@ -16,6 +16,7 @@ public class Try {
                     case "javax": javax(); break;
                     case "glfw": glfw(); break;
                     case "sdl": sdl(); break;
+                    case "hid": hid(); break;
                     default: System.out.println("what is " + what);
                 }
             } catch (Throwable t) {
@@ -155,5 +156,24 @@ public class Try {
             System.out.println(s);
         }
         System.out.println("sdl: RESULT " + pads.size());
+    }
+
+    static void hid() throws Exception {
+        System.out.println("hid: init " + SDLHIDAPI.SDL_hid_init());
+        SDL_hid_device_info one = SDLHIDAPI.SDL_hid_enumerate((short) 0, (short) 0);
+        int found = 0;
+        for (; one != null; one = one.next()) {
+            found++;
+            String path = one.pathString();
+            long d = SDLHIDAPI.SDL_hid_open_path(path);
+            System.out.println(String.format("hid: %04x:%04x usage %x/%x %s %s", one.vendor_id(), one.product_id(),
+                    one.usage_page(), one.usage(), path, d != 0 ? "OPENED" : "refused: " + SDLError.SDL_GetError()));
+        }
+        System.out.println("hid: RESULT " + found + " " + SDLError.SDL_GetError());
+        for (String path : System.getProperty("paths", "").split(";")) {
+            if (path.isEmpty()) continue;
+            long d = SDLHIDAPI.SDL_hid_open_path(path);
+            System.out.println("hid: by its path " + path + " " + (d != 0 ? "OPENED" : "refused: " + SDLError.SDL_GetError()));
+        }
     }
 }
