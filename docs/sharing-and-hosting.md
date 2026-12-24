@@ -953,7 +953,31 @@ is the only reason a headless image is possible at all. Everything it is told
 comes from the environment the compose file already passed:
 `GEODE_TOKEN_FILE` or `GEODE_TOKEN` (one of them required; it refuses to start
 without a token, and refuses one short enough to guess), `GEODE_LISTEN`,
-`GEODE_MAX_HEAP_MB` and `GEODE_HOME`.
+`GEODE_PLAIN_HTTP`, `GEODE_MAX_HEAP_MB` and `GEODE_HOME`.
+
+What crosses the network is encrypted by the host itself, with nothing to set
+up. It makes a certificate the first time it starts, keeps it in `host/` in its
+own data folder, and prints the fingerprint every time:
+
+- **Adding a host settles who it is before it is sent the token.** If a public
+  certificate authority vouches for what it shows, that is somebody's proxy and
+  nothing is asked. Otherwise the app shows the fingerprint, the person compares
+  it with the line the host printed, and it is kept with the host in
+  `hosts.json`. Pasted after the address, it is compared without asking.
+- **From then on only that certificate is accepted,** for every request and
+  every transfer. A different one is refused before the token goes out. A host
+  whose data folder was lost has a new one, and is added again.
+- **It is not the certificate packs are shared with.** That one is shown to
+  anybody who asks.
+- **`http://` works for this same computer only,** which is what the near end of
+  an SSH tunnel looks like.
+- **`GEODE_PLAIN_HTTP=1`** makes the host serve plain HTTP, for somebody whose
+  own proxy does the encrypting. It says so when it starts, and nothing but that
+  proxy should be able to reach its port.
+
+A certificate from a public authority is not held to its fingerprint, because
+those are replaced every few weeks. The app still checks the authority and the
+name on it every time.
 
 The token is the one of those that is a secret, and the file is the way to pass
 it. `childenv.rs` strips Geode's own variables from every child, so a mod can

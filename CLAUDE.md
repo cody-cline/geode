@@ -460,6 +460,7 @@ servers/<id>/           server.json, share.json, media/, run/, backups/, probe/
 plans/<id>.json         versionless mod lists
 versions/<id>/          merged (mc + loader) manifest and jar
 transfers/<id>/         a server arriving from another machine, not yet whole
+share/  host/           two certificates: for sharing packs, and for geoded
 libraries/  assets/  natives/<id>/  java/  cache/icons/  logs/
 tools/                  geode-probe.jar, and a portable git for BuildTools
 ```
@@ -472,7 +473,11 @@ each, written owner-only like `accounts.json` — 0600 on Unix, which a test
 watches for; on Windows an access list naming this account, Local System and
 Administrators with inheritance off, which CI's Windows runner tests and nobody
 has checked by hand on an installed copy (`auth/store/winacl.rs`); `remote.rs` is the only thing that reads it, and no
-token ever crosses the IPC boundary.
+token ever crosses the IPC boundary. Beside each token is the fingerprint of
+the one certificate that host may show, unless a public authority vouches for
+it (a proxy's, which gets renewed). Both are settled when the host is added,
+and the token goes out only after the certificate has been checked. `http://`
+is refused for any address but this same computer.
 `transfers/<id>/` is deliberately *not* under `servers/`: `server::list` reads
 every directory there, so a half-arrived server in it would show in the app as
 a real one the moment its `server.json` landed. A folder in `transfers/` is a
@@ -514,7 +519,7 @@ to ship `ops.json`.
   build and run the `geoded` binary (`src-tauri/src/bin/geoded.rs`, with
   `src-tauri/src/daemon/`), which reads `GEODE_TOKEN`, `GEODE_LISTEN`,
   `GEODE_MAX_HEAP_MB` and `GEODE_HOME` from the environment, serves REST plus a
-  console WebSocket, and stops its servers properly on SIGTERM. A server that
+  console WebSocket over TLS, and stops its servers properly on SIGTERM. A server that
   exits without being asked to is started again here exactly as in the app
   (`server/run.rs`), which is why that shutdown marks the registry closing
   before it asks anything to stop: a restart that raced a `docker stop` would
@@ -528,6 +533,10 @@ to ship `ops.json`.
   running (`tray.rs`), and the same rule as the shutdown above holds in the
   other direction: nothing starts after the registry is marked closing, which
   is why `server/run.rs` asks again immediately before it spawns a JVM.
+  The certificate is one the host makes for itself in `host/`, and it prints the
+  fingerprint when it starts. It is never the one in `share/`: that one answers
+  strangers. `GEODE_PLAIN_HTTP=1` turns TLS off for somebody whose own proxy
+  does the encrypting, and the host says so when it starts.
   Outside a container the host starts itself again in a sandbox
   (`daemon/lock.rs`) holding `GEODE_HOME`, the system and the Javas, and each
   server gets one of its own inside that. The process outside only waits, and

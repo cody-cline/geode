@@ -58,7 +58,7 @@ Everything else is built on these, so read them before anything else.
 | `tray.rs` | Geode in the system tray: the icon and its menu, what closing the window means, the two dialogs that stand between a close and a dead server, and `teardown` — the single place games, servers and the pack host are stopped, reached only from `RunEvent::Exit`. App shell, like `deeplink.rs`, and allowed to know a window exists for the same reason. |
 | `state.rs` | `AppState`: `Paths`, the HTTP client, the running-game and running-server registries, and the caches (version manifests, Connector support, jar metadata, plan support tables, plan twins). |
 | `config.rs` | `config.json` — global defaults, API keys, settings. |
-| `remote.rs` | The `geoded` hosts this copy can reach: the list and token in `hosts.json` (owner-only — 0600 on Unix, which a test watches for; on Windows an access list naming this account, Local System and Administrators with inheritance off, which CI's Windows runner tests and nobody has checked by hand on an installed copy, see `auth/store/winacl.rs` — and `HostView` has no token field, so nothing crosses the IPC boundary), the address normaliser, and the thin client for the routes a transfer uses. Not to be confused with `share/host.rs`, which is the listener *players* reach. |
+| `remote.rs` | The `geoded` hosts this copy can reach: the list and token in `hosts.json` (owner-only — 0600 on Unix, which a test watches for; on Windows an access list naming this account, Local System and Administrators with inheritance off, which CI's Windows runner tests and nobody has checked by hand on an installed copy, see `auth/store/winacl.rs` — and `HostView` has no token field, so nothing crosses the IPC boundary), the fingerprint each host is held to, the address normaliser, and the thin client for the routes a transfer uses. Adding a host settles whose certificate it shows before the token goes anywhere, and `http://` is refused unless it is this same computer. Not to be confused with `share/host.rs`, which is the listener *players* reach. |
 | `logs.rs` | Minecraft's own log files (`logs/latest.log`, gzipped archives) listed, read back and pruned. Deliberately ignorant of whether it is looking at a server or an instance: the caller supplies the directory. |
 | `ownlog.rs` | Geode's own log, `logs/geode.log`, in both builds: failed jobs, errors handed to a person, panics, crashes in the window, refused links, and the few background failures nobody is waiting for. Written where an error is handed over rather than by each command, and every line has secrets taken out of it. Not `logs.rs`, which shows Minecraft's. |
 | `diagnostics.rs` | Bundling "here is what went wrong" — context first, log second, because a crash in `rendering` means nothing until you know the pack is Fabric 1.21 with Sodium and Iris in it. |
@@ -315,6 +315,7 @@ The admin's side:
   reports honestly: a granted mapping still fails under carrier-grade NAT.
 - `identity.rs` — this machine's sharing identity: one self-signed certificate,
   **for life**. Regenerating it would invalidate every link ever handed out.
+  `geoded` has a second one, made the same way in `host/`, for its own port.
 - `server/share.rs` (in `server/`, not here) — a server's share state, in its own
   file beside `server.json`. Not *in* it, because long jobs load `server.json`,
   work for minutes and save the copy they loaded, so replacing a leaked password
@@ -330,7 +331,7 @@ The player's side:
   link (only that fingerprint), **first use** for a typed address (recorded then
   pinned — the weaker case, and why links are what admins copy), and **domain**
   for `https://`, which gets ordinary CA validation because a tunnel presents its
-  own certificate.
+  own certificate. `remote.rs` holds a `geoded` host to the same checks.
 - `join.rs` — resolve trust, ask what is shared, show the player, and on their
   say-so import through the same sequence as any other `.geodepack`, so a joined
   server gets origin tagging and reference resolution for free.
@@ -458,6 +459,10 @@ Five frontend traps, each a comment in place:
   `geoded` with `--no-default-features`, which is what keeps a webview
   toolchain out of the image: Tauri is behind the `desktop` feature, so the
   headless crate is the library plus `src/bin/geoded.rs` and `src/daemon/`.
+  It serves TLS with a certificate it makes for itself and keeps in `host/`,
+  and prints the fingerprint when it starts, which is what the app asks about
+  when a host is added. `GEODE_PLAIN_HTTP=1` is for somebody whose own proxy
+  does the encrypting.
   The token is read by `daemon::Settings` and every route is behind it;
   `GEODE_TOKEN_FILE` names a file holding it and is what the compose file now
   uses, because a server runs as the same user as the host and
