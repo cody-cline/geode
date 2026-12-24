@@ -87,8 +87,10 @@ async fn until(what: &str, mut is_so: impl FnMut() -> bool) {
     }
 }
 
+/// Asked by knocking. Windows lets a port be opened for IPv4 beside a listener
+/// that already has it for both, so opening it would say nothing.
 fn is_free(port: u16) -> bool {
-    std::net::TcpListener::bind(("0.0.0.0", port)).is_ok()
+    std::net::TcpStream::connect(("127.0.0.1", port)).is_err()
 }
 
 #[tokio::test(flavor = "multi_thread")]
