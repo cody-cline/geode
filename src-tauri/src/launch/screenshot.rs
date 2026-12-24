@@ -83,7 +83,7 @@ fn name(stem: &OsStr) -> &str {
 /// Open `rel` in `folder` for reading, with no link anywhere on the way: the
 /// game can put one there at any moment, so asking first would prove nothing.
 #[cfg(unix)]
-fn open_inside(folder: &Path, rel: &Path) -> std::io::Result<File> {
+pub fn open_inside(folder: &Path, rel: &Path) -> std::io::Result<File> {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt;
 
@@ -108,7 +108,7 @@ fn open_inside(folder: &Path, rel: &Path) -> std::io::Result<File> {
 
 /// The same on Windows, which says of an open file where it really is.
 #[cfg(windows)]
-fn open_inside(folder: &Path, rel: &Path) -> std::io::Result<File> {
+pub fn open_inside(folder: &Path, rel: &Path) -> std::io::Result<File> {
     use std::os::windows::{ffi::OsStringExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
 

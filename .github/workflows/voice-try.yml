@@ -39,7 +39,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        on: [windows-2022]
+        on: [windows-2022, windows-2025]
     runs-on: ${{ matrix.on }}
     timeout-minutes: 60
     env:

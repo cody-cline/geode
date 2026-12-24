@@ -56,8 +56,12 @@ async fn main() {
             }
         }
     });
-    let mut command = sandbox::java(&paths, java.as_ref(), reach).await.unwrap();
-    if how == "boxed" {
+    let mut command = match (java.contains("java"), &reach) {
+        (true, _) => sandbox::java(&paths, java.as_ref(), reach).await.unwrap(),
+        (_, Some(reach)) => sandbox::command(java.as_ref(), &reach.clone().read(java)),
+        _ => tokio::process::Command::new(java),
+    };
+    if how == "boxed" && java.contains("java") {
         let (_, playing) = geode_lib::server::probe::boxed_arg(&paths, "playing").await.unwrap();
         command.arg(playing).arg(format!("-Duser.home={own}"));
     }
