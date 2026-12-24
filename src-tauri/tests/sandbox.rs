@@ -123,6 +123,9 @@ fn within<A: AsRef<std::ffi::OsStr>>(
 ) -> tokio::process::Command {
     let mut command = sandbox::command(&this_program(), reach);
     command.args(["inside", what]).args(args).stdin(Stdio::null());
+    // Which is not a folder in there when somebody set it to one of theirs.
+    #[cfg(target_os = "linux")]
+    command.env_remove("TMPDIR");
     command
 }
 
