@@ -97,7 +97,10 @@ pub async fn command(
     say: impl Fn(String, &str),
 ) -> Result<(Command, Beside)> {
     let home = paths.instance_home(&instance.id);
-    tokio::fs::create_dir_all(&home).await?;
+    let natives = paths.root.join("natives");
+    for dir in [&home, &natives] {
+        tokio::fs::create_dir_all(dir).await?;
+    }
     // Where the game keeps the skins it has downloaded, in the middle of what
     // every instance reads. Somewhere to put them has to be there already.
     let told = plan.args.iter().skip_while(|arg| *arg != "--assetsDir").nth(1);
@@ -125,7 +128,7 @@ pub async fn command(
         .read(paths.libraries())
         .read(paths.versions())
         .read(paths.assets())
-        .read(paths.root.join("natives"))
+        .read(natives)
         .read(paths.tools())
         .write(&home)
         .write(&plan.game_dir)
@@ -496,4 +499,196 @@ fn may_open(asked: &str, game_dir: &Path) -> Option<OsString> {
     let folder = if real.is_dir() { &real } else { real.parent()? };
     let own = std::fs::canonicalize(game_dir).ok()?;
     folder.starts_with(own).then(|| folder.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::meta::Loader;
+    use crate::paths::Scratch;
+
+    /// Start `script` in place of a Java, as the game of an instance called
+    /// "own" with `set` done to it. What it printed, or `None` where this
+    /// computer cannot sandbox.
+    async fn play(scratch: &Scratch, script: &str, set: impl FnOnce(&mut Instance)) -> Option<String> {
+        use std::os::unix::fs::PermissionsExt;
+
+        if let Some(why) = crate::sandbox::unavailable().await {
+            assert!(std::env::var_os("CI").is_none(), "nothing was tested: {why}");
+            return None;
+        }
+        let paths = &scratch.paths;
+        let mut instance = Instance::new("own".into(), "1.21.1".into(), Loader::Vanilla, String::new());
+        set(&mut instance);
+        for dir in [paths.libraries(), paths.versions(), paths.assets()] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let game_dir = paths.game_dir(&instance.id);
+        std::fs::create_dir_all(&game_dir).unwrap();
+        let java = paths.root.join("java");
+        std::fs::write(&java, format!("#!/bin/sh\n{script}")).unwrap();
+        std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let args = vec!["--assetsDir".into(), paths.assets().display().to_string()];
+        let plan = LaunchPlan { java, args, game_dir };
+        let (mut command, _beside) = command(paths, &instance, &plan, |_, _| {}).await.unwrap();
+        let out = command.output().await.unwrap();
+        Some(String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned())
+    }
+
+    fn put(path: PathBuf) -> String {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "secret").unwrap();
+        path.display().to_string()
+    }
+
+    #[tokio::test]
+    async fn a_game_has_its_instance_and_nothing_else() {
+        let scratch = Scratch::new("game-reach");
+        let paths = &scratch.paths;
+        let mut script = String::new();
+        for path in [
+            paths.accounts_file(),
+            paths.config_file(),
+            paths.hosts_file(),
+            paths.instance("own").join("instance.json"),
+            paths.game_dir("another").join("options.txt"),
+            paths.server("theirs").join("share.json"),
+        ] {
+            script.push_str(&format!("cat {}\n", put(path)));
+        }
+        let library = put(paths.libraries().join("library"));
+        script.push_str(&format!(
+            "echo x > {library} && echo changed a library\n\
+             ls {} && echo saw the home folder\n\
+             test -S \"$XDG_RUNTIME_DIR/bus\" && echo has the message bus\n\
+             test -e /dev/uinput && echo can type\n\
+             echo x > kept && echo x > ~/kept && echo x > {}/skins/kept && echo done $* $HOME\n",
+            env!("CARGO_MANIFEST_DIR"),
+            paths.assets().display(),
+        ));
+        let Some(said) = play(&scratch, &script, |_| {}).await else {
+            return;
+        };
+        for bad in ["secret", "changed a library", "saw the home", "message bus", "can type"] {
+            assert!(!said.contains(bad), "{bad}: {said}");
+        }
+        let home = paths.instance_home("own");
+        assert!(said.contains(&format!("done -Duser.home={} --assetsDir", home.display())), "{said}");
+        assert!(paths.game_dir("own").join("kept").exists() && home.join("kept").exists());
+        assert!(!paths.assets().join("skins/kept").exists(), "it changed what every game shares");
+        assert!(!said.contains("CARGO"), "{said}");
+    }
+
+    /// An imported pack can bring variables and a command to run the game
+    /// through. They are for the game, and choose nothing that is outside.
+    #[tokio::test]
+    async fn what_a_pack_can_set_opens_nothing() {
+        let scratch = Scratch::new("game-pack");
+        let root = scratch.paths.root.clone();
+        let secret = put(root.join("secret"));
+        let script = format!("cat {secret} $XAUTHORITY\necho $LD_PRELOAD $OWN; env | grep CARGO");
+        let said = play(&scratch, &script, |instance| {
+            instance.overrides.wrapper_command = Some("env WRAPPED=1".into());
+            for (name, value) in [
+                ("XDG_RUNTIME_DIR", root.to_str().unwrap()),
+                ("WAYLAND_DISPLAY", "secret"),
+                ("XAUTHORITY", &secret),
+                ("PULSE_SERVER", &format!("unix:{secret}")),
+                ("LD_PRELOAD", "/nowhere/pack.so"),
+                ("OWN", "own"),
+            ] {
+                instance.overrides.env.insert(name.into(), value.into());
+            }
+        })
+        .await;
+        let Some(said) = said else {
+            return;
+        };
+        assert!(said.contains("/nowhere/pack.so own"), "the game is not told: {said}");
+        // Which is what whatever loaded it says when it is not there. Outside,
+        // that would have been bubblewrap before anything else.
+        assert!(!said.contains("bwrap"), "{said}");
+        assert!(!said.contains("secret\n") && !said.contains("secretsecret"), "{said}");
+        assert!(!said.contains("CARGO"), "it is told everything Geode is: {said}");
+    }
+
+    #[test]
+    fn a_screen_goes_by_a_number_that_is_nobody_elses() {
+        for (display, number) in [
+            (":0", Some(0)),
+            (":1.0", Some(1)),
+            ("unix:12", Some(12)),
+            ("elsewhere:10.0", None),
+            ("", None),
+            (":../../run/user/1000/bus", None),
+        ] {
+            assert_eq!(x11_number(display.as_ref()), number, "{display}");
+        }
+        let sockets = "0: 1 @/tmp/.X11-unix/X0\n1: 1 /tmp/.X11-unix/X100\n2: 1 @/tmp/.X11-unix/X101\n";
+        assert_eq!(unused_x11_number(sockets), 102);
+        assert_eq!(unused_x11_number("0: 1 /tmp/.X11-unix/X1000\n"), 100);
+    }
+
+    #[test]
+    fn a_game_gets_the_key_to_its_own_screen_and_no_other() {
+        let key = |address: &str, number: &str, key: &str| {
+            let mut whole = vec![1, 0];
+            for part in [address, number, "MIT-MAGIC-COOKIE-1", key] {
+                whole.extend((part.len() as u16).to_be_bytes());
+                whole.extend(part.as_bytes());
+            }
+            whole
+        };
+        let file = [key("here", "0", "mine"), key("work", "10", "theirs"), key("here", "", "any")].concat();
+        assert_eq!(x11_keys(&file, 0), [key("here", "", "mine"), key("here", "", "any")].concat());
+        // Anything else that somebody calls a key file gives nothing away.
+        assert_eq!(x11_keys(b"-----BEGIN OPENSSH PRIVATE KEY-----", 0), b"");
+        assert_eq!(x11_keys(&file[..file.len() - 1], 10), key("work", "", "theirs"));
+    }
+
+    #[test]
+    fn a_keyboard_is_not_a_controller() {
+        let scratch = Scratch::new("game-input");
+        let class = &scratch.paths.root;
+        // An Xbox pad, a keyboard, a keyboard that claims every button there
+        // is, and a mouse.
+        for (name, keys) in [
+            ("event0", "7cdb000000000000 0 0 0 0"),
+            ("event1", "1000000000007 ff9f207ac14057ff febeffdfffefffff fffffffffffffffe"),
+            ("event2", "ffffffffffffffff ffffffffffffffff ffffffffffffffff ffffffffffffffff fffffffffffffffe"),
+            ("event3", "1f0000 0 0 0 0"),
+        ] {
+            let dir = class.join(name).join("device/capabilities");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("key"), format!("{keys}\n")).unwrap();
+        }
+        let is = |name: &str| is_controller(&Path::new("/dev/input").join(name), class);
+        assert!(is("event0") && is("js0"));
+        assert!(!is("event1") && !is("event2") && !is("event3") && !is("event4"));
+    }
+
+    #[test]
+    fn a_game_opens_web_pages_and_its_own_folders() {
+        let scratch = Scratch::new("game-open");
+        let game_dir = scratch.paths.game_dir("own");
+        put(game_dir.join("screenshots/one two.png"));
+        put(scratch.paths.accounts_file());
+        let folder = game_dir.join("screenshots").into_os_string();
+        let own = format!("file://{}", game_dir.display());
+        for (asked, opened) in [
+            ("https://modrinth.com/mod/sodium?a=b", Some("https://modrinth.com/mod/sodium?a=b".into())),
+            (&format!("{own}/screenshots"), Some(folder.clone())),
+            (&format!("{own}/screenshots/one%20two.png"), Some(folder.clone())),
+            ("screenshots/one two.png", Some(folder)),
+            (&format!("{own}/../../../accounts.json"), None),
+            ("/usr/bin/true", None),
+            ("file:///etc", None),
+            ("steam://run/1", None),
+            ("--help", None),
+            ("javascript:alert(1)", None),
+            ("", Some(game_dir.clone().into_os_string())),
+        ] {
+            assert_eq!(may_open(asked, &game_dir), opened, "{asked}");
+        }
+    }
 }

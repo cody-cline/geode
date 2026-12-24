@@ -729,7 +729,10 @@ mod tests {
         let scratch = crate::paths::Scratch::new("launch-not-utf8");
         let recorder = std::sync::Arc::new(crate::events::Recorder::default());
         let sink: EventSink = recorder.clone();
-        let instance = Instance::new("Loud".into(), "1.21.1".into(), Loader::Vanilla, String::new());
+        let mut instance =
+            Instance::new("Loud".into(), "1.21.1".into(), Loader::Vanilla, String::new());
+        // A shell is not a Java, and does not know what the sandbox tells one.
+        instance.overrides.allow_unsandboxed = Some(true);
         let plan = LaunchPlan {
             java: PathBuf::from("/bin/sh"),
             args: vec![
