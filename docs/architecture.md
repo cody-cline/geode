@@ -53,7 +53,7 @@ Everything else is built on these, so read them before anything else.
 | `net.rs` | The shared `reqwest` client, the `Download` builder (URL, hashes, size, label), and `Progress` — the handle that reports stages and increments, and carries the cancel flag (`check_cancelled`). `Progress::silent` reports nowhere, which is what tests use. |
 | `sandbox/` | Running somebody else's program where it reaches only what a `Reach` names. On Linux that is bubblewrap, with Landlock and a seccomp filter for the two things it cannot do: shut out the unix sockets that are in no folder, and forbid making symbolic links. `java` is the way in for a server and for every tool that makes one, and also cuts the environment down (`childenv.rs`). The network is not limited, so whatever listens on this computer's localhost can still be reached. |
 | `events.rs` | The `Events` trait and `EventSink`. The library is meant to emit here rather than to a Tauri handle, "so the same events go to a WebSocket instead" when running headless — see the caveat below. Includes a `Recorder` sink for tests. |
-| `desktop.rs` | The desktop app's `EventSink`: one adapter, and the only part of the crate allowed to know a window exists. |
+| `desktop.rs` | The desktop app's `EventSink`: one adapter, and the only part of the crate allowed to know a window exists. Also `ask`, the system dialog a save waits for when it would set a launch command or take a sandbox away. |
 | `deeplink.rs` | Getting a `geode://join` link into the app, whichever of three ways the OS delivers it. Holds the one `#[tauri::command]` that lives outside `commands.rs`, `take_pending_join`. |
 | `tray.rs` | Geode in the system tray: the icon and its menu, what closing the window means, the two dialogs that stand between a close and a dead server, and `teardown` — the single place games, servers and the pack host are stopped, reached only from `RunEvent::Exit`. App shell, like `deeplink.rs`, and allowed to know a window exists for the same reason. |
 | `state.rs` | `AppState`: `Paths`, the HTTP client, the running-game and running-server registries, and the caches (version manifests, Connector support, jar metadata, plan support tables, plan twins). |
@@ -158,11 +158,16 @@ library with no webview in its dependency tree at all.
   among programs that still use X11, and that is every Minecraft before 26.4,
   the first that asks for Wayland by itself. The before-launch and after-exit
   hooks run outside: they are the player's own commands, and no pack can set
-  one. Not working in there: links in chat in 1.12.2 and older, where Java
-  asks the message bus whether there is a browser, dragging a file onto the
-  window, an input method that needs the message bus, and a `-javaagent` or any
-  other file named by a path outside the instance, unless there is a link to
-  its folder in `.minecraft`.
+  one. Nor can the window alone, since it shows text from strangers.
+  `needs_a_yes`, on an instance's settings and on a server's, says what to ask
+  before a hook is set or changed or a sandbox is turned off, and the app asks
+  it in a system dialog the window cannot answer (`desktop.rs`). Without a yes
+  nothing in that save is written. `geoded` has no window and does not ask:
+  whoever holds its token may change this. Not working in there: links in chat
+  in 1.12.2 and older, where Java asks the message bus whether there is a
+  browser, dragging a file onto the window, an input method that needs the
+  message bus, and a `-javaagent` or any other file named by a path outside the
+  instance, unless there is a link to its folder in `.minecraft`.
 - **`instance/`** owns instance CRUD and what an instance holds: `content.rs`
   (tracked content records, `Origin` for whose mod it is, `Sharing` marks),
   `jar.rs` (reading a jar for its name and which `Side` it runs on),
@@ -558,8 +563,10 @@ design and so has a sharper edge than the rest:
   load images from Geode's data directory. The scope is set in `lib.rs` at
   startup, since the config cannot know about `GEODE_HOME`, and it is only the
   pictures: `instances/*/media/*` and `servers/*/media/*`.
-- `capabilities/default.json` grants the window its plugin permissions (dialog,
-  opener, a little window control). Tauri v2 denies plugin commands unless
-  granted; the app's own `#[tauri::command]` handlers need no entry.
+- `capabilities/default.json` grants the window its plugin permissions (picking
+  a file, opener, a little window control). Not the dialog plugin's messages,
+  which would let it copy the question `desktop.rs` asks. Tauri v2 denies plugin
+  commands unless granted; the app's own `#[tauri::command]` handlers need no
+  entry.
 - `setup` runs before any Tokio runtime exists, so it uses
   `tauri::async_runtime` rather than `tokio::spawn`.

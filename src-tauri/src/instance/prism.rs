@@ -1638,6 +1638,8 @@ project-id = 1649197
             r#"Env="{\"SDL_VIDEO_DRIVER\":\"wayland\",\"__GL_THREADED_OPTIMIZATIONS\":\"0\"}""#,
             "OverrideCommands=true",
             "WrapperCommand=gamemoderun",
+            "PreLaunchCommand=./before.sh",
+            "PostExitCommand=./after.sh",
         ]);
         write_tree(
             &folder,
@@ -1664,6 +1666,10 @@ project-id = 1649197
             instance.overrides.wrapper_command.as_deref(),
             Some("gamemoderun")
         );
+        // The wrapper runs in the sandbox and these two do not, so nothing
+        // that arrived with a pack may name one.
+        assert_eq!(instance.overrides.pre_launch_command, None);
+        assert_eq!(instance.overrides.post_exit_command, None);
     }
 
     /// And neither is taken when Prism says the instance was using its global

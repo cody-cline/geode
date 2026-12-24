@@ -66,6 +66,73 @@ pub struct InstanceOverrides {
     pub allow_unsandboxed: Option<bool>,
 }
 
+impl InstanceOverrides {
+    /// What to ask the person before these settings become `new`, or `None`
+    /// when there is nothing to ask.
+    ///
+    /// The window shows text from strangers, so it is not taken at its word for
+    /// a setting that runs a command on this computer or takes the sandbox
+    /// away. The app asks in a dialog the window cannot answer, and saves
+    /// nothing without a yes. Clearing a command and turning the sandbox back
+    /// on ask nothing.
+    pub fn needs_a_yes(&self, new: &Self) -> Option<String> {
+        // As `run_hook` reads one, where spaces alone are no command.
+        fn hook(command: &Option<String>) -> &str {
+            command.as_deref().unwrap_or_default().trim()
+        }
+
+        let mut asks = Vec::new();
+        for (when, was, now) in [
+            ("Before every launch", &self.pre_launch_command, &new.pre_launch_command),
+            ("Every time the game closes", &self.post_exit_command, &new.post_exit_command),
+        ] {
+            let now = hook(now);
+            if !now.is_empty() && now != hook(was) {
+                asks.push(format!(
+                    "{when}, this command would run on this computer, outside the sandbox:\n\n{}",
+                    nothing_hidden(now)
+                ));
+            }
+        }
+        if new.allow_unsandboxed.unwrap_or_default() && !self.allow_unsandboxed.unwrap_or_default()
+        {
+            asks.push(without_a_sandbox("game"));
+        }
+        (!asks.is_empty()).then(|| asks.join("\n\n"))
+    }
+}
+
+/// What taking the sandbox away means. A server asks with the same words.
+pub(crate) fn without_a_sandbox(what: &str) -> String {
+    format!(
+        "This {what} would run without a sandbox. A bad mod, or anybody who breaks into this \
+         {what}, could then read and change everything you can on this computer. Only do this if \
+         something will not work with the sandbox on, and you trust everything this {what} runs."
+    )
+}
+
+/// A command as the dialog shows it: on one line, with every character that
+/// would not be seen written out, and saying so when there is more of it.
+fn nothing_hidden(command: &str) -> String {
+    // Enough for a real command, and few enough lines to leave the buttons on
+    // the screen when there are two.
+    const SHOWN: usize = 300;
+    let mut shown = String::new();
+    let mut rest = command.chars();
+    while shown.len() < SHOWN {
+        match rest.next() {
+            None => return shown,
+            // `escape_debug` writes these out too, and they can be seen.
+            Some(c @ ('"' | '\'' | '\\')) => shown.push(c),
+            Some(c) => shown.extend(c.escape_debug()),
+        }
+    }
+    match rest.count() {
+        0 => shown,
+        more => format!("{shown} … and {more} more characters that do not fit here"),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Instance {
@@ -626,6 +693,75 @@ mod tests {
     #[test]
     fn slugify_collapses_runs() {
         assert_eq!(slugify("a///b"), "a-b");
+    }
+
+    fn overrides(before: &str, after: &str, allow_unsandboxed: Option<bool>) -> InstanceOverrides {
+        InstanceOverrides {
+            pre_launch_command: Some(before.into()),
+            post_exit_command: Some(after.into()),
+            allow_unsandboxed,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_command_or_a_sandbox_taken_away_needs_a_yes() {
+        let plain = InstanceOverrides::default();
+        let asked = |old: &InstanceOverrides, new: &InstanceOverrides| {
+            old.needs_a_yes(new).expect("nothing was asked")
+        };
+
+        assert!(asked(&plain, &overrides("mount /mods", "", None)).contains("mount /mods"));
+        assert!(asked(&plain, &overrides("", "sync-saves", None)).contains("sync-saves"));
+        assert!(asked(&plain, &overrides("", "", Some(true))).contains("without a sandbox"));
+
+        // Changed, and moved from one to the other.
+        let set = overrides("mount /mods", "", None);
+        let changed = asked(&set, &overrides("mount /mods; more", "", None));
+        assert!(changed.contains("mount /mods; more"));
+        assert!(asked(&set, &overrides("", "mount /mods", None)).contains("game closes"));
+
+        // One question names all of it.
+        let all = asked(&plain, &overrides("first", "second", Some(true)));
+        for part in ["first", "second", "without a sandbox"] {
+            assert!(all.contains(part), "{part} is not in: {all}");
+        }
+        // And only what is new.
+        let sandbox = asked(&set, &overrides("mount /mods", "", Some(true)));
+        assert!(!sandbox.contains("mount /mods"), "{sandbox}");
+    }
+
+    #[test]
+    fn everything_else_is_saved_without_asking() {
+        let plain = InstanceOverrides::default();
+        let set = overrides("mount /mods", "sync-saves", Some(true));
+
+        assert_eq!(set.needs_a_yes(&set), None);
+        assert_eq!(set.needs_a_yes(&plain), None, "all of it taken back");
+        assert_eq!(set.needs_a_yes(&overrides("", "", Some(false))), None);
+        assert_eq!(plain.needs_a_yes(&overrides(" ", "\n", Some(false))), None);
+        let more = InstanceOverrides {
+            memory_mb: Some(8192),
+            wrapper_command: Some("gamemoderun".into()),
+            ..set.clone()
+        };
+        assert_eq!(set.needs_a_yes(&more), None);
+    }
+
+    #[test]
+    fn a_command_cannot_hide_part_of_itself() {
+        assert_eq!(nothing_hidden(r#"C:\a.exe "b c" 'd'"#), r#"C:\a.exe "b c" 'd'"#);
+        // A line break, a character that turns the rest around, one with no
+        // width, and the one that would end the text for the dialog.
+        assert_eq!(
+            nothing_hidden("true\nrm\u{202e}\u{200b}\0\t-r"),
+            r"true\nrm\u{202e}\u{200b}\0\t-r"
+        );
+
+        let long = nothing_hidden(&format!("true{}; more", " ".repeat(5000)));
+        assert!(long.len() < 400, "{} long", long.len());
+        assert!(long.ends_with("and 4710 more characters that do not fit here"), "{long}");
+        assert_eq!(nothing_hidden(&"a".repeat(300)), "a".repeat(300));
     }
 
     /// An `instance.json` that stops half-way does not read, and an instance

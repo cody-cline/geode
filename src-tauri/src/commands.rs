@@ -551,10 +551,19 @@ pub struct InstancePatch {
 
 #[tauri::command]
 pub async fn update_instance(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: String,
     patch: InstancePatch,
 ) -> Result<InstanceView> {
+    if let Some(new) = &patch.overrides {
+        let old = instance::load(&state.paths, &id).await?.overrides;
+        if let Some(about) = old.needs_a_yes(new) {
+            crate::desktop::ask(&app, about).await?;
+        }
+    }
+    // Read after the question and not before it. It waits for as long as
+    // somebody takes, and a game that closes meanwhile writes its play time.
     let mut inst = instance::load(&state.paths, &id).await?;
 
     if let Some(name) = patch.name {
@@ -2698,10 +2707,18 @@ pub struct ServerPatch {
 
 #[tauri::command]
 pub async fn update_server(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: String,
     patch: ServerPatch,
 ) -> Result<ServerView> {
+    if let Some(new) = &patch.settings {
+        let old = crate::server::load(&state.paths, &id).await?.settings;
+        if let Some(about) = old.needs_a_yes(new) {
+            crate::desktop::ask(&app, about).await?;
+        }
+    }
+    // Read after the question, for the reason `update_instance` does.
     let mut server = crate::server::load(&state.paths, &id).await?;
     if let Some(name) = patch.name {
         let name = name.trim().to_string();

@@ -324,6 +324,16 @@ impl Default for ServerSettings {
     }
 }
 
+impl ServerSettings {
+    /// What to ask the person before these settings become `new`, or `None`.
+    /// The same rule as [`crate::instance::InstanceOverrides::needs_a_yes`],
+    /// and a server has no command of its own to ask about.
+    pub fn needs_a_yes(&self, new: &Self) -> Option<String> {
+        (new.allow_unsandboxed && !self.allow_unsandboxed)
+            .then(|| crate::instance::without_a_sandbox("server"))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Server {
@@ -1416,6 +1426,18 @@ mod tests {
             assert_eq!(ServerKind::parse(kind.as_str()), Some(kind), "{kind:?}");
         }
         assert_eq!(ServerKind::parse("not-a-server"), None);
+    }
+
+    #[test]
+    fn only_taking_a_servers_sandbox_away_needs_a_yes() {
+        let kept = ServerSettings::default();
+        let off = ServerSettings { allow_unsandboxed: true, ..kept.clone() };
+        let more = ServerSettings { memory_mb: 8192, ..off.clone() };
+
+        assert!(kept.needs_a_yes(&off).unwrap().contains("without a sandbox"));
+        assert_eq!(off.needs_a_yes(&kept), None);
+        assert_eq!(off.needs_a_yes(&more), None);
+        assert_eq!(kept.needs_a_yes(&ServerSettings { memory_mb: 8192, ..kept.clone() }), None);
     }
 
     #[test]

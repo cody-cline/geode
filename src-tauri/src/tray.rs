@@ -63,11 +63,11 @@ use crate::state::AppState;
 /// note. Process-global because there is exactly one tray.
 static TRAY_LIVE: AtomicBool = AtomicBool::new(false);
 
-/// Whether one of this module's dialogs is already on screen, so a second X —
-/// or Exit clicked again while the first is still up — does not stack another.
-/// See [`claim_the_dialog`], which is also what stops a second close doing
-/// visibly nothing.
-static DIALOG_UP: AtomicBool = AtomicBool::new(false);
+/// Whether one of this module's dialogs, or [`crate::desktop::ask`]'s, is
+/// already on screen, so a second X — or Exit clicked again while the first is
+/// still up — does not stack another. See [`claim_the_dialog`], which is also
+/// what stops a second close doing visibly nothing.
+pub(crate) static DIALOG_UP: AtomicBool = AtomicBool::new(false);
 
 /// Whether the window is hidden because it was closed, rather than because a
 /// game is running. Only the close-to-tray hide sets it, so the
@@ -352,7 +352,7 @@ fn listed(what: &[String]) -> String {
 /// workspace left the person clicking X and watching nothing happen, twice.
 /// Every dialog here is given the main window as its parent, so bringing that
 /// window forward brings the dialog with it.
-fn claim_the_dialog(app: &AppHandle) -> bool {
+pub(crate) fn claim_the_dialog(app: &AppHandle) -> bool {
     if DIALOG_UP.swap(true, Ordering::SeqCst) {
         crate::deeplink::bring_forward(app);
         return false;
@@ -366,7 +366,7 @@ fn claim_the_dialog(app: &AppHandle) -> bool {
 /// anywhere, including behind the window they are asking about. With one they
 /// are transient for it and come forward with it; `tauri-plugin-dialog`'s own
 /// `message` command does exactly this, which is why nothing is invented here.
-fn dialog(
+pub(crate) fn dialog(
     app: &AppHandle,
     title: &str,
     message: String,

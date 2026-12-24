@@ -1,14 +1,15 @@
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 
-import Modal from "./Modal";
 import StatusNote from "./StatusNote";
 
 import viewStyles from "../views/ServerView.module.css";
 import styles from "../views/Settings.module.css";
 
 /**
- * The way to run something with no sandbox around it, folded away and behind a
- * question like the one in `Log4ShellSetting`.
+ * The way to run something with no sandbox around it, folded away like
+ * `Log4ShellSetting`. The question is not here: Geode asks it in a dialog of
+ * the system's own when this is saved, because a page that could be taken over
+ * must not be what answers it. See `ask` in `desktop.rs`.
  *
  * On a computer that cannot make one there is nothing to turn off, so it says
  * that instead, and what to do about it.
@@ -28,7 +29,6 @@ export default function SandboxSetting({
   /** Anything more to say about this one. */
   children?: ReactNode;
 }) {
-  const [asking, setAsking] = useState(false);
   if (missing && !allowed) {
     return (
       <div style={{ marginTop: 12 }}>
@@ -49,7 +49,7 @@ export default function SandboxSetting({
         <input
           type="checkbox"
           checked={!allowed}
-          onChange={(e) => (e.target.checked ? onChange(false) : setAsking(true))}
+          onChange={(e) => onChange(!e.target.checked)}
         />
         <span>
           <strong>Keep this {what} in a sandbox</strong>
@@ -61,36 +61,6 @@ export default function SandboxSetting({
         </span>
       </label>
       {children}
-      {asking && (
-        <Modal
-          title="Turn off the sandbox?"
-          onClose={() => setAsking(false)}
-          width={460}
-          footer={
-            <>
-              <button className="btn" onClick={() => setAsking(false)}>
-                Keep it on
-              </button>
-              <button
-                className="btn btn-danger"
-                onClick={() => {
-                  setAsking(false);
-                  onChange(true);
-                }}
-              >
-                Turn it off
-              </button>
-            </>
-          }
-        >
-          <p className={viewStyles.eula}>
-            A bad mod, or anybody who breaks into this {what}, could then read
-            and change everything you can on this computer. Only do this if
-            something will not work with the sandbox on, and you trust
-            everything this {what} runs.
-          </p>
-        </Modal>
-      )}
     </details>
   );
 }

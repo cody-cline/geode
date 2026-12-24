@@ -1,14 +1,19 @@
-//! The desktop app's end of [`crate::events`].
+//! The desktop app's end of [`crate::events`], and the one question its window
+//! may not answer.
 //!
 //! One adapter, in the only part of the crate that is allowed to know a window
 //! exists. Everything else takes an `EventSink` and does not care whether the
 //! other end is a webview, a WebSocket, or nothing at all.
 
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use tauri::{AppHandle, Emitter};
+use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogKind};
 
+use crate::error::{Error, Result};
 use crate::events::{EventSink, Events};
+use crate::tray;
 
 pub struct Desktop(AppHandle);
 
@@ -23,6 +28,47 @@ impl Events for Desktop {
 /// Wrap an app handle so the library can report to it.
 pub fn sink(app: AppHandle) -> EventSink {
     Arc::new(Desktop(app))
+}
+
+/// Ask whether to save what `about` describes, and return only for a yes.
+///
+/// A dialog of the system's own, because the window shows text from strangers
+/// and must not be able to say yes for the person looking at it. It can start
+/// a save and so bring this up, but the answer never passes through it. One at
+/// a time, so it cannot bury somebody in them either.
+///
+/// Yes and No rather than two labels of our own: on Linux that is what puts No
+/// first, so an Enter meant for the window says no.
+pub async fn ask(app: &AppHandle, about: String) -> Result<()> {
+    if !tray::claim_the_dialog(app) {
+        return Err(Error::msg(
+            "Geode is already asking you something, so nothing was saved. Answer that first.",
+        ));
+    }
+    let (answer, answered) = tokio::sync::oneshot::channel();
+    tray::dialog(
+        app,
+        "Save these settings?",
+        format!("{about}\n\nIf you did not just ask for this, say no."),
+    )
+    .kind(MessageDialogKind::Warning)
+    .buttons(MessageDialogButtons::YesNo)
+    .show(move |yes| {
+        let _ = answer.send(yes);
+    });
+    // A dialog that could not be shown drops `answer` with nothing sent.
+    let answered = answered.await;
+    tray::DIALOG_UP.store(false, Ordering::SeqCst);
+    match answered {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(Error::msg(
+            "You said no, so nothing was saved. What you changed is still on this screen.",
+        )),
+        Err(_) => Err(Error::msg(
+            "Geode could not ask you about this, so nothing was saved. What you changed is still \
+             on this screen.",
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -63,6 +109,19 @@ mod tests {
              abandons each existing install's webview profile and, on macOS, \
              its registered app identity"
         );
+    }
+
+    /// The window can pick a file and nothing else. The dialog plugin's own
+    /// message command would let it put up a copy of what [`super::ask`] shows,
+    /// and `dialog:default` brings that along.
+    #[test]
+    fn the_window_cannot_open_a_message_dialog() {
+        let capability = include_str!("../capabilities/default.json");
+        let granted: Vec<&str> = capability
+            .split('"')
+            .filter(|word| word.starts_with("dialog:"))
+            .collect();
+        assert_eq!(granted, ["dialog:allow-open", "dialog:allow-save"]);
     }
 
     /// `opener:allow-open-url` grants the command and nothing more. The
