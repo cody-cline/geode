@@ -157,8 +157,8 @@ fn build(program: &Path, reach: &Reach, flags: &[&str]) -> Command {
     // SAFETY: nothing but system calls, which is all that is allowed
     // between the fork and the exec.
     unsafe { command.pre_exec(shut_behind) };
-    let refused = refused_calls(reach.no_sockets && !can_shut_out_sockets()).ok();
-    if let Some(rules) = refused.filter(|_| !reach.makes_its_own) {
+    let no_sockets = reach.no_sockets && !can_shut_out_sockets();
+    if let Ok(rules) = refused_calls(!reach.makes_its_own, no_sockets) {
         command.arg("--seccomp").arg(rules.as_raw_fd().to_string());
         let hand_over = move || {
             // SAFETY: two system calls on a file this closure owns.
@@ -242,15 +242,15 @@ fn wait_for_what_is_inside() -> std::io::Result<()> {
     Ok(())
 }
 
-/// A rule for the kernel that what is inside makes no symbolic links, and with
-/// `no_sockets` no unix sockets.
+/// A rule for the kernel that what is inside makes no symbolic links with
+/// `no_links`, and with `no_sockets` no unix sockets.
 ///
 /// Geode reads and writes the same folders from outside, where a link to
 /// somebody's keys leads to their keys. A program that cannot make one
 /// cannot send Geode anywhere, and a link that is there was put there by a
 /// person. `io_uring` goes too, because it can be asked for the same thing
 /// without a system call to refuse.
-fn refused_calls(no_sockets: bool) -> std::io::Result<std::fs::File> {
+fn refused_calls(no_links: bool, no_sockets: bool) -> std::io::Result<std::fs::File> {
     use std::io::Write;
 
     #[cfg(target_arch = "x86_64")]
@@ -281,7 +281,7 @@ fn refused_calls(no_sockets: bool) -> std::io::Result<std::fs::File> {
     // Keys the login session holds, for a disk or a network drive, are in no
     // folder either.
     let keys = [libc::SYS_add_key, libc::SYS_request_key, libc::SYS_keyctl];
-    for call in calls.iter().chain(&keys) {
+    for call in calls.iter().filter(|_| no_links).chain(&keys) {
         rules.extend([(IS, 0, 1, *call as u32), (ANSWER, 0, 0, refuse)]);
     }
     if no_sockets {
@@ -513,7 +513,11 @@ mod tests {
             libc::SYS_keyctl
         );
         for (mut command, refused) in
-            [(Command::new(python), false), (command(python, &Reach::default()), true)]
+            [
+                (Command::new(python), false),
+                (command(python, &Reach::default()), true),
+                (command(python, &Reach::default().makes_its_own()), true),
+            ]
         {
             let out = command.args(["-c", &ask]).output().await.unwrap();
             assert_eq!(out.stdout == b"-1\n", refused, "{}", String::from_utf8_lossy(&out.stdout));
@@ -530,7 +534,7 @@ mod tests {
         if unavailable().await.is_some() || !python.exists() {
             return;
         }
-        let rules = refused_calls(true).unwrap();
+        let rules = refused_calls(true, true).unwrap();
         let out = Command::new("bwrap")
             .args(["--ro-bind", "/", "/", "--seccomp", "0", "--", "/usr/bin/python3", "-c"])
             .arg(

@@ -157,6 +157,12 @@ fn inside(program: &Path, paths: &Paths, asked: &str) -> Command {
     let token = token.map(|file| here.join(file));
 
     let mut reach = Reach::default().read(program).write(&home).outlives_geode().makes_its_own();
+    // Out of the session of a terminal it was started in, which an older Linux
+    // would let it type into. Ctrl-C reaches the one outside.
+    #[cfg(target_os = "linux")]
+    {
+        reach = reach.option(["--new-session"]);
+    }
     let javas = crate::java::homes(paths);
     for path in token.iter().filter(|file| file.is_file()).chain(&javas) {
         if !is_in(paths, path) {

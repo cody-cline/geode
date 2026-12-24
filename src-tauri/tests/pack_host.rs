@@ -9,7 +9,6 @@
 //!
 //! Offline, and part of a normal `cargo test`.
 
-use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use geode_lib::paths::Paths;
@@ -153,6 +152,8 @@ async fn a_geode_to_kill() {
 /// the files it would find if it looked.
 #[cfg(target_os = "linux")]
 mod seen_from_outside {
+    use std::path::{Path, PathBuf};
+
     use super::*;
 
     /// The inodes of the sockets listening on `port`, whoever they belong to.

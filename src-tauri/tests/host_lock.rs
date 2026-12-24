@@ -53,21 +53,23 @@ impl Host {
     }
 
     fn start(root: PathBuf, change: impl FnOnce(&mut Command)) -> Self {
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let mut command = Command::new(env!("CARGO_BIN_EXE_geoded"));
         command
             .current_dir(&root)
             // Both as somebody may write them, from where they are.
             .env("GEODE_HOME", "home")
             .env("GEODE_TOKEN_FILE", "token")
-            .env("GEODE_LISTEN", format!("127.0.0.1:{port}"))
+            // Any that is free, which it says when it has one.
+            .env("GEODE_LISTEN", "127.0.0.1:0")
             .env("SOMEBODY_ELSES", "a secret")
             .env_remove("GEODE_TOKEN")
             .stdin(Stdio::null())
             .stdout(std::fs::File::create(root.join("said")).unwrap());
         change(&mut command);
-        let host = Self { outside: command.spawn().unwrap(), port, root };
-        until("the host never listened", || TcpStream::connect(("127.0.0.1", port)).is_ok());
+        let mut host = Self { outside: command.spawn().unwrap(), port: 0, root };
+        let port = |said: String| said.split("listening on 127.0.0.1:").nth(1)?.split(',').next()?.parse().ok();
+        until("the host never listened", || port(host.said()).is_some());
+        host.port = port(host.said()).unwrap();
         host
     }
 
@@ -141,6 +143,12 @@ fn a_host_reaches_its_own_folder_and_nothing_else_of_the_accounts() {
     ] {
         assert!(!sees(&out_of_reach).exists(), "it can reach {}", out_of_reach.display());
     }
+    // Its session is not the one of the terminal it may have been started in,
+    // or on an older Linux it could type there.
+    // SAFETY: only looks a number up.
+    let session = |id: u32| unsafe { libc::getsid(id as i32) };
+    let id = process.file_name().unwrap().to_str().unwrap().parse().unwrap();
+    assert_ne!(session(id), session(host.outside.id()));
     let told = std::fs::read(process.join("environ")).unwrap();
     assert!(!String::from_utf8_lossy(&told).contains("SOMEBODY_ELSES"), "it was told more than it needs");
 
