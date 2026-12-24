@@ -12,7 +12,7 @@ use std::time::Duration;
 use tokio::process::Command;
 use tokio::task::JoinSet;
 
-use super::boxed::{may_open, Asked, BETWEEN_ASKS, UNPACKS};
+use super::boxed::{to_open, Asked, BETWEEN_ASKS, UNPACKS};
 use super::{split_words, LaunchPlan};
 use crate::error::{Context, Error, Result};
 use crate::instance::content::ContentKind;
@@ -112,7 +112,7 @@ pub async fn command(
         };
     }
     let mut beside = Beside::new();
-    beside.spawn(open_what_it_asks(asks, plan.game_dir.clone(), open));
+    beside.spawn(open_what_it_asks(asks, plan.game_dir.clone(), paths.opened(), open));
     Ok((command, beside))
 }
 
@@ -163,7 +163,12 @@ async fn link_folder(to: &Path, at: &Path) -> std::io::Result<()> {
 }
 
 /// Hand what a game writes to `asks` to `open`, for as long as it asks.
-async fn open_what_it_asks(asks: PathBuf, game_dir: PathBuf, open: impl Fn(OsString)) {
+async fn open_what_it_asks(
+    asks: PathBuf,
+    game_dir: PathBuf,
+    copies: PathBuf,
+    open: impl Fn(OsString),
+) {
     let mut before = Asked::default();
     loop {
         tokio::time::sleep(Duration::from_millis(250)).await;
@@ -186,7 +191,7 @@ async fn open_what_it_asks(asks: PathBuf, game_dir: PathBuf, open: impl Fn(OsStr
         }
         let _ = tokio::fs::write(&asks, "").await;
         if before.one_more() {
-            if let Some(what) = may_open(line, &game_dir) {
+            if let Some(what) = to_open(line, &game_dir, &copies).await {
                 open(what);
             }
         }
@@ -238,7 +243,8 @@ mod tests {
         let asks = scratch.paths.instance("own").join("asks");
         std::fs::write(&asks, "").unwrap();
         let (opened, mut seen) = tokio::sync::mpsc::unbounded_channel();
-        let beside = tokio::spawn(open_what_it_asks(asks.clone(), game_dir.clone(), move |what| {
+        let copies = scratch.paths.opened();
+        let beside = tokio::spawn(open_what_it_asks(asks.clone(), game_dir.clone(), copies, move |what| {
             opened.send(what).unwrap();
         }));
 

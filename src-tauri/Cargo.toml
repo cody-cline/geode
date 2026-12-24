@@ -139,6 +139,9 @@ toml = { version = "1", default-features = false, features = ["parse", "display"
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 tar = "0.4"
 flate2 = "1"
+# Making a sandboxed game's screenshot anew before it is opened outside. The
+# desktop build has it by way of Tauri's tray icon.
+png = "0.18"
 uuid = { version = "1", features = ["v4", "v3", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 dirs = "6"

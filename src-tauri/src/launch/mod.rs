@@ -9,6 +9,7 @@ mod sandbox;
 #[cfg(not(target_os = "linux"))]
 #[path = "sandbox_elsewhere.rs"]
 mod sandbox;
+mod screenshot;
 #[cfg(target_os = "linux")]
 mod sound;
 

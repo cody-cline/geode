@@ -30,7 +30,7 @@ pub fn size(line: &str) -> Option<(u32, u32)> {
     let (wide, high) = line.strip_prefix("image ")?.split_once('x')?;
     let (wide, high) = (wide.parse::<u32>().ok()?, high.parse::<u32>().ok()?);
     let dots = u64::from(wide) * u64::from(high);
-    (1..=40_000_000).contains(&dots).then_some((wide, high))
+    (1..=super::boxed::MOST_DOTS).contains(&dots).then_some((wide, high))
 }
 
 /// Read the one that comes after `line` in `asks`, or nothing when not all of it
