@@ -17,7 +17,7 @@ Knowing which of these a change belongs to is most of navigating this codebase.
 | **Instances** | `instance/`, `install/`, `launch/`, `meta/`, `auth/`, `java.rs` | A playable client: a Minecraft version, a loader, mods, worlds. Installed, then launched as a JVM. |
 | **Servers** | `server/` (16 files) | A server Geode installs, runs, and talks to over stdin. 14 kinds (`ServerKind`), backups, scheduled tasks, `server.properties`, the whitelist, ops and bans, a command probe. |
 | **Plans** | `plan/` | A *versionless* list of mods. You collect mods first; the resolver works out afterwards which loader and Minecraft version can run all of them. A mod can be held to one version by hand, and then only that file counts. |
-| **Shares** | `share/` (13 files), `deeplink.rs` | Three shapes: a `.geodepack` file you hand over, a server serving its pack to its own players over TLS (`geode://join`), and a pack the sharer uploaded wherever they already put files, whose `geode://pack?url=…&h=…` carries the address and the SHA-256 and nothing else (`share/packlink.rs`). Geode hosts nothing and holds no account anywhere. Carries provider content **by reference**, not by copying bytes. |
+| **Shares** | `share/` (16 files), `deeplink.rs` | Three shapes: a `.geodepack` file you hand over, a server serving its pack to its own players over TLS (`geode://join`), and a pack the sharer uploaded wherever they already put files, whose `geode://pack?url=…&h=…` carries the address and the SHA-256 and nothing else (`share/packlink.rs`). Geode hosts nothing and holds no account anywhere. Carries provider content **by reference**, not by copying bytes. |
 
 Content for both instances and servers comes from `providers/` — Modrinth,
 CurseForge and SpigotMC (via Spiget), federated at query time into one list.
@@ -156,8 +156,8 @@ socket unmangled) and `curseforge_fingerprints.rs` (24 that pin what a
 fingerprint lookup puts on the wire).
 All five serve themselves from a
 `TcpListener` on localhost or a scratch directory; none reaches a real API. The
-fifteen `live_*` files hold 100 tests, all but two `#[ignore]`d (`live_launch.rs`
-has two offline ones, for how it judges a log and stops what it started) because
+sixteen `live_*` files hold 106 tests, all but one `#[ignore]`d (`live_launch.rs`
+has an offline one, for how it judges a log) because
 they hit real upstream APIs or stand a real server up, and they exist because the parts
 most likely to break are the ones nobody here controls.
 
@@ -182,7 +182,7 @@ cargo test --test live_metadata -- --ignored --nocapture
 export GEODE_CURSEFORGE_KEY="$(sed -n 's/^GEODE_CURSEFORGE_KEY=//p' .env | tr -d "\"'")"
 cargo test --test live_curseforge -- --ignored
 GEODE_HOME=/tmp/geode-e2e GEODE_TEST_VERSION=1.21.1 GEODE_TEST_LOADER=fabric \
-  cargo test --test live_launch -- --ignored --nocapture   # downloads a lot; wraps itself in xvfb-run
+  cargo test --test live_launch -- --ignored --nocapture   # downloads a lot; needs Xvfb, and starts its own
 ```
 
 ## Rules this codebase holds itself to
@@ -284,9 +284,7 @@ directory. Every accessor that takes an id gives a path nothing can be at when
 the id is not one plain name (`is_one_name`), so a caller cannot forget to
 check; say why in words with `instance::one_name` where a person can meet the
 refusal. Extracting an archive Geode did not create goes through
-`is_safe_relative`. The known exception is `tools/`: `server/probe.rs` and
-`server/git.rs` both hand-join `paths.root.join("tools")` because no accessor
-exists — add one rather than making it three.
+`is_safe_relative`.
 
 **An old Minecraft never starts with Log4Shell open.** Everything before 1.18.1
 runs a stranger's code when a chat line tells it to, in the game as well as on a
@@ -457,7 +455,7 @@ hundreds.
 
 ```
 config.json  accounts.json  hosts.json
-instances/<id>/         instance.json, media/, world-backups/, .minecraft/
+instances/<id>/         instance.json, media/, world-backups/, home/, .minecraft/
 servers/<id>/           server.json, share.json, media/, run/, backups/, probe/
 plans/<id>.json         versionless mod lists
 versions/<id>/          merged (mc + loader) manifest and jar

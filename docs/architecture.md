@@ -464,7 +464,8 @@ Five frontend traps, each a comment in place:
   next. Outside a container the host locks itself up (`daemon/lock.rs`), which
   hides everything but `GEODE_HOME`, so a link in there to another disk leads
   nowhere: mount the disk there instead. Give a host a `GEODE_HOME` of its own
-  too. The default is the app's, with the accounts in it. A container
+  too. The default is the app's, with the accounts in it, and a host started there
+  says so. A container
   stop stops the servers rather than killing them. A whole server moves or
   copies between the app and a host over two routes of their own
   (`daemon/api.rs`, with `server/transfer.rs` and the app-side `remote.rs`):

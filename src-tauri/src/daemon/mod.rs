@@ -216,6 +216,18 @@ pub async fn run(unlocked: Option<String>) -> Result<()> {
             ),
         );
     }
+    // Only the app writes these two, so this is the app's own folder: the one
+    // a host is in when nobody said otherwise.
+    if paths.accounts_file().exists() || paths.hosts_file().exists() {
+        notice(
+            &host.sink,
+            format!(
+                "The Geode app keeps its sign-ins in {} too, where somebody who broke into this \
+                 host could read them. Set GEODE_HOME to a folder only the host uses.",
+                paths.root.display()
+            ),
+        );
+    }
 
     // The scheduled backups and commands each server carries. The app runs
     // this same loop; a host that did not would be a host where a server's

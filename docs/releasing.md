@@ -47,7 +47,7 @@ difference and the host is a Linux container.
 `daemon::tests::ci_compiles_the_headless_build_and_not_only_the_app` is what
 keeps this file and that step in step.
 
-What this does *not* cover: the nine `live_*` files hold 48 `#[ignore]`d
+What this does *not* cover: the sixteen `live_*` files hold 105 `#[ignore]`d
 tests that reach real upstream APIs, and CI runs none of them. Unit tests
 stay offline, so the offline ones are all any platform gets here.
 

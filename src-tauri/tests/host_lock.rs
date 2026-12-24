@@ -215,6 +215,17 @@ fn a_host_that_cannot_have_a_sandbox_runs_and_says_so() {
 }
 
 #[test]
+fn a_host_in_the_apps_own_folder_says_so() {
+    for (tag, file, warns) in [("alone", "config.json", false), ("shared", "accounts.json", true)] {
+        let root = Host::folder(tag);
+        std::fs::write(root.join("home").join(file), "{}").unwrap();
+        let mut host = Host::start(root, |_| {});
+        assert_eq!(host.said().contains("Set GEODE_HOME"), warns, "{}", host.said());
+        host.stops_when_asked();
+    }
+}
+
+#[test]
 fn an_argument_somebody_typed_is_refused() {
     let out = Command::new(env!("CARGO_BIN_EXE_geoded")).arg("--data").output().unwrap();
     assert!(!out.status.success());
