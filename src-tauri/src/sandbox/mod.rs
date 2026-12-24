@@ -377,6 +377,20 @@ pub fn helper() {
     system::helper();
 }
 
+/// Have macOS ask about this program by its own name, whatever started it, and
+/// say whether it does. It may start this program over for that.
+///
+/// What a person lets one program do there, everything it starts may do as well.
+/// Started from a Terminal that may read the keyboard, Geode would pass that on
+/// to a game, and no rule of the sandbox stops it: the keys come from what the
+/// game shows its window through.
+pub fn answer_for_itself() -> bool {
+    #[cfg(target_os = "macos")]
+    return system::answer_for_itself();
+    #[cfg(not(target_os = "macos"))]
+    true
+}
+
 // Its test needs 127.0.0.2, which a Mac does not have.
 #[cfg(any(windows, all(test, target_os = "linux")))]
 mod datagrams;
