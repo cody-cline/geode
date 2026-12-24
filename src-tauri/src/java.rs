@@ -575,7 +575,10 @@ async fn ensure_from(
         &format!("Waiting for another Java {major} install"),
     )
     .await?;
-    let found = detect(paths).await.into_iter().find(|j| j.major == major && fits(j));
+    let found = detect(paths)
+        .await
+        .into_iter()
+        .find(|j| j.major == major && fits(j) && crate::sandbox::could_use(&j.path));
     match found {
         Some(found) => Ok(found),
         None => download_runtime(client, api, paths, major, image, progress).await,

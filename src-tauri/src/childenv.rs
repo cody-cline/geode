@@ -21,8 +21,8 @@
 //!
 //! A server and the tools that make one need very little of it, and what is
 //! left names the places a sandbox is there to hide: the ssh agent, the
-//! desktop's message bus, whatever else was exported in the shell. So on Linux
-//! those get [`keep_only_what_java_needs`] instead.
+//! desktop's message bus, whatever else was exported in the shell. So those get
+//! [`keep_only_what_java_needs`] instead, except on Windows.
 //!
 //! This is not the whole of the hole on Linux, where `/proc/<pid>/environ`
 //! still holds the block Geode was exec'd with and the server runs as the same
@@ -75,7 +75,7 @@ pub fn keep_geodes_own_out(command: &mut tokio::process::Command) {
 /// What a server, or a tool that makes one, is told about this computer:
 /// where programs are, who is running it, its language and time zone, its
 /// proxy, and what somebody set for every Java on it.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 const JAVA_NEEDS: [&str; 18] = [
     "PATH",
     "HOME",
@@ -100,15 +100,14 @@ const JAVA_NEEDS: [&str; 18] = [
 /// [`keep_geodes_own_out`], and everything else that is not in
 /// [`JAVA_NEEDS`] or part of the locale with it.
 ///
-/// Before whatever the caller sets, which it leaves alone. Linux alone,
-/// because a process on Windows does not start without names nobody here has
-/// listed.
+/// Before whatever the caller sets, which it leaves alone. Not on Windows,
+/// where a sandboxed program can read the same names from the registry.
 pub fn keep_only_what_java_needs(command: &mut tokio::process::Command) {
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     command.env_clear().envs(std::env::vars_os().filter(|(name, _)| {
         name.to_str().is_some_and(|name| JAVA_NEEDS.contains(&name) || name.starts_with("LC_"))
     }));
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(unix))]
     keep_geodes_own_out(command);
 }
 
@@ -218,7 +217,7 @@ mod tests {
     }
 
     /// What a hacked server would look for first is not there to find.
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     #[test]
     fn a_server_is_told_little_about_the_computer_it_is_on() {
         let mut command = tokio::process::Command::new("/nonexistent/java");

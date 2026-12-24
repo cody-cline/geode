@@ -554,6 +554,8 @@ export default function NewServerModal({
                 Spigot is compiled here on your machine — its licence does not
                 allow anyone to hand out a finished jar. The first build takes
                 several minutes; later ones reuse the same work and are faster.
+                On Windows and on a Mac the build runs outside Geode&apos;s
+                sandbox, and the server it makes runs inside.
               </p>
             )}
             {gitMissing && (

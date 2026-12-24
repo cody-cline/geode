@@ -546,7 +546,7 @@ async fn run_processor(
             _ => reach,
         };
     }
-    let output = crate::sandbox::java(java_exe, Some(reach))
+    let output = crate::sandbox::java(paths, java_exe, Some(reach))
         .await?
         .arg("-cp")
         .arg(cp.join(sep))

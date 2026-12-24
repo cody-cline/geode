@@ -125,6 +125,22 @@ pub async fn agent_arg(paths: &Paths, tree: Option<&Path>, shield: bool) -> Opti
     Some(format!("-javaagent:{jar}={}", asked.join(",")))
 }
 
+/// The agent, and the argument that has it tell a Java in the sandbox Windows
+/// has what it cannot look up in there: see `Contained` in the agent. Without
+/// it no server gets as far as reading its settings.
+#[cfg(windows)]
+pub async fn contained_arg(paths: &Paths) -> crate::error::Result<(PathBuf, String)> {
+    let jar = ensure(paths).await;
+    let named = jar.as_deref().and_then(Path::to_str).filter(|jar| !jar.contains('='));
+    let arg = named.map(|jar| format!("-javaagent:{jar}=contained"));
+    jar.zip(arg).ok_or_else(|| {
+        Error::msg(
+            "Make sure Geode's own folder can be written to and has no \"=\" in its path. Geode \
+             could not put in place what a Java needs to run in its sandbox.",
+        )
+    })
+}
+
 /// Drop the tree an earlier start read, for a start with no probe in it.
 ///
 /// Nothing will write another one, so this is what turning the probe off

@@ -46,7 +46,9 @@ fn workaround_nvidia_wayland() {}
 
 fn main() {
     // First of all, because this may not be the app: Geode starts itself again
-    // as the part that answers players, and as the part that opens packs.
+    // as the part that answers players, as the part that opens packs, and on
+    // Windows to keep a sandbox.
+    geode_lib::sandbox::helper();
     geode_lib::share::host::run_if_asked();
     geode_lib::instance::pack_reader::run_if_asked();
     workaround_nvidia_wayland();

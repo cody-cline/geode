@@ -151,12 +151,21 @@ libc = "0.2"
 # build it — so this asks for features on a crate that was being compiled
 # anyway rather than adding one. Behind `cfg(windows)` so neither the Linux app
 # nor the headless `geoded` sees it at all.
+#
+# And the sandbox in `sandbox/windows.rs`, which needs the rest of the list.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_Security_Isolation",
     "Win32_Storage_FileSystem",
+    "Win32_System_Environment",
+    "Win32_System_Console",
+    "Win32_System_JobObjects",
+    "Win32_System_Registry",
+    "Win32_System_SystemServices",
     "Win32_System_Threading",
 ] }
 

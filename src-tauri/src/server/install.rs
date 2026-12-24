@@ -125,15 +125,21 @@ async fn put_in_place(
                 .map(|a| a.replace("{run}", &run_path))
                 .collect();
 
+            // BuildTools runs Git, and Git needs more than the sandboxes of
+            // Windows and macOS let it have: on Windows the empty device, on a
+            // Mac whatever Apple's developer tools are made of.
+            let sandboxed = !server.settings.allow_unsandboxed
+                && (cfg!(target_os = "linux")
+                    || builder.preflight != meta::Preflight::BuildTools);
             installer::run_tool(
                 client,
                 &java,
                 &builder.jar.url,
                 &builder.jar.file_name,
-                &paths.cache(),
+                paths,
                 &workspace,
                 &run,
-                !server.settings.allow_unsandboxed,
+                sandboxed,
                 &args,
                 builder.heap_mb,
                 builder.stage,

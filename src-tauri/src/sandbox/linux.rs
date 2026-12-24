@@ -578,9 +578,9 @@ mod tests {
         std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::os::unix::fs::symlink(&java, root.join("current")).unwrap();
         let run = |reach: Option<Reach>| {
-            let at = root.join("current");
+            let (paths, at) = (&scratch.paths, root.join("current"));
             async move {
-                let mut command = crate::sandbox::java(&at, reach).await.unwrap();
+                let mut command = crate::sandbox::java(paths, &at, reach).await.unwrap();
                 String::from_utf8(command.env("OWN", "1").output().await.unwrap().stdout).unwrap()
             }
         };

@@ -1258,7 +1258,7 @@ async fn spawn(
         tokio::fs::create_dir_all(folder).await?;
         reach = reach.write(folder);
     }
-    let missing = crate::sandbox::unavailable().await;
+    let missing = server.kind.sandbox_missing().await;
     let sandboxed = !server.settings.allow_unsandboxed && missing.is_none();
     let reach = if sandboxed {
         Some(reach_through_links(sink, paths, &server.id, reach)?)
@@ -1267,9 +1267,10 @@ async fn spawn(
     } else {
         let why = missing.unwrap_or_default();
         super::schedule::announce(sink, &server.id, format!("Starting with no sandbox. {why}"));
-        Some(reach)
+        // Windows can still have one for the others, and would make it.
+        (!cfg!(windows)).then_some(reach)
     };
-    let mut command = crate::sandbox::java(&java, reach).await?;
+    let mut command = crate::sandbox::java(paths, &java, reach).await?;
     command
         .args(build_args(server, agent.as_deref()))
         .current_dir(&run)

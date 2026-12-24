@@ -12,16 +12,22 @@
 
 use std::path::{Path, PathBuf};
 
+#[cfg(not(target_os = "linux"))]
+use sha2::{Digest, Sha256};
 use tokio::process::{Child, Command};
 
 use crate::error::{Error, Result};
+use crate::paths::Paths;
 
 /// What a program may reach beyond the system's own files.
 #[derive(Debug, Clone, Default)]
 pub struct Reach {
     read: Vec<PathBuf>,
     write: Vec<PathBuf>,
+    /// Which everything does on a Mac.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     outlives_geode: bool,
+    /// Which is so for everything elsewhere.
     #[cfg(target_os = "linux")]
     no_sockets: bool,
     makes_its_own: bool,
@@ -134,6 +140,18 @@ impl Reach {
         self.options.extend(words.into_iter().map(|word| word.as_ref().to_owned()));
         self
     }
+
+    /// A name for what runs with this reach, by the first folder it may
+    /// change: the same every time, and another one for every other server.
+    #[cfg(not(target_os = "linux"))]
+    fn name(&self) -> String {
+        let mut digest = Sha256::new();
+        for path in self.write.first().map_or(&self.read[..], std::slice::from_ref) {
+            digest.update(path.as_os_str().as_encoded_bytes());
+            digest.update([0]);
+        }
+        format!("geode.{}", hex::encode(&digest.finalize()[..16]))
+    }
 }
 
 /// Why this computer cannot sandbox anything and what to do about it, or
@@ -158,7 +176,7 @@ pub fn command(program: &Path, reach: &Reach) -> Command {
 ///
 /// Where this computer cannot sandbox it runs without one, and `None` is
 /// somebody having asked for that.
-pub async fn java(java: &Path, reach: Option<Reach>) -> Result<Command> {
+pub async fn java(paths: &Paths, java: &Path, reach: Option<Reach>) -> Result<Command> {
     let reach = match reach {
         Some(reach) if unavailable().await.is_none() => reach,
         // Told what it always was. There is nothing around it to hide from it.
@@ -181,9 +199,30 @@ pub async fn java(java: &Path, reach: Option<Reach>) -> Result<Command> {
     // No server talks to the desktop, and none of this needs to.
     #[cfg(target_os = "linux")]
     let reach = Reach { no_sockets: true, ..reach };
-    let mut command = command(java, &reach.read(home.unwrap_or(java)));
+    let reach = reach.read(home.unwrap_or(java));
+    #[cfg(not(windows))]
+    let _ = paths;
+    #[cfg(windows)]
+    let (reach, contained) = {
+        let (jar, arg) = crate::server::probe::contained_arg(paths).await?;
+        (reach.read(jar), arg)
+    };
+    let mut command = command(java, &reach);
+    // Java keeps a port it opens to itself, and Geode has to open the same one
+    // next to it: see `sandbox/windows.rs`.
+    #[cfg(windows)]
+    command.arg(contained).arg("-Dsun.net.useExclusiveBind=false");
     crate::childenv::keep_only_what_java_needs(&mut command);
     Ok(command)
+}
+
+/// Whether the Java at `java` could be used in a sandbox. On Windows somebody
+/// else's folder cannot be opened up to one, unless it is in Program Files.
+pub fn could_use(java: &Path) -> bool {
+    #[cfg(windows)]
+    return java.parent().and_then(Path::parent).is_some_and(system::could_let_in);
+    #[cfg(not(windows))]
+    return java.is_file();
 }
 
 /// Kill what runs inside a sandbox, and leave what stands around it to end by
@@ -197,6 +236,10 @@ pub fn kill(child: &mut Child) -> std::io::Result<()> {
         unsafe { libc::kill(inside, libc::SIGKILL) };
         return Ok(());
     }
+    #[cfg(windows)]
+    if child.id().is_some_and(system::end) {
+        return Ok(());
+    }
     child.start_kill()
 }
 
@@ -204,6 +247,17 @@ pub fn kill(child: &mut Child) -> std::io::Result<()> {
 /// called `java` in `~/bin` would otherwise open the whole home folder.
 pub(crate) fn is_java(dir: &Path) -> bool {
     ["lib/jvm.cfg", "lib/rt.jar", "jre/lib/rt.jar"].iter().any(|file| dir.join(file).is_file())
+}
+
+/// Become the program that puts another one in its sandbox, if that is what
+/// this one was started for, and never come back.
+///
+/// The first thing in every `main` here. Windows has no way to say on a
+/// command line that what it starts is to be locked up, so there [`command`]
+/// is this program again, which can.
+pub fn helper() {
+    #[cfg(windows)]
+    system::helper();
 }
 
 #[cfg(target_os = "linux")]

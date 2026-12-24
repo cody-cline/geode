@@ -9,6 +9,7 @@
 use geode_lib::daemon::lock;
 
 fn main() -> std::process::ExitCode {
+    geode_lib::sandbox::helper();
     geode_lib::share::host::run_if_asked();
     geode_lib::instance::pack_reader::run_if_asked();
 

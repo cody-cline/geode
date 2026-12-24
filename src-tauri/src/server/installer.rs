@@ -68,7 +68,7 @@ pub async fn run_tool(
     java: &Path,
     url: &str,
     file_name: &str,
-    cache_dir: &Path,
+    paths: &Paths,
     work_dir: &Path,
     run: &Path,
     sandboxed: bool,
@@ -79,8 +79,8 @@ pub async fn run_tool(
     progress: &Progress,
 ) -> Result<()> {
     tokio::fs::create_dir_all(work_dir).await?;
-    tokio::fs::create_dir_all(cache_dir).await?;
-    let tool = cache_dir.join(file_name);
+    tokio::fs::create_dir_all(paths.cache()).await?;
+    let tool = paths.cache().join(file_name);
 
     progress.stage("Downloading the installer", 1).await;
     crate::net::fetch_one(
@@ -97,7 +97,7 @@ pub async fn run_tool(
     progress.stage(stage, 0).await;
 
     let reach = Reach::default().read(&tool).write(work_dir).write(run);
-    let mut command = crate::sandbox::java(java, sandboxed.then_some(reach)).await?;
+    let mut command = crate::sandbox::java(paths, java, sandboxed.then_some(reach)).await?;
     if sandboxed && work_dir != run && crate::sandbox::unavailable().await.is_none() {
         // BuildTools keeps Git's settings and Maven's downloads in the home
         // folder, and it is not given that one. Java takes no notice of `HOME`

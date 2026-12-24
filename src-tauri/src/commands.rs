@@ -2018,9 +2018,8 @@ pub struct ServerView {
     /// reason `server::content_count` gives: the records are what Geode
     /// installed, which is not what the server holds.
     pub content_count: usize,
-    /// Why this computer cannot sandbox a server and what to do about it, or
-    /// `None` when it can. The same for every server; whether this one wants
-    /// a sandbox is in its settings.
+    /// Why this computer cannot sandbox this server and what to do about it,
+    /// or `None` when it can. Whether it wants a sandbox is in its settings.
     pub sandbox_missing: Option<&'static str>,
     /// Absolute paths to the uploaded images, resolved the same way an
     /// instance's are.
@@ -2047,7 +2046,7 @@ async fn server_view(mut server: crate::server::Server, state: &AppState) -> Ser
         icon_path: media_path(&media, &server.icon),
         banner_path: media_path(&media, &server.banner),
         content_count: crate::server::content_count(&state.paths, &server.id).await,
-        sandbox_missing: crate::sandbox::unavailable().await,
+        sandbox_missing: server.kind.sandbox_missing().await,
         running: state.servers.is_running(&server.id),
         takes_plugins: server.takes_plugins(),
         takes_mods: server.takes_mods(),

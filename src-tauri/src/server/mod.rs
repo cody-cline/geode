@@ -255,6 +255,18 @@ impl ServerKind {
         matches!(self, ServerKind::Velocity | ServerKind::Waterfall)
     }
 
+    /// Why a server of this kind has no sandbox here and what to do about it,
+    /// or `None` when it can have one.
+    pub async fn sandbox_missing(self) -> Option<&'static str> {
+        if cfg!(windows) && self.is_proxy() {
+            return Some(
+                "A proxy has to reach the servers behind it, and Windows keeps what is in a \
+                 sandbox from connecting to anything else on this computer.",
+            );
+        }
+        crate::sandbox::unavailable().await
+    }
+
     /// Proxies read their own config format and never write `eula.txt`.
     pub fn needs_eula(self) -> bool {
         !self.is_proxy()
