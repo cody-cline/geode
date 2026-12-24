@@ -22,6 +22,7 @@ pub struct Reach {
     read: Vec<PathBuf>,
     write: Vec<PathBuf>,
     outlives_geode: bool,
+    #[cfg(target_os = "linux")]
     no_sockets: bool,
     #[cfg(target_os = "linux")]
     options: Vec<std::ffi::OsString>,
@@ -101,6 +102,7 @@ pub async fn java(java: &Path, reach: Option<Reach>) -> Result<Command> {
         }
         let home = java.parent().and_then(Path::parent).filter(|dir| is_java(dir));
         // No server talks to the desktop, and none of this needs to.
+        #[cfg(target_os = "linux")]
         let reach = Reach { no_sockets: true, ..reach };
         command(java, &reach.read(home.unwrap_or(java)))
     };

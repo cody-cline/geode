@@ -282,7 +282,10 @@ fn refused_calls(no_sockets: bool) -> std::io::Result<std::fs::File> {
         (AT_LEAST, 0, 1, 0x4000_0000),
         (ANSWER, 0, 0, refuse),
     ];
-    for call in calls {
+    // Keys the login session holds, for a disk or a network drive, are in no
+    // folder either.
+    let keys = [libc::SYS_add_key, libc::SYS_request_key, libc::SYS_keyctl];
+    for call in calls.iter().chain(&keys) {
         rules.extend([(IS, 0, 1, *call as u32), (ANSWER, 0, 0, refuse)]);
     }
     if no_sockets {
@@ -499,6 +502,25 @@ mod tests {
             let out = command(python, reach).args(["-c", &ask]).output().await.unwrap();
             let said = String::from_utf8_lossy(&out.stderr);
             assert!(said.contains("PermissionError"), "{said}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_keys_of_the_login_session_cannot_be_asked_for() {
+        let python = Path::new("/usr/bin/python3");
+        if unavailable().await.is_some() || !python.exists() {
+            return;
+        }
+        // `KEYCTL_GET_KEYRING_ID` of `KEY_SPEC_SESSION_KEYRING`.
+        let ask = format!(
+            "import ctypes; print(ctypes.CDLL(None).syscall({}, 0, -3, 0))",
+            libc::SYS_keyctl
+        );
+        for (mut command, refused) in
+            [(Command::new(python), false), (command(python, &Reach::default()), true)]
+        {
+            let out = command.args(["-c", &ask]).output().await.unwrap();
+            assert_eq!(out.stdout == b"-1\n", refused, "{}", String::from_utf8_lossy(&out.stdout));
         }
     }
 
