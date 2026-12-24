@@ -532,20 +532,25 @@ async fn a_server_finds_itself(place: &Place) {
             }
         }
     "#;
-    std::fs::write(place.at("own/Itself.java"), source).unwrap();
-    let paths = Paths { root: place.at("shared/geode") };
+    // Not under the hardest of the names: see `a_minecraft_server`.
+    let paths = Paths { root: place.0.parent().unwrap().join("itself") };
     paths.ensure_all().await.unwrap();
+    let own = paths.server_run("itself");
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::write(own.join("Itself.java"), source).unwrap();
     // Where GitHub has it is somebody else's folder, which cannot be let in.
-    let java = place.at("shared/jdk/bin/java.exe");
+    let home = paths.java().join("21");
     let copied = std::process::Command::new("robocopy")
-        .args([jdk, place.at("shared/jdk")])
+        .args([&jdk, &home])
         .args(["/E", "/MT", "/NFL", "/NDL", "/NP"])
         .stdout(Stdio::null())
         .status();
     assert!(copied.unwrap().code().is_some_and(|code| code < 8));
-    let mut server = sandbox::java(&paths, &java, Some(place.reach("own"))).await.unwrap();
+    let java = home.join("bin").join("java.exe");
+    let reach = Reach::default().write(&own);
+    let mut server = sandbox::java(&paths, &java, Some(reach)).await.unwrap();
     let ports = [(); 2].map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port());
-    server.arg("Itself.java").args(ports.map(|port| port.to_string())).current_dir(place.at("own"));
+    server.arg("Itself.java").args(ports.map(|port| port.to_string())).current_dir(&own);
     let server = server.stdin(Stdio::null()).stdout(Stdio::piped()).spawn().unwrap();
     let mut outside = Vec::new();
     for port in ports {
