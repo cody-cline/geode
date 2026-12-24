@@ -5,6 +5,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 
 import {
@@ -373,6 +374,20 @@ test("a listener with no sandbox says so, and what to do about it", () => {
   assert.equal(open.tone, "warn");
   assert.match(open.detail, /not in a sandbox.*Install the package called bubblewrap\.$/);
   assert.doesNotMatch(listenLine(status({ state: "off" })).detail, /sandbox/);
+});
+
+test("a pack host that fell over is not blamed on the port", () => {
+  const listenError = "the part of Geode that answers players stopped unexpectedly";
+  const retry = { attempts: 1, nextInSeconds: 4, needsYou: false };
+  const line = listenLine(status({ state: "off" }, { listening: false, listenError, retry }));
+  assert.equal(line.tone, "warn");
+  assert.match(line.detail, /^The part of Geode that answers players stopped unexpectedly\./);
+  assert.doesNotMatch(line.title + line.detail, /port/);
+  // The words it goes by are the ones Rust says.
+  for (const file of ["service", "answers"]) {
+    const rust = readFileSync(new URL(`../../src-tauri/src/share/${file}.rs`, import.meta.url), "utf8");
+    assert.ok(rust.includes('"the part of Geode that answers players'), file);
+  }
 });
 
 /** A listener that could not start and is being tried again. */

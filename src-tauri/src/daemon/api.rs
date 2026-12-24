@@ -3,6 +3,7 @@
 //! ```text
 //! GET    /health                                   no token; the healthcheck
 //!
+//! GET    /v1/host                                  whether it is in a sandbox
 //! GET    /v1/servers                               every server here
 //! POST   /v1/servers                               {name, kind, mcVersion} → 202
 //! GET    /v1/servers/{id}
@@ -1155,6 +1156,7 @@ mod tests {
     /// point is to notice a route added without a guard — and a list generated
     /// from the router would grow a hole in step with it.
     const EVERY_ROUTE: &[(&str, &str)] = &[
+        ("GET", "/v1/host"),
         ("GET", "/v1/servers"),
         ("POST", "/v1/servers"),
         ("GET", "/v1/servers/survival"),

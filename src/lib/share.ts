@@ -688,6 +688,15 @@ export function listenLine(status: ShareStatus): StatusLine {
   }
   const retry = status.retry;
   const why = status.listenError ? `${sentence(status.listenError)} ` : "";
+  // Nothing to do with the port, so none of what follows about ports. The words
+  // are Rust's: `share/service.rs` and `share/answers.rs`.
+  if (retry && status.listenError?.startsWith("the part of Geode")) {
+    return {
+      tone: retry.needsYou ? "bad" : "warn",
+      title: "Sharing has stopped",
+      detail: `${sentenceCase(why)}Geode keeps starting it again. Nobody can download a pack until it runs.`,
+    };
+  }
   // Still trying is not broken: the usual cause is another Geode that has just
   // closed and is still giving the port back, which takes a few seconds.
   if (retry && !retry.needsYou) {
