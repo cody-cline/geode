@@ -38,8 +38,10 @@ const RULES: &str = r#"(version 1)
   (subpath "/Library/Fonts"))
 ; What a program itself has open, which a Java reads to start another.
 (allow file-read* (subpath "/dev/fd"))
+; The folders on the way. The library that shows a dialog for a mod asks for the
+; real name of a program in /usr/bin, and falls over when it gets none.
 (allow file-read-metadata (literal "/dev") (literal "/etc") (literal "/var") (literal "/tmp")
-  (literal "/private") (literal "/private/etc") (literal "/private/var"))
+  (literal "/private") (literal "/private/etc") (literal "/private/var") (literal "/usr"))
 
 ; Geode reads and writes the same folders from outside, where a link to
 ; somebody's keys leads to their keys. One that is there was put there by a
