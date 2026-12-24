@@ -55,6 +55,7 @@ jobs:
         include:
           - { on: windows-2022, scripts: 'picks-win-1.21.1 picks-win-26.4.1' }
           - { on: windows-2025, scripts: 'picks-win-1.21.1 picks-win-26.4.1' }
+          - { on: windows-2022, scripts: 'pads', pads: 'dualshock' }
     runs-on: ${{ matrix.on }}
     timeout-minutes: 120
     env:
@@ -255,7 +256,7 @@ jobs:
           codesign --verify --strict --verbose=2 "$app" 2>&1
   picks:
     if: contains(github.event.head_commit.message, '[picks]')
-    strategy: { fail-fast: false, matrix: { on: [windows-2022, windows-2025, macos-15-intel, macos-15] } }
+    strategy: { fail-fast: false, matrix: { on: [windows-2022, windows-2025] } }
     runs-on: ${{ matrix.on }}
     timeout-minutes: 60
     steps:

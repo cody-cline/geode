@@ -211,7 +211,6 @@ mock-igd = "0.3"
 tokio = { version = "1", features = ["test-util"] }
 tauri = { version = "2", features = ["test"] }
 
-# Moving the mouse, as somebody at a game would.
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_Graphics_Gdi"] }
 

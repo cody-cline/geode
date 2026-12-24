@@ -14,7 +14,7 @@ function shot($name) {
   $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
   [System.Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $i.Size); $i.Save("$shots\$name.png")
 }
-$exe = (Get-ChildItem target\debug\deps\pick_try-*.exe | Sort-Object LastWriteTime | Select-Object -Last 1).FullName
+$exe = (Get-ChildItem target\debug -Recurse -Filter pick_try-*.exe | Sort-Object LastWriteTime | Select-Object -Last 1).FullName
 $env:PICK_WAIT = 12
 foreach ($how in 'open', 'many', 'save') {
   "== $how"

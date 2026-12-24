@@ -1,4 +1,4 @@
-run New-Item -ItemType Directory -Force "$env:OUT\her files" | Out-Null; foreach ($n in 'one', 'two') { Set-Content -NoNewline "$env:OUT\her files\$n.txt" $n }
+run New-Item -ItemType Directory -Force "$env:OUT\her files" | Out-Null; [IO.File]::WriteAllText("$env:OUT\her files\one.txt", 'one'); [IO.File]::WriteAllText("$env:OUT\her files\two.txt", 'two'); (Get-ChildItem "$env:OUT\her files").Name
 pick her files/one.txt
 pick her files/one.txt|her files/two.txt
 pick

@@ -186,10 +186,7 @@ fn window(asked: &str, game_dir: &Path) -> Option<(String, FileWindow)> {
     }
     // In its own folder, if that is where the mod would have it start, and else
     // wherever the system does.
-    let own = std::fs::canonicalize(game_dir).ok()?;
-    let inside = |at: &Path| std::fs::canonicalize(own.join(at)).is_ok_and(|at| at.starts_with(&own));
-    let at = Path::new(&path);
-    if !path.is_empty() && (inside(at) || at.parent().is_some_and(inside)) {
+    if !path.is_empty() && game_dir.join(&path).starts_with(game_dir) {
         window.folder = Some(game_dir.into());
     }
     (!id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())).then_some((id, window))

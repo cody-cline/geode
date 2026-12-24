@@ -34,7 +34,8 @@ if ($Pads) {
   # Its installer does not know this Windows by name, and the driver in it is the same.
   if (-not (Get-PnpDevice -FriendlyName '*ViGEm*' -ErrorAction SilentlyContinue)) {
     Start-Process C:\vigem\ViGEmBus_1.22.0_x64_x86_arm64.exe -ArgumentList '/extract:C:\vigem\msi' -Wait
-    $msi = (Get-ChildItem C:\vigem\msi -Recurse -Filter *.msi | Where-Object FullName -NotMatch 'arm64' | Select-Object -First 1).FullName; "from $msi"
+    Select-String -Path C:\vigem\msi.txt -Pattern '\.msi' | Select-Object -First 6 | ForEach-Object Line
+    $msi = (Get-ChildItem C:\vigem, $env:APPDATA, $env:LOCALAPPDATA, C:\ProgramData, C:\Windows\Installer, 'C:\Program Files (x86)' -Recurse -Filter *.msi -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match 'vigem' } | ForEach-Object { "found $($_.FullName)" | Out-Host; $_ } | Select-Object -First 1).FullName; "from $msi"
     Start-Process msiexec -ArgumentList '/a', "`"$msi`"", '/qn', 'TARGETDIR=C:\vigem\files', '/l*v', 'C:\vigem\a.txt' -Wait
     Get-ChildItem C:\vigem\msi, C:\vigem\files -Recurse -File | ForEach-Object { $_.FullName }
     $inf = (Get-ChildItem C:\vigem\files, C:\vigem\msi -Recurse -Filter ViGEmBus.inf | Where-Object FullName -NotMatch 'arm64|x86' | Select-Object -First 1).FullName

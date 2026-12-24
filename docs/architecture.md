@@ -133,7 +133,7 @@ library with no webview in its dependency tree at all.
   `sandbox/`). It can change its own `.minecraft`, except for the jars that are in
   `mods/` when it starts, and a home folder of its own,
   `instances/<id>/home`; it can read what every instance is started from; and
-  it has the graphics card, the controllers, the sound and the screen. Five
+  it has the graphics card, the controllers, the sound and the screen. Six
   things are arranged differently from the obvious way, each because the
   obvious way was a way out:
   - *Sound* goes through `launch/sound.rs`, never straight to the sound server.
@@ -157,6 +157,14 @@ library with no webview in its dependency tree at all.
     the dots (`launch/screenshot.rs`), in `cache/opened/`, where no game
     reaches. One at a time, twenty in ten minutes, and what is asked for too
     soon is dropped.
+  - *A window to pick a file in* would show what is in the sandbox. So when a
+    mod asks LWJGL for one, through tinyfd or since 26.3 through SDL, the agent
+    asks Geode (`Outside.picked` in `agent/`), and the system shows its own
+    (`launch/files.rs`). The game gets a copy of what was picked, to read. What
+    it saves it writes in its own home, and Geode copies that to where the
+    player said, each time the game is done writing. A mod chooses the title,
+    the name of a new file and which files are shown, and none of that says
+    where the window starts. One window at a time.
   - *Discord* does not hear from a game, because it also tells whoever asks who
     is signed in, and passes invitations on. A mod that shows what is being
     played talks to `launch/discord.rs`, and Geode shows it: two lines, a time,
@@ -189,7 +197,9 @@ library with no webview in its dependency tree at all.
   `-javaagent` or any other file named by a path outside the instance, unless
   there is a link to its folder in `.minecraft`, and OBS through its
   `obs-vkcapture` plug-in, whose socket has a name that is in no folder. OBS
-  records the window all the same.
+  records the window all the same. Nor does a mod's window to pick a folder in,
+  or a file by other means than those two, as Axiom had before 26.3 and WorldEdit
+  has: it does not open, or shows what the game can see.
 
   On Windows and macOS (`launch/sandbox_elsewhere.rs`) the same is there and is
   off until somebody turns it on for an instance, because nobody has played for
@@ -199,8 +209,9 @@ library with no webview in its dependency tree at all.
   - *Skins* are downloaded into the middle of the assets, which every instance
     reads. So a game is told of an assets folder of its own, with links to the
     shared ones and a real `skins` in it.
-  - *Opening a page or a folder* goes to Geode through a file that the agent
-    writes (`Outside` in `agent/`), under the same rules as on Linux.
+  - *Opening a page or a folder*, and picking a file, goes to Geode through a
+    file that the agent writes (`Outside` in `agent/`), under the same rules as
+    on Linux.
   - *Discord* has the same stand-in as on Linux. On a Mac it listens in the
     game's folder for temporary files. On Windows mods stop at the first of
     Discord's names, which is Discord, so the agent has them look for a name of
@@ -230,10 +241,11 @@ library with no webview in its dependency tree at all.
     started the game: `Info.plist` says what for and `Entitlements.plist` lets it
     ask at all. Without the rules in `sandbox/macos.rs` a game in there records
     silence, and one that asks macOS first is told that it may not. With them it
-    can bring up macOS' question about the microphone, and no other. Windows gives a container the microphone whatever it is told, and
-    has no switch for one program. So there it is only the agent that says no
-    (`Unheard`), to the two ways a mod has of recording in Java. That is every
-    voice chat mod looked at, and not one with a library of its own.
+    can bring up macOS' question about the microphone, and no other. Windows
+    gives a container the microphone whatever it is told, and has no switch for
+    one program. So there it is only the agent that says no (`Unheard`), to the
+    two ways a mod has of recording in Java. That is every voice chat mod looked
+    at, and not one with a library of its own.
   - *The narrator* looks up on Windows, in a part of the registry that nothing in
     a container can read, where its sound goes, and says nothing without an
     answer. The agent gives it the loudspeaker (`withASpeaker`). That is

@@ -1,8 +1,8 @@
 //! Assembling the command line and running the game.
 
 mod boxed;
-mod files;
 mod discord;
+mod files;
 pub mod log;
 #[cfg(windows)]
 mod picture;
