@@ -67,6 +67,7 @@ function status(mapping, extra = {}) {
     listening: true,
     port: 25590,
     listenError: null,
+    unsandboxed: null,
     retry: null,
     mapping,
     address: null,
@@ -365,6 +366,13 @@ test("the listener reports its own failure before anything else", () => {
   const router = routerLine(status({ state: "failed", reason: "other", detail: "Conflict in mapping entry." }), false);
   assert.doesNotMatch(router.detail, /\.\./);
   assert.equal(listenLine(status({ state: "off" }, { listening: false })).tone, "info");
+});
+
+test("a listener with no sandbox says so, and what to do about it", () => {
+  const open = listenLine(status({ state: "off" }, { unsandboxed: "Install the package called bubblewrap." }));
+  assert.equal(open.tone, "warn");
+  assert.match(open.detail, /not in a sandbox.*Install the package called bubblewrap\.$/);
+  assert.doesNotMatch(listenLine(status({ state: "off" })).detail, /sandbox/);
 });
 
 /** A listener that could not start and is being tried again. */

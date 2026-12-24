@@ -245,6 +245,12 @@ impl Host {
         }
     }
 
+    /// End as if whatever is on the other side had been crashed.
+    #[cfg(test)]
+    pub(super) fn fall_over(&self) {
+        self.answers.unread.notify_one();
+    }
+
     pub fn has_ended(&self) -> bool {
         *self.ended.borrow()
     }

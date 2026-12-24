@@ -676,10 +676,14 @@ const portCosts =
 /** Whether the pack server itself is up, and what is being done about it. */
 export function listenLine(status: ShareStatus): StatusLine {
   if (status.listening) {
+    // What to do about it is in the reason, which is Rust's own words.
+    const open = status.unsandboxed
+      ? ` It is not in a sandbox, so someone who broke into it could reach your files. ${sentence(status.unsandboxed)}`
+      : "";
     return {
-      tone: "ok",
+      tone: open ? "warn" : "ok",
       title: `Listening on port ${status.port}`,
-      detail: `Players' Geode connects here to fetch the pack.${windowsFirewall}`,
+      detail: `Players' Geode connects here to fetch the pack.${windowsFirewall}${open}`,
     };
   }
   const retry = status.retry;

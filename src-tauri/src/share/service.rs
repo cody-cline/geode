@@ -11,12 +11,15 @@
 //! holding the port is usually letting go of it — most often a Geode that has
 //! just quit and is still asking the router to close the port — so binding is
 //! tried again on its own until it works, and only once that has gone on long
-//! enough to mean something is really in the way is the admin told.
+//! enough to mean something is really in the way is the admin told. The same
+//! goes for a pack server that stops on its own: it is a process of its own
+//! that strangers talk to, so it is the likeliest thing here to be made to.
 
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use futures::future::BoxFuture;
 use serde::Serialize;
 use tokio::sync::{watch, Mutex};
 
@@ -120,6 +123,9 @@ pub struct ShareStatus {
     pub listening: bool,
     pub port: u16,
     pub listen_error: Option<String>,
+    /// Why what players talk to is not in a sandbox, while something listens.
+    /// `None` when it is in one.
+    pub unsandboxed: Option<String>,
     /// While something is shared and nothing listens: what trying again has
     /// come to so far. `None` when nothing is being tried, so a listen error
     /// with no retry beside it is one nobody is working on.
@@ -296,7 +302,8 @@ struct Retry {
 
 struct Running {
     host: Host,
-    port: u16,
+    /// The settings it was last brought in line with.
+    config: ShareConfig,
     mapper: Option<PortMapper>,
     /// With manual setup: what the router says the public address is.
     detected: Option<watch::Receiver<Detection>>,
@@ -537,6 +544,28 @@ impl ShareService {
         }
     }
 
+    /// The pack host is gone. If nobody stopped it, clear up after it and try
+    /// again, after the same wait as for a port that is taken: whatever ended
+    /// it may be about to do so again.
+    ///
+    /// Boxed because this is how [`ShareService::apply`] comes round to itself.
+    fn start_again(self: Arc<Self>, paths: Paths, sink: Option<EventSink>) -> BoxFuture<'static, ()> {
+        Box::pin(async move {
+            let _turn = self.serial.lock().await;
+            let fell = self.inner.lock().await.running.take_if(|running| running.host.has_ended());
+            let Some(running) = fell else {
+                return;
+            };
+            let config = running.config.clone();
+            stop(running).await;
+            let why = "the part of Geode that answers players stopped unexpectedly".to_string();
+            crate::ownlog::failed(Some("sharing"), &why);
+            self.inner.lock().await.listen_error = Some(why);
+            self.retry_from_now(&paths, &config, &sink, None).await;
+            self.announce(&paths, &config, &sink).await;
+        })
+    }
+
     /// Drop whatever was being retried, and make any attempt already on its
     /// way back from a wait give up its turn. What was dropped is handed back,
     /// so a reconcile that still wants the same port can go on from where it
@@ -559,7 +588,7 @@ impl ShareService {
     /// Bring the running state in line with what is shared and the settings,
     /// and say what that came to.
     async fn apply(
-        &self,
+        self: &Arc<Self>,
         paths: &Paths,
         config: &ShareConfig,
         sink: &Option<EventSink>,
@@ -575,7 +604,11 @@ impl ShareService {
         let stale = inner
             .running
             .as_ref()
-            .is_some_and(|running| matches!(wanted, Wanted::Stop) || running.port != config.port);
+            .is_some_and(|running| {
+                matches!(wanted, Wanted::Stop)
+                    || running.config.port != config.port
+                    || running.host.has_ended()
+            });
         if stale {
             if let Some(running) = inner.running.take() {
                 stop(running).await;
@@ -588,9 +621,15 @@ impl ShareService {
                 match Host::start(paths.clone(), config.port, sink.clone()).await {
                     Ok(host) => {
                         inner.listen_error = None;
+                        let (service, ended) = (self.clone(), host.ended());
+                        let (paths, sink) = (paths.clone(), sink.clone());
+                        tokio::spawn(async move {
+                            ended.await;
+                            service.start_again(paths, sink).await;
+                        });
                         inner.running = Some(Running {
                             host,
-                            port: config.port,
+                            config: config.clone(),
                             mapper: None,
                             detected: None,
                             asking: None,
@@ -613,6 +652,7 @@ impl ShareService {
         }
 
         if let Some(running) = inner.running.as_mut() {
+            running.config = config.clone();
             // Whatever brought this reconcile about may have taken a code away
             // — a server unshared, or deleted — and a listener kept running
             // must not keep serving the connections that showed it.
@@ -651,6 +691,7 @@ impl ShareService {
                     relook: self.timings.relook,
                 },
                 config.clone(),
+                running.host.unsandboxed,
                 pin,
                 sink.clone(),
             )));
@@ -911,6 +952,7 @@ async fn announce(
     mut detected: Option<watch::Receiver<Detection>>,
     nearby: Nearby,
     config: ShareConfig,
+    unsandboxed: Option<&'static str>,
     pin: Option<Pin>,
     sink: Option<EventSink>,
 ) {
@@ -961,6 +1003,7 @@ async fn announce(
             listening: true,
             port: config.port,
             listen_error: None,
+            unsandboxed: unsandboxed.map(str::to_string),
             // This only runs while the listener is up, which is the one state
             // there is nothing to try again in.
             retry: None,
@@ -1011,7 +1054,7 @@ fn assemble(
     let running = inner
         .running
         .as_ref()
-        .filter(|running| running.port == config.port);
+        .filter(|running| running.config.port == config.port);
     let mapping = running
         .and_then(|running| running.mapper.as_ref())
         .map(|mapper| mapper.status().borrow().clone())
@@ -1027,6 +1070,7 @@ fn assemble(
         listening: running.is_some(),
         port: config.port,
         listen_error: inner.listen_error.clone(),
+        unsandboxed: running.and_then(|r| r.host.unsandboxed).map(str::to_string),
         retry: inner.retry.as_ref().map(|retry| Retrying {
             attempts: retry.attempts,
             // Rounded up, so a wait still to come never reads as none left.
@@ -1763,7 +1807,7 @@ mod tests {
         let (mapper, _router, removal) = a_mapping_whose_removal_hangs().await;
         let running = Running {
             host,
-            port,
+            config: manual(port, None),
             mapper: Some(mapper),
             detected: None,
             asking: None,
@@ -2272,6 +2316,29 @@ mod tests {
         let squatter = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
         let port = squatter.local_addr().unwrap().port();
         (squatter, port)
+    }
+
+    /// The pack host is a process strangers talk to, so one of them may find a
+    /// way to crash it. Sharing comes back on its own, and says meanwhile that
+    /// it is down.
+    #[tokio::test]
+    async fn a_pack_host_that_falls_over_is_started_again() {
+        let scratch = Scratch::new("service-fell-over");
+        shared_server(&scratch.paths).await;
+        let config = manual(free_port(), None);
+        let service = service_retrying(Duration::from_millis(400), Duration::from_secs(60));
+        service.reconcile_with(&scratch.paths, &config, None).await;
+
+        service.inner.lock().await.running.as_ref().unwrap().host.fall_over();
+        wait_for_retry(&service, &scratch.paths, &config, |retry| retry.attempts == 1).await;
+        let down = service.status(&scratch.paths, &config).await;
+        assert!(!down.listening);
+        assert!(down.listen_error.unwrap().contains("stopped unexpectedly"));
+
+        assert!(listens_within(&service, &scratch.paths, &config, Duration::from_secs(5)).await);
+        let up = service.status(&scratch.paths, &config).await;
+        assert!(up.listen_error.is_none() && up.retry.is_none(), "{up:?}");
+        service.shutdown().await;
     }
 
     /// The listener that could not start tries again on its own: whatever held
@@ -2786,6 +2853,7 @@ mod tests {
                 relook: Duration::from_millis(20),
             },
             config,
+            None,
             None,
             sink,
         ));
