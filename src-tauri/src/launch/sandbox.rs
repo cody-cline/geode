@@ -282,7 +282,7 @@ pub async fn command(
     command
         // Java asks the system where home is and not the environment.
         .arg(prefixed("-Duser.home=", &home))
-        .args(plan.args.iter().map(|arg| unpacks_in_its_own(arg)))
+        .args(plan.args.iter().map(|arg| links_open(&unpacks_in_its_own(arg))))
         .current_dir(&plan.game_dir)
         .env_clear()
         .envs(std::env::vars_os().filter(|(name, _)| is_told(name)));
@@ -299,6 +299,16 @@ fn unpacks_in_its_own(arg: &str) -> String {
     match UNPACKS.iter().find(|name| arg.starts_with(**name)) {
         Some(name) => format!("{name}/tmp"),
         None => arg.into(),
+    }
+}
+
+/// Minecraft before 1.13 has Java open a link, and Java 8 asks the message bus
+/// first whether there is anything that opens one. The agent answers that, and
+/// is there already in every version that old: see [`super::shield`].
+fn links_open(arg: &str) -> String {
+    match arg.starts_with("-javaagent:") && arg.ends_with("=shield") {
+        true => format!("{arg},playing"),
+        false => arg.into(),
     }
 }
 
