@@ -42,19 +42,7 @@ function Try-Plain($how, $caps, $what) {
 . "$PSScriptRoot\driver.ps1"
 # The client has no library for ARM, where the others are run as well.
 $shell = if ($arm) { 'C:\Windows\SysWOW64\WindowsPowerShell\v1.0\powershell.exe' } else { 'pwsh' }
-$how = @('-ExecutionPolicy', 'Bypass', '-File', "$PSScriptRoot\pads.ps1", '-Only', $(if ($Only -eq 'dualshock') {
-  $caps = [ordered]@{ 'lpacPnpNotifications' = 'S-1-15-3-1024-220022770-701261984-3991292956-4208751020-2918293058-3396419331-1700932348-2078364891'; 'lpacCom' = 'S-1-15-3-1024-2405443489-874036122-4286035555-1823921565-1746547431-2453885448-3625952902-991631256'; 'lpacDeviceAccess' = 'S-1-15-3-1024-2558328150-70955594-2584249173-3110705961-329235964-1023035153-757658188-2316215860'; 'lpacAppExperience' = 'S-1-15-3-1024-1502825166-1963708345-2616377461-2562897074-4192028372-3968301570-1997628692-1435953622'; 'lpacSessionManagement' = 'S-1-15-3-1024-1864111754-776273317-3666925027-2523908081-3792458206-3582472437-4114419977-1582884857'; 'lpacServicesManagement' = 'S-1-15-3-1024-528118966-3876874398-709513571-1907873084-3598227634-3698730060-278077788-3990600205'; 'lpacAppServices' = 'S-1-15-3-1024-1096252284-2824159387-3905062979-4014803809-3020362041-3028700896-1400956559-3469016162'; 'gameInput' = 'S-1-15-3-1024-1828551933-416747153-221681872-936600194-1425571674-2906894549-3838206237-1413186407'; 'humanInterfaceDevice' = 'S-1-15-3-1024-1046399399-2930200366-2987218432-2534044392-2246125859-3426736648-2380978411-3024971649'; 'inputForegroundObservation' = 'S-1-15-3-1024-700980291-3826703102-74257294-1944477230-3996044019-1710163232-669333698-3456870998'; 'lpacMedia' = 'S-1-15-3-1024-1692970155-4054893335-185714091-3362601943-3526593181-1159816984-2199008581-497492991'; 'xboxAccessoryManagement' = 'S-1-15-3-1024-316617620-767886417-2031403316-4137648062-386588034-2282218452-745559578-2387228587'; 'hid class' = 'S-1-15-3-1293833650-298840431-285264776-805306385'; 'xusb class' = 'S-1-15-3-3968332259-1090568507-2223765429-3412083413' }
-  $env:SDL_JOYSTICK_WGI = '1'; $env:SDL_XINPUT_ENABLED = '0'
-  Try-It free - @('hid')
-  Try-It boxed - @('hid')
-  "== with every name there is"; Try-It boxed ($caps.Values -join ',') @(, 'sdl'); Try-It boxed ($caps.Values -join ',') @('xinput', 'glfw')
-  foreach ($one in $caps.Keys) { "== with $one"; Try-It boxed $caps[$one] @(, 'sdl') }
-  "== with none"; Try-It boxed - @(, 'sdl')
-  Get-WinEvent -FilterHashtable @{ LogName = 'System', 'Application'; StartTime = (Get-Date).AddMinutes(-15) } -ErrorAction SilentlyContinue | Where-Object Message -match 'DCOM|gaming|GameInput|S-1-15' | Select-Object -First 8 | ForEach-Object { $_.Message.Substring(0, [Math]::Min(600, $_.Message.Length)) }
-  Stop-Process -Id $pads.Id, $tone.Id, $click.Id -Force -ErrorAction SilentlyContinue
-  exit 0
-}
-if ($Only) { $Only } elseif ($Every) { 'dualshock' } else { 'both' }))
+$how = @('-ExecutionPolicy', 'Bypass', '-File', "$PSScriptRoot\pads.ps1", '-Only', $(if ($Only) { $Only } elseif ($Every) { 'dualshock' } else { 'both' }))
 if ($Every) { $how += '-Every' }
 $pads = Start-Process $shell -ArgumentList $how -PassThru -NoNewWindow -RedirectStandardOutput C:\vigem\pads.txt -RedirectStandardError C:\vigem\pads.err
 Start-Sleep 40
@@ -74,6 +62,18 @@ foreach ($kind in '{4d1e55b2-f16f-11cf-88cb-001111000030}', '{ec87f1e3-c13b-4100
 }
 # Clicks on the window of whoever is being tried, as a player does.
 $click = Start-Process pwsh -ArgumentList '-Command', '. D:\a\geode\geode\.github\try\click.ps1' -PassThru -WindowStyle Hidden
+if ($Only -eq 'dualshock') {
+  $caps = [ordered]@{ 'lpacPnpNotifications' = 'S-1-15-3-1024-220022770-701261984-3991292956-4208751020-2918293058-3396419331-1700932348-2078364891'; 'lpacCom' = 'S-1-15-3-1024-2405443489-874036122-4286035555-1823921565-1746547431-2453885448-3625952902-991631256'; 'lpacDeviceAccess' = 'S-1-15-3-1024-2558328150-70955594-2584249173-3110705961-329235964-1023035153-757658188-2316215860'; 'lpacAppExperience' = 'S-1-15-3-1024-1502825166-1963708345-2616377461-2562897074-4192028372-3968301570-1997628692-1435953622'; 'lpacSessionManagement' = 'S-1-15-3-1024-1864111754-776273317-3666925027-2523908081-3792458206-3582472437-4114419977-1582884857'; 'lpacServicesManagement' = 'S-1-15-3-1024-528118966-3876874398-709513571-1907873084-3598227634-3698730060-278077788-3990600205'; 'lpacAppServices' = 'S-1-15-3-1024-1096252284-2824159387-3905062979-4014803809-3020362041-3028700896-1400956559-3469016162'; 'gameInput' = 'S-1-15-3-1024-1828551933-416747153-221681872-936600194-1425571674-2906894549-3838206237-1413186407'; 'humanInterfaceDevice' = 'S-1-15-3-1024-1046399399-2930200366-2987218432-2534044392-2246125859-3426736648-2380978411-3024971649'; 'inputForegroundObservation' = 'S-1-15-3-1024-700980291-3826703102-74257294-1944477230-3996044019-1710163232-669333698-3456870998'; 'lpacMedia' = 'S-1-15-3-1024-1692970155-4054893335-185714091-3362601943-3526593181-1159816984-2199008581-497492991'; 'xboxAccessoryManagement' = 'S-1-15-3-1024-316617620-767886417-2031403316-4137648062-386588034-2282218452-745559578-2387228587'; 'hid class' = 'S-1-15-3-1293833650-298840431-285264776-805306385'; 'xusb class' = 'S-1-15-3-3968332259-1090568507-2223765429-3412083413' }
+  $env:SDL_JOYSTICK_WGI = '1'; $env:SDL_XINPUT_ENABLED = '0'
+  '== free, only WGI'; $env:SDL_JOYSTICK_HIDAPI = '0'; $env:SDL_JOYSTICK_DIRECTINPUT = '0'; $env:SDL_JOYSTICK_RAWINPUT = '0'
+  Try-It free - @(, 'sdl')
+  "== with every name there is"; Try-It boxed ($caps.Values -join ',') @(, 'sdl'); Try-It boxed ($caps.Values -join ',') @('xinput', 'glfw')
+  foreach ($one in $caps.Keys) { "== with $one"; Try-It boxed $caps[$one] @(, 'sdl') }
+  "== with none"; Try-It boxed - @(, 'sdl')
+  Get-WinEvent -FilterHashtable @{ LogName = 'System', 'Application'; StartTime = (Get-Date).AddMinutes(-15) } -ErrorAction SilentlyContinue | Where-Object Message -match 'DCOM|gaming|GameInput|S-1-15' | Select-Object -First 8 | ForEach-Object { $_.Message.Substring(0, [Math]::Min(600, $_.Message.Length)) }
+  Stop-Process -Id $pads.Id, $tone.Id, $click.Id -Force -ErrorAction SilentlyContinue
+  exit 0
+}
 if ($Only) {
   Get-Service *gip*, *gameinput*, *xb* -ErrorAction SilentlyContinue | Format-Table Name, Status, StartType | Out-String
   Get-Process explorer, dwm, ShellExperienceHost, StartMenuExperienceHost -ErrorAction SilentlyContinue | Format-Table Name, SessionId | Out-String
