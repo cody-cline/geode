@@ -71,8 +71,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { on: windows-2022, scripts: 'behind-win' }
-          - { on: windows-2025, scripts: 'behind-win' }
+          - { on: windows-2022, scripts: 'talks-win' }
+          - { on: windows-2025, scripts: 'talks-win' }
     runs-on: ${{ matrix.on }}
     timeout-minutes: 120
     env:

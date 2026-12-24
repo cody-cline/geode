@@ -172,7 +172,11 @@ async fn main() {
                 let props = [flat].into_iter().chain(props).map(String::from).chain(next.props).collect::<Vec<_>>().join("\n");
                 std::fs::write(run.join("server.properties"), format!("server-port={}\n{props}\n", words[2])).unwrap();
                 for (at, text) in &next.files {
-                    std::fs::write(run.join(at), text).unwrap();
+                    std::fs::create_dir_all(run.join(at).parent().unwrap()).unwrap();
+                    match text.strip_prefix("copy:") {
+                        Some(from) => drop(std::fs::copy(beside.join(from), run.join(at)).unwrap()),
+                        None => std::fs::write(run.join(at), text).unwrap(),
+                    }
                 }
                 for one in &words[3..] {
                     a_mod(&client, &beside, one, words[0], words[1], &run.join("mods")).await;

@@ -1,0 +1,11 @@
+prop server-ip=127.0.0.1
+file plugins/talks.jar|copy:talks.jar
+server paper 1.21.1 25591
+wait server 120 TALKS over
+tail server 60
+stopserver
+file plugins/talks.jar|copy:talks.jar
+server paper 1.21.1 25593
+wait server 120 TALKS over
+tail server 60
+stopserver
