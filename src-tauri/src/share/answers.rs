@@ -764,7 +764,8 @@ impl Answers {
         // Read before the build reads the share, so a change it may have missed is
         // told from one it cannot have.
         let revocations = self.lock().revocations;
-        let path = outgoing(&self.paths).join(format!("{}.geodepack", uuid::Uuid::new_v4()));
+        let name = format!("{}-{}.geodepack", server.id, uuid::Uuid::new_v4());
+        let path = outgoing(&self.paths).join(name);
 
         // Once started, the build is a task of its own that keeps its turn and its
         // file's cleanup until it has truly finished. The pack is written on a
