@@ -54,9 +54,8 @@ use windows_sys::Win32::Security::Authorization::*;
 use windows_sys::Win32::Security::Isolation::*;
 use windows_sys::Win32::Security::*;
 use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_APPEND_DATA, FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_WRITE_ATTRIBUTES,
-    FILE_WRITE_DATA, FILE_WRITE_EA, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
+    DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ,
+    FILE_GENERIC_WRITE, READ_CONTROL, WRITE_DAC,
 };
 use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
@@ -78,16 +77,10 @@ const RELAY: &str = "--geode-sandbox-relay";
 const READ: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
 const WRITE: u32 = READ | FILE_GENERIC_WRITE | DELETE;
 
-/// What it takes to put another in the place of a file or folder, and to say
-/// again who may do so.
-const MOVE: u32 = DELETE | WRITE_DAC | WRITE_OWNER;
-/// That, and every way to change what is in it.
-const CHANGE: u32 = MOVE
-    | FILE_DELETE_CHILD
-    | FILE_WRITE_DATA
-    | FILE_APPEND_DATA
-    | FILE_WRITE_EA
-    | FILE_WRITE_ATTRIBUTES;
+/// What of that puts another file or folder in the place of one, and what
+/// changes what is in it as well.
+const MOVE: u32 = DELETE;
+const CHANGE: u32 = WRITE & !READ;
 
 /// What a container may use besides its files, by the names Windows has for
 /// them: the internet, being reached from it, the same two for the local
@@ -115,7 +108,8 @@ struct Order {
 }
 
 impl Order {
-    /// The folders that may not be moved, and what may not be changed.
+    /// The folders that have to stay where they are, and what may not be
+    /// changed: see [`Fixed::within`].
     fn kept(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
         let (mut around, mut fixed) = (Vec::new(), Vec::new());
         for folder in &self.write {
@@ -226,8 +220,7 @@ fn hold(order: &Order) -> Result<u32> {
         tidy();
         in_use = event(&order.name)?;
         let (around, fixed) = order.kept();
-        let given = order.read.iter().chain(&order.fixed.whole).chain(&order.fixed.jars);
-        remember(&order.name, given.chain(&around))?;
+        remember(&order.name, order.read.iter().chain(&order.fixed.whole).chain(&around))?;
         container = profile(&order.name)?;
         for path in &order.read {
             let_in(path, container, READ)?;
@@ -235,12 +228,13 @@ fn hold(order: &Order) -> Result<u32> {
         for path in &order.write {
             let_in(path, container, WRITE)?;
         }
-        for (paths, access) in [(&around, MOVE), (&fixed, CHANGE)] {
-            for path in paths {
-                List::of(path)?
-                    .change(path, container, DENY_ACCESS, access, access == CHANGE)
-                    .ctx(format!("Geode may not change who can change {}", path.display()))?;
-            }
+        for path in &around {
+            keep_from(path, container, MOVE)?;
+        }
+        let mut fixed = fixed;
+        while let Some(path) = fixed.pop() {
+            keep_from(&path, container, CHANGE)?;
+            fixed.extend(std::fs::read_dir(&path).into_iter().flatten().flatten().map(|e| e.path()));
         }
     }
     let job = job()?;
@@ -576,7 +570,7 @@ fn let_in(path: &Path, container: PSID, access: u32) -> Result<()> {
         return Ok(());
     }
     if !list.lets(container, access) {
-        return list.change(&real, container, GRANT_ACCESS, access, true).ctx(format!(
+        return list.change(&real, container, GRANT_ACCESS, access).ctx(format!(
             "Geode may not change who can open {}. If it is a Java, use the one that Geode \
              downloads",
             path.display()
@@ -603,6 +597,63 @@ fn let_in(path: &Path, container: PSID, access: u32) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Take `access` off what `container` may do with `path` alone. What is made in
+/// a folder from here on is still handed all of it.
+///
+/// An entry against the container would be no use, since Windows looks only for
+/// one that lets a container in. And the entry goes on saying that it came from
+/// the folder around it, which is no longer so. The next time Windows works out
+/// what is handed down, for [`tidy`] or for [`let_in`], it is as it was.
+fn keep_from(path: &Path, container: PSID, access: u32) -> Result<()> {
+    let list = List::of(path)?;
+    let why = || format!("Geode may not change who can write to {}", path.display());
+    // SAFETY: the entries came from Windows, which wrote each one to be as long
+    // as it says. `new` has room for every one of them twice.
+    unsafe {
+        let Some(old) = list.entries.as_ref() else { return Ok(()) };
+        let mut new = vec![0u32; old.AclSize as usize / 2];
+        let (entries, size) = (new.as_mut_ptr().cast(), size_of_val(&new[..]) as u32);
+        yes(InitializeAcl(entries, size, ACL_REVISION))?;
+        for nth in 0..old.AceCount {
+            let mut entry = null_mut();
+            yes(GetAce(list.entries, nth.into(), &mut entry))?;
+            let add = || {
+                let len = (*entry.cast::<ACE_HEADER>()).AceSize;
+                yes(AddAce(entries, ACL_REVISION, u32::MAX, entry, len.into()))
+            };
+            let ace: *mut ACCESS_ALLOWED_ACE = entry.cast();
+            let flags = u32::from((*ace).Header.AceFlags);
+            let sid = (&raw const (*ace).SidStart).cast_mut().cast();
+            // Zero is the kind that allows something.
+            if (*ace).Header.AceType == 0
+                && flags & INHERIT_ONLY_ACE == 0
+                && EqualSid(sid, container) != 0
+            {
+                let down = CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE;
+                if flags & down != 0 {
+                    (*ace).Header.AceFlags = (flags | INHERIT_ONLY_ACE) as u8;
+                    add()?;
+                }
+                (*ace).Header.AceFlags = (flags & !down) as u8;
+                (*ace).Mask &= !access;
+            }
+            add()?;
+        }
+        // As it is, with nothing handed down to it first: that would be all of
+        // what was just taken off.
+        let (mut control, mut revision) = (0, 0);
+        yes(GetSecurityDescriptorControl(list.whole, &mut control, &mut revision))?;
+        let mut whole: SECURITY_DESCRIPTOR = zeroed();
+        let at: PSECURITY_DESCRIPTOR = (&raw mut whole).cast();
+        yes(InitializeSecurityDescriptor(at, 1))?;
+        yes(SetSecurityDescriptorDacl(at, 1, entries, 0))?;
+        let stays = SE_DACL_PROTECTED | SE_DACL_AUTO_INHERITED;
+        let asked = SE_DACL_AUTO_INHERIT_REQ;
+        yes(SetSecurityDescriptorControl(at, stays | asked, control & stays | asked))?;
+        yes(SetFileSecurityW(wide(path).as_ptr(), DACL_SECURITY_INFORMATION, at)).ctx(why())
+    }
 }
 
 /// Who may do what with a file or folder.
@@ -640,9 +691,8 @@ impl List {
         Ok(list)
     }
 
-    /// Whether an entry about `who` is one that `is` looked for, going by its
-    /// kind, its flags and its rights.
-    fn any(&self, who: PSID, is: impl Fn(u8, u32, u32) -> bool) -> bool {
+    /// Whether it lets `who` do all of `access`.
+    fn lets(&self, who: PSID, access: u32) -> bool {
         // SAFETY: `entries` is null or came from Windows, which wrote each one
         // to be as long as its kind is.
         unsafe {
@@ -652,33 +702,18 @@ impl List {
                     return false;
                 }
                 let entry: *const ACCESS_ALLOWED_ACE = entry.cast();
-                let header = (*entry).Header;
-                // Zero allows something and one forbids it, and the two look
-                // the same.
-                header.AceType <= 1
-                    && is(header.AceType, header.AceFlags.into(), (*entry).Mask)
+                // Zero is the kind that allows something.
+                (*entry).Header.AceType == 0
+                    && u32::from((*entry).Header.AceFlags) & INHERIT_ONLY_ACE == 0
+                    && (*entry).Mask & access == access
                     && EqualSid((&raw const (*entry).SidStart).cast_mut().cast(), who) != 0
             })
         }
     }
 
-    /// Whether it lets `who` do all of `access`.
-    fn lets(&self, who: PSID, access: u32) -> bool {
-        self.any(who, |kind, flags, rights| {
-            kind == 0 && flags & INHERIT_ONLY_ACE == 0 && rights & access == access
-        })
-    }
-
-    /// The same with `who` added or taken off, put on `path` and, with
-    /// `inside`, on all that is in it.
-    fn change(
-        &self,
-        path: &Path,
-        who: PSID,
-        how: ACCESS_MODE,
-        access: u32,
-        inside: bool,
-    ) -> Result<()> {
+    /// The same with `who` added or taken off, put on `path` and all that is
+    /// in it.
+    fn change(&self, path: &Path, who: PSID, how: ACCESS_MODE, access: u32) -> Result<()> {
         // No list is everybody being let in, as on a USB stick, and one with a
         // single name on it would shut out everybody else.
         if self.entries.is_null() {
@@ -687,7 +722,7 @@ impl List {
         let entry = EXPLICIT_ACCESS_W {
             grfAccessPermissions: access,
             grfAccessMode: how,
-            grfInheritance: if inside && path.is_dir() {
+            grfInheritance: if path.is_dir() {
                 CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE
             } else {
                 NO_INHERITANCE
@@ -726,11 +761,12 @@ fn set(path: &Path, list: *const ACL) -> Result<()> {
 }
 
 /// Where every container there is, and what it was let read or kept from
-/// changing, is written down
-/// for [`tidy`], which a helper that was killed never got to.
+/// changing, is written down for [`tidy`], which a helper that was killed never
+/// got to.
 const MADE: &str = r"Software\Geode\Sandboxes";
 
-/// Write down that `name` is about to be on the lists of these, before it is.
+/// Write down that `name` is about to get other rights to these than what is
+/// around them gives it, before it does.
 fn remember<'a>(name: &str, paths: impl Iterator<Item = &'a PathBuf>) -> Result<()> {
     let mut text = OsString::from_wide(&remembered(name));
     for path in paths.filter_map(|path| std::fs::canonicalize(path).ok()) {
@@ -819,15 +855,8 @@ fn tidy() {
             DeriveAppContainerSidFromAppContainerName(wide_name.as_ptr(), &mut container);
             for path in given.split(|&unit| unit == u16::from(b'|')).filter(|path| !path.is_empty()) {
                 let path = PathBuf::from(OsString::from_wide(path));
-                // And off the files in a folder, by whatever name Geode has
-                // given one since.
-                let files = std::fs::read_dir(&path).into_iter().flatten().flatten();
-                let files = files.map(|entry| entry.path()).filter(|path| path.is_file());
-                for path in files.chain([path.clone()]) {
-                    let Ok(list) = List::of(&path) else { continue };
-                    if list.any(container, |_, flags, _| flags & INHERITED_ACE == 0) {
-                        let _ = list.change(&path, container, REVOKE_ACCESS, 0, true);
-                    }
+                if let Ok(list) = List::of(&path) {
+                    let _ = list.change(&path, container, REVOKE_ACCESS, 0);
                 }
             }
             DeleteAppContainerProfile(wide_name.as_ptr());
