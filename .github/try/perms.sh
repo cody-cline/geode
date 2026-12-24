@@ -33,19 +33,21 @@ go() { # how rules what
   if [ $3 = ask ] || [ $3 = camera ]; then for i in 1 2 3 4 5 6; do sleep 2.5; screencapture -x /tmp/try/perm-$n-$i.png; done; fi
   wait $pid; grep -v "Sharing is" $out
   log show --start "$from" --style compact --info --predicate 'process == "tccd" and (eventMessage contains "PROMPTING" or eventMessage contains "display_prompt" or eventMessage contains "Refusing" or eventMessage contains "attempted to access")' | grep "^20" | cut -c1-330 | sort -u -k 5 | head -12
-  log show --start "$from" --style compact --predicate 'eventMessage contains "deny(" and eventMessage contains "perm("' | grep -o "deny(.*" | sort | uniq -c | sort -rn | head -14
+  log show --start "$from" --style compact --predicate 'eventMessage contains "deny(" and eventMessage contains "perm("' | grep -o "deny([0-9]).*" | grep -v "file-read\|platform-policy" | sort | uniq -c | sort -rn | head -14
   echo "rows: $(rows)"
   pkill -x UserNotificationCenter; pkill -x universalAccessAuthWarn; true
 }
 open -n --stdout /tmp/try/target.txt /tmp/try/target.app --args target; sleep 4
 tail -1 /tmp/try/target.txt
-echo "######## nothing granted"
-for how in "free|" "boxed|$mic" "boxed|$mic$ask"; do forget; go "${how%%|*}" "${how#*|}" ask; forget; go "${how%%|*}" "${how#*|}" take; done
-forget; go boxed "$mic$ask" camera
-echo "######## all of it granted to the app that starts the game"
-for how in "free|" "boxed|" "boxed|$mic" "boxed|$mic$ask"; do forget; grant; echo "rows: $(rows)"; go "${how%%|*}" "${how#*|}" take; done
+echo "######## what closes the listening to keys, when the app that starts the game may listen"
+only() { forget; for one in "$@"; do put "$sys" kTCCService$one try.perm; done; put "$own" kTCCServiceMicrophone try.perm; sudo killall tccd 2>/dev/null; sleep 2; echo "rows: $(rows)"; }
+only ListenEvent; go boxed "$mic" take
+only Accessibility; go boxed "$mic" take
+only ScreenCapture; go boxed "$mic" take
+all="ListenEvent ScreenCapture Accessibility PostEvent"
+for shut in "(deny hid-control)" '(deny mach-lookup (global-name "com.apple.iohideventsystem"))' '(deny iokit-open-user-client (iokit-user-client-class "IOHIDParamUserClient"))' '(deny mach-lookup (global-name "com.apple.windowserver.active"))' '(deny mach-lookup (global-name "com.apple.windowmanager.server"))'; do only $all; go boxed "$mic$shut" take; done
 echo "######## taking leave away from somebody else"
-for how in "boxed|$mic" "boxed|$mic$ask" "free|"; do forget; put "$own" kTCCServiceMicrophone try.other; put "$sys" kTCCServiceScreenCapture try.other; put "$own" kTCCServiceReminders try.other; sudo killall tccd; sleep 2; echo "before: $(rows)"; go "${how%%|*}" "${how#*|}" reset; done
+for how in "boxed|$mic" "boxed|$mic$ask" "free|"; do forget; put "$own" kTCCServiceMicrophone try.target; put "$sys" kTCCServiceScreenCapture try.target; put "$own" kTCCServiceReminders try.target; sudo killall tccd; sleep 2; echo "before: $(rows)"; go "${how%%|*}" "${how#*|}" reset; done
 echo "what was typed:"; tail -1 /tmp/try/target.txt
 pkill -f target.app
 exit 0

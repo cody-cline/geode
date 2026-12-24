@@ -463,7 +463,7 @@ async fn main() {
                         hands::key("t", None);
                         nap(1.2).await;
                         // The newest line of the chat, from the bottom of a window as it opens.
-                        hands::click(x, if cfg!(target_os = "macos") { 389 + 28 } else { 389 });
+                        hands::click(x, 389);
                         nap(1.5).await;
                         if yes {
                             hands::click(216, 292);
@@ -471,7 +471,7 @@ async fn main() {
                         let mut new = Vec::new();
                         for _ in 0..40 {
                             nap(0.5).await;
-                            new = hands::windows().into_iter().filter(|one| !before.contains(one) && !one.starts_with("Minecraft")).collect();
+                            new = hands::windows().into_iter().filter(|one| !before.contains(one) && !one.starts_with("Minecraft") && !one.starts_with("java|")).collect();
                             if new.iter().any(|one| titles.iter().any(|title| one.contains(title))) {
                                 break;
                             }
@@ -484,7 +484,7 @@ async fn main() {
                         nap(0.5).await;
                         (verdict.to_string(), well)
                     };
-                    let (what, well) = open("a click on the screenshot's name opens its folder", 290, false, &[".minecraft", "minecraft", "screenshots"]).await;
+                    let (what, well) = open("a click on the screenshot's name opens its folder", 290, false, &[".minecraft", "minecraft", "screenshots", "Finder"]).await;
                     told(&what, well);
                     let new = version_key(version) >= (1, 21, 5);
                     let page = r#""action":"open_url""#;
@@ -777,11 +777,15 @@ mod hands {
     }
     pub fn rect() -> String {
         let screen = unsafe { CGDisplayBounds(CGMainDisplayID()) };
-        format!("{} on a screen of {}x{}", script(&format!("{JAVA} to get {{position, size, name, frontmost}} of window 1")), screen.size.x, screen.size.y)
+        let game = windows().into_iter().find(|one| one.starts_with("java|")).unwrap_or_default();
+        let mut parts = game.split('|').skip(1);
+        let mut next = || parts.next().unwrap_or("nowhere").to_string();
+        format!("at {} size {} on a screen of {}x{}", next(), next(), screen.size.x, screen.size.y)
     }
     pub fn close(_: &[&str]) {}
     pub fn windows() -> Vec<String> {
-        vec![script("tell application \"System Events\" to get name of windows of (processes whose visible is true)")]
+        let out = std::process::Command::new("/tmp/try/lib/win").output().unwrap();
+        String::from_utf8_lossy(&out.stdout).lines().map(String::from).collect()
     }
     pub fn key(name: &str, down: Option<bool>) {
         let code = match name {
@@ -815,9 +819,13 @@ mod hands {
         }
         post(e);
     }
-    /// From the top left of the window's content, as it is in the middle of the screen.
     pub fn click(x: i32, y: i32) {
-        let p = Point { x: x as f64, y: y as f64 };
+        let rect = rect();
+        let corner = rect.trim_start_matches("at ").split(' ').next().unwrap_or("");
+        let mut corner = corner.split(',').map(|n| n.parse::<f64>().unwrap_or(0.0));
+        let mut next = || corner.next().unwrap_or(0.0);
+        // The bar with the title is 28 high.
+        let p = Point { x: next() + x as f64, y: next() + 28.0 + y as f64 };
         for kind in [5, 1, 2] {
             post(unsafe { CGEventCreateMouseEvent(std::ptr::null(), kind, p, 0) });
             std::thread::sleep(std::time::Duration::from_millis(150));

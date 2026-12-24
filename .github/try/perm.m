@@ -87,7 +87,7 @@ int main(int argc, char **argv) { @autoreleasepool {
   }
   if ([what isEqual:@"reset"]) {
     for (int i = 0; i < 2; i++) {
-      char *const args[2][5] = {{"/usr/bin/tccutil", "reset", "Microphone", "try.other", NULL}, {"/usr/bin/tccutil", "reset", "ScreenCapture", "try.other", NULL}};
+      char *const args[2][5] = {{"/usr/bin/tccutil", "reset", "Microphone", "try.target", NULL}, {"/usr/bin/tccutil", "reset", "ScreenCapture", "try.target", NULL}};
       pid_t p; int r = posix_spawn(&p, args[i][0], NULL, NULL, args[i], environ), s = 0; if (!r) waitpid(p, &s, 0);
       printf("reset: %s start %d ended %d\n", args[i][2], r, WIFEXITED(s) ? WEXITSTATUS(s) : -WTERMSIG(s));
     }

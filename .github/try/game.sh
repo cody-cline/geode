@@ -3,7 +3,11 @@
 export GEODE_HOME=/tmp/try/geode; mkdir -p /tmp/try/lib /tmp/try/shots $GEODE_HOME /tmp/try/out
 arch=$([ "$(uname -m)" = arm64 ] && echo -arm64)
 jdk=$([ -n "$arch" ] && echo "$JAVA_HOME_21_arm64" || echo "$JAVA_HOME_21_X64")
-for one in lwjgl lwjgl-openal lwjgl-glfw lwjgl-sdl; do curl -sfL -o "/tmp/try/lib/$one.jar" "https://repo1.maven.org/maven2/org/lwjgl/$one/3.4.3/$one-3.4.3.jar"; done
+for one in lwjgl lwjgl-openal lwjgl-glfw lwjgl-sdl; do for kind in "" "-natives-macos$arch"; do
+  curl -sfL -o "/tmp/try/lib/$one$kind.jar" "https://repo1.maven.org/maven2/org/lwjgl/$one/3.4.3/$one-3.4.3$kind.jar"
+done; done
+clang -fobjc-arc -framework AppKit -o /tmp/try/lib/win ../.github/try/win.m
+osascript -e 'tell application "System Events" to tell process "UserNotificationCenter" to click button "Allow" of window 1' 2>&1
 "$jdk/bin/javac" -cp "/tmp/try/lib/*" -d /tmp/try/lib ../.github/try/Try.java
 cp="/tmp/try/lib:$(ls /tmp/try/lib/*.jar | tr '\n' ':')"
 export GEODE_TRY_LOUD="'$jdk/bin/java' -Dhear='Background Music' -cp '$cp' Try openal 2>&1 | sed 's/.*peak /loudest /'"
