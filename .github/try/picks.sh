@@ -31,7 +31,7 @@ for all in open: many: save: open:shown save:shown open:hidden save:hidden; do
   keys 'key code 53'; sleep 3; echo "in front in the end: $(front)"
   cat /tmp/try/$how.txt; sleep 5; kill $p 2>/dev/null; wait $p; echo "exit code $?"
 done
-for keys in 36 53 49 slow; do
+for keys in slow 36 53 49; do
   echo "== the question, key $keys"
   "$exe" ask "/tmp/try/her files" > /tmp/try/ask.txt 2>&1 & p=$!
   sleep 3; open -a TextEdit "/tmp/try/her files/two.txt"; sleep 5; echo "in front before: $(front)"
@@ -39,6 +39,8 @@ for keys in 36 53 49 slow; do
   if [ $keys = slow ]; then osascript -e 'tell application "System Events" to tell process "UserNotificationCenter" to get {name of buttons, value of static texts} of window 1' 2>&1
     osascript -e 'tell application "System Events" to tell process "UserNotificationCenter" to click button "Give a copy" of window 1' 2>&1
   else for n in 1 2 3; do keys "key code $keys"; sleep 2; done; fi
-  sleep 2; echo "in front in the end: $(front)"; cat /tmp/try/ask.txt; sleep 4; kill $p 2>/dev/null; wait $p; echo "exit code $?"
+  sleep 2; echo "in front in the end: $(front)"; cat /tmp/try/ask.txt; sleep 4; kill $p 2>/dev/null; wait $p
+  # Those that no key closed.
+  for n in 1 2 3; do osascript -e 'tell application "System Events" to tell process "UserNotificationCenter" to click button 2 of window 1' 2>/dev/null; sleep 1; done
 done
 pkill -x TextEdit

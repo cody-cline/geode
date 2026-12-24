@@ -169,10 +169,15 @@ library with no webview in its dependency tree at all.
   - *A file dropped on the window* cannot be read in there. The system says
     which one it was to the game and not to Geode, and a game can name any file
     there is. So the agent passes the name on (`Outside.outside`), Geode shows it
-    with every link followed and asks, and the game gets a copy after a yes and
-    nothing after a no. The game goes on meanwhile, and hears of the files when
-    there is an answer. A folder is refused out loud, and so is a name with
-    nothing behind it, or a game could find out what there is.
+    with every link followed and asks, and the game gets a copy after a yes. No is
+    the answer to Enter and to Space, because the player was playing until then.
+    Never asked about are a folder, something hidden, what a system keeps for
+    programs (`AppData`, `Library`) except its folder for temporary files, what
+    is Geode's, and what the player said no to in this game before. Geode says so
+    in the same words for all of them, and for a name with nothing behind it, or
+    a game could find out what there is. The game goes on meanwhile. Since 26.3
+    Windows hands files to SDL in a way that does not lead into a container, and
+    the agent has it use the older one (`Outside.takesFiles`).
   - *Discord* does not hear from a game, because it also tells whoever asks who
     is signed in, and passes invitations on. A mod that shows what is being
     played talks to `launch/discord.rs`, and Geode shows it: two lines, a time,

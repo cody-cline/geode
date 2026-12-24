@@ -116,7 +116,7 @@ impl Events for Desktop {
             // The first of them is the one that Enter presses.
             let yes = "Give a copy";
             let buttons = if question {
-                rfd::MessageButtons::OkCancelCustom("No".into(), yes.into())
+                rfd::MessageButtons::OkCancelCustom("Cancel".into(), yes.into())
             } else {
                 rfd::MessageButtons::Ok
             };
@@ -129,17 +129,16 @@ impl Events for Desktop {
         #[cfg(windows)]
         {
             use windows_sys::Win32::UI::WindowsAndMessaging::{
-                MessageBoxW, IDOK, MB_DEFBUTTON2, MB_ICONINFORMATION, MB_OK, MB_OKCANCEL,
+                MessageBoxW, IDOK, MB_DEFBUTTON2, MB_ICONINFORMATION, MB_OK, MB_OKCANCEL, MB_SETFOREGROUND,
             };
             may_come_to_the_front();
             // Not Yes and No, which Escape does not close and a Y answers.
             let buttons = if question { MB_OKCANCEL | MB_DEFBUTTON2 } else { MB_OK };
+            let how = buttons | MB_ICONINFORMATION | MB_SETFOREGROUND;
             let [title, text] = [title, text].map(|it| it.encode_utf16().chain([0]).collect::<Vec<_>>());
             std::thread::spawn(move || {
                 // SAFETY: two strings that end in a NUL, and no window behind it.
-                let said = unsafe {
-                    MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), buttons | MB_ICONINFORMATION)
-                };
+                let said = unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), how) };
                 done(said == IDOK);
             });
         }
