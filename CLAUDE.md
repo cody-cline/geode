@@ -146,15 +146,16 @@ gated by `tsc` alone, which is strict (`noUnusedLocals`,
 on its own serves a UI with no backend to talk to, which is why the palette
 page at `?palette` exists.
 
-Integration tests live in `src-tauri/tests/`. Five of the files run offline in
-a normal `cargo test` — `pack_host.rs` and `host_lock.rs` (the process players
-talk to and a locked `geoded`, each started for real and asked through `/proc`
-what it can reach), `backup_roundtrip.rs` (five tests that write and
+Integration tests live in `src-tauri/tests/`. Six of the files run offline in
+a normal `cargo test` — `pack_host.rs`, `pack_reader.rs` and `host_lock.rs` (the
+process players talk to, the one that opens packs and a locked `geoded`, each
+started for real and asked through `/proc` what it can reach),
+`backup_roundtrip.rs` (five tests that write and
 restore a real zip, and an ignored sixth that does it with a file over 4 GiB),
 `header_wire_format.rs` (one that proves a bcrypt CurseForge key reaches the
 socket unmangled) and `curseforge_fingerprints.rs` (24 that pin what a
 fingerprint lookup puts on the wire).
-All five serve themselves from a
+All six serve themselves from a
 `TcpListener` on localhost or a scratch directory; none reaches a real API. The
 sixteen `live_*` files hold 106 tests, all but one `#[ignore]`d (`live_launch.rs`
 has an offline one, for how it judges a log) because
@@ -244,6 +245,17 @@ outside. A link in there was made by a person, so it is followed. A computer
 that cannot sandbox still starts the server, and says so on its page and in its
 console. The off switch, `allow_unsandboxed`, is never set by a pack or a
 transfer.
+
+**A pack somebody else made is opened by another process.** `geode read-pack`,
+which `instance/pack_reader.rs` starts, has the one file to read, nowhere to
+write and no network. So nothing outside that file calls `open_pack` or
+`ZipArchive::new` on a pack: ask `pack_reader::contents` what is in it, and
+`pack_reader::files` for the bytes. Write whatever uses the answer as if the
+maker of the pack had written it, because that is what it is: a path is checked
+before it is joined, a size is counted as it arrives, and a setting is taken by
+name. A test that opens a pack from outside the crate calls
+`share::answers::start_as` first. Mod jars are still read in Geode itself
+(`instance/jar.rs`), and so is a Prism instance that is a folder.
 
 **New code outside `desktop.rs` must not know a window exists.** Emit through
 the `EventSink` trait in `events.rs`, never a Tauri `AppHandle` directly — that

@@ -17,9 +17,10 @@ npm ci · npm run typecheck · npm test · npm run build
 cargo test --lib · cargo clippy --all-targets -- -D warnings
 ```
 
-plus the three files in `src-tauri/tests/` that need no network —
-`backup_roundtrip` (5 tests), `curseforge_fingerprints` (24) and
-`header_wire_format` (1). A warning is a failure, in CI as on a desk.
+plus the files in `src-tauri/tests/` that need no network —
+`backup_roundtrip` (5 tests), `curseforge_fingerprints` (24),
+`header_wire_format` (1), `pack_host` and `host_lock`. A warning is a failure,
+in CI as on a desk.
 
 This cost nothing, and briefly cost a great deal. GitHub bills a Windows
 minute at two and a macOS minute at ten, so while the repository was private

@@ -171,7 +171,10 @@ library with no webview in its dependency tree at all.
 - **`instance/`** owns instance CRUD and what an instance holds: `content.rs`
   (tracked content records, `Origin` for whose mod it is, `Sharing` marks),
   `jar.rs` (reading a jar for its name and which `Side` it runs on),
-  `modpack.rs` (`.mrpack` and CurseForge zip import/export), `export.rs` (what
+  `modpack.rs` (`.mrpack` and CurseForge zip import/export), `pack_reader.rs`
+  (the process of its own, in a sandbox, that opens a pack from somebody else:
+  it says what is in it and passes the files back through a pipe, and
+  `modpack.rs` and `share/pack.rs` decide what lands where), `export.rs` (what
   an export would carry and what each format would do with it, which is what
   the export dialog is shown before anything is written — and the `Selection`
   of file groups every writer takes), `logs.rs`,
@@ -300,7 +303,8 @@ The admin's side:
   It runs as a process of its own, in a sandbox, and knows no code, no key and
   no server.
 - `answers.rs` — Geode's side of that process: starts it, answers what it asks,
-  notices when it dies. Everything is decided here, and the packs are built here
+  notices when it dies. `again` is how any such process is started. Everything is
+  decided here, and the packs are built here
   into `share/outgoing/`, the one folder the process can read.
 - `wire.rs` — what the two may say to each other: a line of JSON each, over the
   process's own input and output. Five questions, and anything else ends it.
