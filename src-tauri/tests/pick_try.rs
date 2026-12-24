@@ -42,6 +42,8 @@ fn main() {
             }
             println!("picked {:?}", files.await);
         }
+        // Long enough to see who is in front afterwards.
+        tokio::time::sleep(std::time::Duration::from_secs(6)).await;
         handle.exit(0);
     });
     app.run(|_, _| {});

@@ -59,6 +59,8 @@ desktop = [
     "dep:tauri-plugin-deep-link",
     "dep:tauri-plugin-single-instance",
     "dep:tauri-plugin-updater",
+    "dep:rfd",
+    "dep:objc2-app-kit",
 ]
 
 [build-dependencies]
@@ -165,6 +167,16 @@ getrandom = "0.3.4"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# What `tauri-plugin-dialog` shows its windows with, and what that is made of.
+# On a Mac the plugin cannot show one that belongs to none of ours. See `pick` in
+# `desktop.rs`.
+[target.'cfg(target_os = "macos")'.dependencies]
+rfd = { version = "0.16", default-features = false, optional = true }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "NSRunningApplication",
+    "NSWorkspace",
+], optional = true }
 
 # What `0o600` is on Windows: the DACL `auth/store/winacl.rs` puts on
 # `accounts.json`, `hosts.json`, `config.json`, a server's share password and

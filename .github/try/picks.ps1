@@ -31,7 +31,8 @@ foreach ($how in 'open', 'many', 'save') {
   if ($how -eq 'save') { [System.Windows.Forms.SendKeys]::SendWait('{ENTER}') }
   Start-Sleep 4; "in front, the second: $([F]::Now())"; shot "$how-1"
   [System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep 3
-  "in front in the end: $([F]::Now())"; "over: $($p.HasExited) $('{0:x}' -f $p.ExitCode)"
+  "in front in the end: $([F]::Now())"; Start-Sleep 5; "over: $($p.HasExited) $('{0:x}' -f $p.ExitCode)"
   Get-Content "C:\t\$how.txt", "C:\t\$how.err"
   if (!$p.HasExited) { Stop-Process -Id $p.Id }; Stop-Process -Id $n.Id -ErrorAction SilentlyContinue
 }
+exit 0

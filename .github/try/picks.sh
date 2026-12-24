@@ -15,6 +15,6 @@ for all in open: many: save: open:shown save:shown open:hidden save:hidden; do
   [ $how = many ] && keys 'keystroke "a" using command down'
   sleep 1; keys 'key code 36'; sleep 4; screencapture -x /tmp/try/shots/$name-1.png
   keys 'key code 53'; sleep 3; echo "in front in the end: $(front)"
-  cat /tmp/try/$how.txt; kill $p 2>/dev/null; wait $p; echo "exit code $?"
+  cat /tmp/try/$how.txt; sleep 5; kill $p 2>/dev/null; wait $p; echo "exit code $?"
 done
 pkill -x TextEdit

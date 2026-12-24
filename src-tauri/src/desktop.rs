@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use tauri::{AppHandle, Emitter};
-use tauri_plugin_dialog::{DialogExt, FilePath, MessageDialogButtons, MessageDialogKind};
+#[cfg(not(target_os = "macos"))]
+use tauri_plugin_dialog::{DialogExt, FilePath};
+use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogKind};
 use tokio::sync::oneshot;
 
 use crate::error::{Error, Result};
@@ -41,7 +43,12 @@ impl Events for Desktop {
         if PICKING.swap(true, Ordering::SeqCst) {
             return;
         }
-        let mut dialog = self.0.dialog().file().set_title(window.title);
+        #[cfg(not(target_os = "macos"))]
+        let dialog = self.0.dialog().file();
+        // The plugin hangs its window on Geode's own there, behind the game.
+        #[cfg(target_os = "macos")]
+        let dialog = rfd::FileDialog::new();
+        let mut dialog = dialog.set_title(window.title);
         if let Some(folder) = window.folder {
             dialog = dialog.set_directory(folder);
         }
@@ -52,16 +59,38 @@ impl Events for Desktop {
             let kinds: Vec<_> = window.kinds.iter().map(String::as_str).collect();
             dialog = dialog.add_filter(window.label, &kinds);
         }
-        let done = move |files: Vec<FilePath>| {
+        let done = move |files: Vec<PathBuf>| {
             PICKING.store(false, Ordering::SeqCst);
-            let _ = picked.send(files.into_iter().filter_map(|file| file.into_path().ok()).collect());
+            let _ = picked.send(files);
         };
-        #[cfg(windows)]
-        may_come_to_the_front();
-        match (window.save, window.many) {
-            (true, _) => dialog.save_file(move |file| done(file.into_iter().collect())),
-            (false, true) => dialog.pick_files(move |files| done(files.unwrap_or_default())),
-            (false, false) => dialog.pick_file(move |file| done(file.into_iter().collect())),
+        #[cfg(target_os = "macos")]
+        std::thread::spawn(move || {
+            use objc2_app_kit::{NSApplicationActivationOptions, NSWorkspace};
+            let game = NSWorkspace::sharedWorkspace().frontmostApplication();
+            done(match (window.save, window.many) {
+                (true, _) => dialog.save_file().into_iter().collect(),
+                (false, true) => dialog.pick_files().unwrap_or_default(),
+                (false, false) => dialog.pick_file().into_iter().collect(),
+            });
+            // A Mac leaves Geode in front otherwise.
+            game.map(|game| game.activateWithOptions(NSApplicationActivationOptions::empty()));
+        });
+        #[cfg(not(target_os = "macos"))]
+        {
+            let path = |file: FilePath| file.into_path().ok();
+            #[cfg(windows)]
+            may_come_to_the_front();
+            match (window.save, window.many) {
+                (true, _) => {
+                    dialog.save_file(move |file| done(file.and_then(path).into_iter().collect()));
+                }
+                (false, true) => dialog.pick_files(move |files| {
+                    done(files.into_iter().flatten().filter_map(path).collect());
+                }),
+                (false, false) => {
+                    dialog.pick_file(move |file| done(file.and_then(path).into_iter().collect()));
+                }
+            }
         }
     }
 }
