@@ -1,0 +1,51 @@
+# Two players in a server on the same computer, both in a sandbox.
+server fabric 1.21.1 25590 simple-voice-chat fabric-api
+option guiScale:2
+file config/voicechat/voicechat-client.properties|config_version=1\nonboarding_finished=true\nmuted=false\nmicrophone_activation_type=VOICE\nvoice_activity_detection=false\nautomatic_gain_control=false\n
+join localhost:25590
+game A fabric 1.21.1 boxed simple-voice-chat fabric-api ./geodetest.jar
+wait A 300 advancements
+wait A 60 geodetest: connected true
+sleep 15
+count A geodetest: mic
+option guiScale:2
+file config/voicechat/voicechat-client.properties|config_version=1\nonboarding_finished=true\nmuted=false\nmicrophone_activation_type=VOICE\nvoice_activity_detection=false\nautomatic_gain_control=false\n
+join localhost:25590
+game B fabric 1.21.1 boxed simple-voice-chat fabric-api ./geodetest.jar
+wait B 300 advancements
+wait B 60 geodetest: connected true
+sleep 25
+say list
+count A geodetest: mic
+count A geodetest: from
+count B geodetest: mic
+count B geodetest: from
+count A [voicechat]
+bad A
+stop B
+stop A
+echo the microphone switched off
+mic off
+option guiScale:2
+file config/voicechat/voicechat-client.properties|config_version=1\nonboarding_finished=true\nmuted=false\nmicrophone_activation_type=VOICE\nvoice_activity_detection=false\nautomatic_gain_control=false\n
+join localhost:25590
+game C fabric 1.21.1 boxed simple-voice-chat fabric-api ./geodetest.jar
+wait C 300 advancements
+wait C 60 geodetest: connected true
+sleep 20
+count C geodetest: mic
+count C asked for the microphone
+count C icrophone
+stop C
+echo without a sandbox
+option guiScale:2
+file config/voicechat/voicechat-client.properties|config_version=1\nonboarding_finished=true\nmuted=false\nmicrophone_activation_type=VOICE\nvoice_activity_detection=false\nautomatic_gain_control=false\n
+join localhost:25590
+game F fabric 1.21.1 free simple-voice-chat fabric-api ./geodetest.jar
+wait F 300 advancements
+wait F 60 geodetest: connected true
+sleep 20
+count F geodetest: mic
+bad F
+stop F
+stopserver

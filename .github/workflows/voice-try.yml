@@ -45,6 +45,44 @@ jobs:
         if: ${{ !cancelled() }}
         shell: pwsh
         run: ..\.github\try\devices.ps1
+  game:
+    if: contains(github.event.head_commit.message, '[game]')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { on: windows-2025, scripts: 'voice plasmo', pads: '' }
+          - { on: windows-2025, scripts: 'pads', pads: 'dualshock' }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 75
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            src-tauri/target
+          key: voicetry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: voicetry-${{ runner.os }}-${{ runner.arch }}-
+      - run: cargo test --no-default-features --test game_try --no-run
+      - uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925
+        continue-on-error: true
+      - shell: pwsh
+        timeout-minutes: 50
+        run: ..\.github\try\game.ps1 -Scripts '${{ matrix.scripts }}' -Pads '${{ matrix.pads }}'
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: game-${{ matrix.scripts }}
+          path: |
+            C:\out
+            C:\shots
+          retention-days: 3
   xbox:
     if: contains(github.event.head_commit.message, '[xbox]')
     runs-on: windows-11-arm

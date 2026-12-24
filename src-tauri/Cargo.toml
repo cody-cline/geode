@@ -40,6 +40,10 @@ harness = false
 name = "voice_try"
 harness = false
 
+[[test]]
+name = "game_try"
+harness = false
+
 [features]
 default = ["desktop"]
 desktop = [
@@ -197,7 +201,7 @@ tokio = { version = "1", features = ["test-util"] }
 
 # Moving the mouse, as somebody at a game would.
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi"] }
 
 [profile.release]
 codegen-units = 1

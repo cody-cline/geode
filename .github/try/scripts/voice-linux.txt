@@ -1,0 +1,14 @@
+server fabric 1.21.1 25590 simple-voice-chat fabric-api
+option guiScale:2
+file config/voicechat/voicechat-client.properties|config_version=1\nonboarding_finished=true\nmuted=false\nmicrophone_activation_type=VOICE\nvoice_activity_detection=false\nautomatic_gain_control=false\n
+join localhost:25590
+game A fabric 1.21.1 boxed simple-voice-chat fabric-api ./geodetest.jar
+wait A 300 advancements
+wait server 60 joined the game
+wait A 30 geodetest: connected true
+sleep 20
+count A geodetest: mic
+count A oicechat
+bad A
+stop A
+stopserver

@@ -1,0 +1,578 @@
+//! Temporary. Plays the real game by a script, in a sandbox and without one.
+//!
+//! game_try <script> <folder for the logs>
+//!
+//! Lines of the script, in order:
+//!   prop level-seed=1                       for the next server
+//!   server fabric 1.21.1 25590 mod mod      a mod is a Modrinth slug, slug@version, or ./file.jar
+//!   option guiScale:2 | file path|text | env A=b | arg --x | mic off | join localhost:25590 | memory 2048
+//!   game A fabric 1.21.1 boxed mod mod      with what was said above, which is then forgotten
+//!   wait A 300 text | sleep 5 | say <to the server> | count A text | tail A 20
+//!   front | key f11 | type text | click 100 200 | move 60 10 | hold w 3 | rect | windows | shake 20
+//!   stop A | stopserver | echo text
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use geode_lib::auth::{offline_uuid, store::Session};
+use geode_lib::config::Config;
+use geode_lib::events::{EventSink, Events};
+use geode_lib::instance::Instance;
+use geode_lib::meta::{Loader, ManifestCache};
+use geode_lib::net::Progress;
+use geode_lib::paths::Paths;
+use geode_lib::server::{self, run::ServerRegistry, ServerKind};
+use geode_lib::state::GameRegistry;
+
+/// What a game or a server says, kept and written down as it comes.
+struct Said {
+    lines: Mutex<Vec<String>>,
+    file: Mutex<std::fs::File>,
+    from: Instant,
+}
+
+impl Said {
+    fn new(out: &Path, name: &str) -> Arc<Self> {
+        let file = std::fs::File::create(out.join(format!("{name}.log"))).unwrap();
+        Arc::new(Self { lines: Mutex::default(), file: Mutex::new(file), from: Instant::now() })
+    }
+    fn has(&self, what: &str) -> Vec<String> {
+        self.lines.lock().unwrap().iter().filter(|line| line.contains(what)).cloned().collect()
+    }
+}
+
+impl Events for Said {
+    fn emit(&self, topic: &str, payload: serde_json::Value) {
+        use std::io::Write;
+        let line = match topic {
+            "geode://log" => format!("{} {}", payload["level"].as_str().unwrap_or(""), payload["message"].as_str().unwrap_or("")),
+            "geode://server-log" => payload["line"].as_str().unwrap_or("").into(),
+            "geode://progress" => return,
+            _ => format!("{topic} {payload}"),
+        };
+        let _ = writeln!(self.file.lock().unwrap(), "{:8.1} {line}", self.from.elapsed().as_secs_f32());
+        self.lines.lock().unwrap().push(line);
+    }
+    fn at_a_screen(&self) -> bool {
+        true
+    }
+}
+
+#[derive(Default)]
+struct Next {
+    props: Vec<String>,
+    options: Vec<String>,
+    files: Vec<(String, String)>,
+    env: Vec<(String, String)>,
+    args: Vec<String>,
+    mic: Option<bool>,
+    join: Option<String>,
+    wrapper: Option<String>,
+    memory: Option<u32>,
+}
+
+#[tokio::main]
+async fn main() {
+    geode_lib::sandbox::helper();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let script = std::fs::read_to_string(&args[0]).unwrap_or_else(|why| panic!("{}: {why}", args[0]));
+    let out = PathBuf::from(&args[1]);
+    std::fs::create_dir_all(&out).unwrap();
+    let beside = Path::new(&args[0]).parent().unwrap().to_path_buf();
+    let paths = Paths::new();
+    paths.ensure_all().await.unwrap();
+    let client = geode_lib::net::client();
+    let manifests = ManifestCache::new();
+    let mut said: BTreeMap<String, Arc<Said>> = BTreeMap::new();
+    let mut games: BTreeMap<String, (GameRegistry, String)> = BTreeMap::new();
+    let servers = ServerRegistry::default();
+    let mut server_id = String::new();
+    let mut next = Next::default();
+    let from = Instant::now();
+    for line in script.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')) {
+        println!("[{:6.1}] {line}", from.elapsed().as_secs_f32());
+        let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
+        let words: Vec<&str> = rest.split_whitespace().collect();
+        match word {
+            "echo" => {}
+            "prop" => next.props.push(rest.into()),
+            "option" => next.options.push(rest.into()),
+            "file" => {
+                let (at, text) = rest.split_once('|').unwrap();
+                next.files.push((at.into(), text.replace("\\n", "\n")));
+            }
+            "env" => {
+                let (name, value) = rest.split_once('=').unwrap();
+                next.env.push((name.into(), value.into()));
+            }
+            "arg" => next.args.push(rest.into()),
+            "mic" => next.mic = Some(rest != "off"),
+            "join" => next.join = Some(rest.into()),
+            "wrapper" => next.wrapper = Some(rest.into()),
+            "memory" => next.memory = rest.parse().ok(),
+            "server" => {
+                let kind: ServerKind = serde_json::from_value(serde_json::json!(words[0])).unwrap();
+                let next = std::mem::take(&mut next);
+                let mut server =
+                    server::create(&paths, format!("try {}", words[2]), kind, words[1].into()).await.unwrap();
+                server::install::install_jar(&client, &paths, &mut server, &Progress::silent("try")).await.unwrap();
+                server::accept_eula(&paths, &mut server).await.unwrap();
+                server.settings.auto_restart = false;
+                server.settings.memory_mb = 1536;
+                server.save(&paths).await.unwrap();
+                let run = paths.server_run(&server.id);
+                let props = [
+                    "motd=try", "level-type=minecraft\\:flat", "online-mode=false", "white-list=false",
+                    "difficulty=peaceful", "gamemode=creative", "spawn-protection=0", "enforce-secure-profile=false",
+                    "generate-structures=false",
+                ];
+                let props = props.into_iter().map(String::from).chain(next.props).collect::<Vec<_>>().join("\n");
+                std::fs::write(run.join("server.properties"), format!("server-port={}\n{props}\n", words[2])).unwrap();
+                for one in &words[3..] {
+                    a_mod(&client, &beside, one, words[0], words[1], &run.join("mods")).await;
+                }
+                let heard = Said::new(&out, "server");
+                said.insert("server".into(), heard.clone());
+                let started = Instant::now();
+                if let Err(why) =
+                    server::run::start(&(heard.clone() as EventSink), &paths, &client, &servers, &server.id, None).await
+                {
+                    println!("         FAILED {why}");
+                }
+                while heard.has("Done (").is_empty() && servers.is_running(&server.id) && started.elapsed().as_secs() < 300 {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                println!("         up {} after {:?}", !heard.has("Done (").is_empty(), started.elapsed());
+                server_id = server.id;
+            }
+            "game" => {
+                let [name, loader, version, how, mods @ ..] = &words[..] else { panic!("{line}") };
+                let next = std::mem::take(&mut next);
+                let parsed = Loader::parse(loader).unwrap();
+                let build = match parsed {
+                    Loader::Vanilla => String::new(),
+                    _ => geode_lib::meta::loader_versions(&client, parsed, version).await.unwrap()[0].clone(),
+                };
+                let installed = geode_lib::install::install_version(
+                    &client, &paths, &manifests, version, parsed, &build, None, &Progress::silent("try"),
+                )
+                .await
+                .unwrap_or_else(|why| panic!("install: {why}"));
+                for file in std::env::var_os("GEODE_TEST_MESA").iter().flat_map(std::fs::read_dir).flatten() {
+                    let file = file.unwrap();
+                    let _ = std::fs::copy(file.path(), installed.java.with_file_name(file.file_name()));
+                }
+                let mut instance = Instance::new(format!("Try {name}"), version.to_string(), parsed, build);
+                instance.id = format!("try-{}", name.to_lowercase());
+                instance.overrides.allow_unsandboxed = Some(*how == "free");
+                instance.overrides.allow_microphone = next.mic;
+                instance.overrides.quick_play_server = next.join;
+                instance.overrides.wrapper_command = next.wrapper;
+                instance.overrides.memory_mb = next.memory;
+                instance.overrides.env = next.env.into_iter().collect();
+                instance.save(&paths).await.unwrap();
+                let game_dir = paths.game_dir(&instance.id);
+                let _ = std::fs::remove_dir_all(game_dir.join("mods"));
+                for one in mods {
+                    a_mod(&client, &beside, one, loader, version, &game_dir.join("mods")).await;
+                }
+                for (at, text) in &next.files {
+                    let at = game_dir.join(at);
+                    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                    match text.strip_prefix("copy:") {
+                        Some(from) => drop(std::fs::copy(beside.join(from), at).unwrap()),
+                        None => std::fs::write(at, text).unwrap(),
+                    }
+                }
+                let username = format!("Tester{name}");
+                let session = Session {
+                    uuid: offline_uuid(&username), username, access_token: "0".into(), user_type: "legacy",
+                };
+                let mut plan =
+                    geode_lib::launch::build_plan(&paths, &Config::default(), &instance, &installed, &session).unwrap();
+                plan.args.extend(next.args.into_iter());
+                geode_lib::launch::shield(&paths, &instance, &mut plan).await.unwrap();
+                std::fs::create_dir_all(&plan.game_dir).unwrap();
+                let options = next.options.join("\n");
+                std::fs::write(
+                    plan.game_dir.join("options.txt"),
+                    format!("onboardAccessibility:false\nskipMultiplayerWarning:true\ntutorialStep:none\npauseOnLostFocus:false\n{options}\n"),
+                )
+                .unwrap();
+                let (heard, registry) = (Said::new(&out, name), GameRegistry::default());
+                said.insert(name.to_string(), heard.clone());
+                match geode_lib::launch::spawn(&(heard as EventSink), &paths, &instance, plan, registry.clone()).await {
+                    Ok(pid) => println!("         process {pid}"),
+                    Err(why) => println!("         FAILED {why}"),
+                }
+                games.insert(name.to_string(), (registry, instance.id));
+            }
+            "wait" => {
+                let what = rest.splitn(3, ' ').nth(2).unwrap();
+                let (heard, till) = (&said[words[0]], Instant::now() + Duration::from_secs(words[1].parse().unwrap()));
+                let runs = || match games.get(words[0]) {
+                    Some((registry, id)) => registry.is_running(id),
+                    None => servers.is_running(&server_id),
+                };
+                let began = Instant::now();
+                while heard.has(what).is_empty() && Instant::now() < till && runs() {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                match heard.has(what).first() {
+                    Some(line) => println!("         ok after {:.1?}: {line}", began.elapsed()),
+                    None => println!("         NOT SEEN, running {}", runs()),
+                }
+            }
+            "sleep" => tokio::time::sleep(Duration::from_secs_f32(rest.parse().unwrap())).await,
+            "say" => {
+                servers.send(&server_id, rest);
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                if let Some(last) = said["server"].lines.lock().unwrap().last() {
+                    println!("         {last}");
+                }
+            }
+            "count" => {
+                let seen = said[words[0]].has(rest.split_once(' ').unwrap().1);
+                println!("         {} lines", seen.len());
+                for line in seen.iter().rev().take(3).rev() {
+                    println!("           {}", line.chars().take(260).collect::<String>());
+                }
+            }
+            "tail" => {
+                let all = said[words[0]].lines.lock().unwrap();
+                all.iter().rev().take(words[1].parse().unwrap()).rev().for_each(|line| println!("           {line}"));
+            }
+            "bad" => {
+                // What it complained of, without the numbers in it, for a comparison.
+                let all = said[words[0]].lines.lock().unwrap();
+                let mut seen = std::collections::BTreeSet::new();
+                for line in all.iter().filter(|line| line.starts_with("WARN") || line.starts_with("ERROR")) {
+                    let line: String = line.replace(|c: char| c.is_ascii_digit(), "#").chars().take(220).collect();
+                    seen.insert(line);
+                }
+                std::fs::write(out.join(format!("{}.bad", words[0])), seen.into_iter().collect::<Vec<_>>().join("\n")).unwrap();
+            }
+            "stop" => {
+                let (registry, id) = &games[words[0]];
+                let began = Instant::now();
+                registry.stop(id);
+                while registry.is_running(id) && began.elapsed().as_secs() < 60 {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                println!("         stopped {} after {:.1?}", !registry.is_running(id), began.elapsed());
+            }
+            "stopserver" => {
+                servers.stop(&server_id);
+                let began = Instant::now();
+                while servers.is_running(&server_id) && began.elapsed().as_secs() < 120 {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                println!("         stopped {} after {:.1?}", !servers.is_running(&server_id), began.elapsed());
+            }
+            "shake" => {
+                let till = Instant::now() + Duration::from_secs(rest.parse().unwrap());
+                while Instant::now() < till {
+                    hands::shift(40, 5);
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+            }
+            "hold" => {
+                hands::key(words[0], Some(true));
+                tokio::time::sleep(Duration::from_secs_f32(words[1].parse().unwrap())).await;
+                hands::key(words[0], Some(false));
+            }
+            "front" => println!("         {}", hands::front()),
+            "key" => hands::key(rest, None),
+            "type" => hands::text(rest),
+            "click" => hands::click(words[0].parse().unwrap(), words[1].parse().unwrap()),
+            "move" => hands::shift(words[0].parse().unwrap(), words[1].parse().unwrap()),
+            "rect" => println!("         {}", hands::rect()),
+            "windows" => println!("         {}", hands::windows().join(" | ")),
+            _ => panic!("no such line: {line}"),
+        }
+    }
+    for (registry, _) in games.values() {
+        registry.stop_all();
+    }
+    servers.stop_all();
+    let began = Instant::now();
+    while games.values().any(|(registry, id)| registry.is_running(id)) && began.elapsed().as_secs() < 30 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    println!("[{:6.1}] over", from.elapsed().as_secs_f32());
+}
+
+/// A mod by its name on Modrinth, or a file beside the script.
+async fn a_mod(client: &reqwest::Client, beside: &Path, one: &str, loader: &str, version: &str, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    if let Some(file) = one.strip_prefix("./") {
+        std::fs::copy(beside.join(file), to.join(Path::new(file).file_name().unwrap())).unwrap();
+        return;
+    }
+    let (project, wanted) = one.split_once('@').map_or((one, None), |(project, wanted)| (project, Some(wanted)));
+    let url = format!(
+        "https://api.modrinth.com/v2/project/{project}/version?loaders=[\"{loader}\"]&game_versions=[\"{version}\"]"
+    );
+    let all = client.get(url).send().await.unwrap().bytes().await.unwrap();
+    let all: Vec<serde_json::Value> = serde_json::from_slice(&all).unwrap();
+    let found = all.iter().find(|one| wanted.map_or(true, |wanted| one["version_number"] == wanted));
+    let Some(found) = found else {
+        println!("         NO {one} for {loader} {version}");
+        return;
+    };
+    let files = found["files"].as_array().unwrap();
+    let file = files.iter().find(|file| file["primary"] == true).unwrap_or(&files[0]);
+    println!("         {one}: {}", file["filename"].as_str().unwrap());
+    let jar = client.get(file["url"].as_str().unwrap()).send().await.unwrap().bytes().await.unwrap();
+    std::fs::write(to.join(file["filename"].as_str().unwrap()), jar).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+mod hands {
+    fn xdotool(args: &[&str]) -> String {
+        let out = std::process::Command::new("xdotool").args(args).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+    fn window() -> String {
+        xdotool(&["search", "--onlyvisible", "--name", "Minecraft"]).lines().last().unwrap_or("").into()
+    }
+    pub fn front() -> String {
+        let it = window();
+        xdotool(&["windowfocus", &it]);
+        xdotool(&["windowraise", &it]);
+        rect()
+    }
+    pub fn rect() -> String {
+        xdotool(&["getwindowgeometry", &window()]).replace('\n', " ")
+    }
+    pub fn windows() -> Vec<String> {
+        let all = xdotool(&["search", "--onlyvisible", "--name", "."]);
+        all.lines().map(|it| xdotool(&["getwindowname", it])).collect()
+    }
+    pub fn key(name: &str, down: Option<bool>) {
+        let name = match name {
+            "esc" => "Escape".into(),
+            "enter" => "Return".into(),
+            "tab" => "Tab".into(),
+            f if f.starts_with('f') && f.len() > 1 => f.to_uppercase(),
+            other => other.to_string(),
+        };
+        xdotool(&[match down { None => "key", Some(true) => "keydown", Some(false) => "keyup" }, &name]);
+    }
+    pub fn text(what: &str) {
+        xdotool(&["type", "--delay", "30", what]);
+    }
+    pub fn shift(x: i32, y: i32) {
+        xdotool(&["mousemove_relative", "--", &x.to_string(), &y.to_string()]);
+    }
+    pub fn click(x: i32, y: i32) {
+        xdotool(&["mousemove", "--window", &window(), &x.to_string(), &y.to_string(), "sleep", "0.2", "click", "1"]);
+    }
+}
+
+#[cfg(windows)]
+mod hands {
+    use windows_sys::core::BOOL;
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+    use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+    fn all() -> Vec<(HWND, String)> {
+        unsafe extern "system" fn each(it: HWND, to: LPARAM) -> BOOL {
+            let all = unsafe { &mut *(to as *mut Vec<(HWND, String)>) };
+            let mut name = [0u16; 300];
+            let long = unsafe { GetWindowTextW(it, name.as_mut_ptr(), 300) };
+            if long > 0 && unsafe { IsWindowVisible(it) } != 0 {
+                all.push((it, String::from_utf16_lossy(&name[..long as usize])));
+            }
+            1
+        }
+        let mut all = Vec::new();
+        unsafe { EnumWindows(Some(each), &mut all as *mut _ as LPARAM) };
+        all
+    }
+    fn window() -> HWND {
+        all().into_iter().find(|(_, name)| name.starts_with("Minecraft")).map_or(std::ptr::null_mut(), |(it, _)| it)
+    }
+    pub fn windows() -> Vec<String> {
+        all().into_iter().map(|(_, name)| name).collect()
+    }
+    pub fn front() -> String {
+        let it = window();
+        unsafe {
+            // Windows lets the one that was typed at last bring a window to the front.
+            press(VK_MENU, true);
+            press(VK_MENU, false);
+            SetForegroundWindow(it);
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            format!("in front {} {}", GetForegroundWindow() == it, rect())
+        }
+    }
+    pub fn rect() -> String {
+        unsafe {
+            let mut r: RECT = std::mem::zeroed();
+            GetClientRect(window(), &mut r);
+            let mut p = POINT { x: 0, y: 0 };
+            ClientToScreen(window(), &mut p);
+            let screen = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+            format!("at {},{} size {}x{} on a screen of {screen:?}", p.x, p.y, r.right, r.bottom)
+        }
+    }
+    unsafe fn press(vk: u16, down: bool) {
+        unsafe {
+            let scan = MapVirtualKeyW(vk as u32, 0) as u8;
+            keybd_event(vk as u8, scan, if down { 0 } else { KEYEVENTF_KEYUP }, 0);
+        }
+    }
+    pub fn key(name: &str, down: Option<bool>) {
+        let vk = match name {
+            "esc" => VK_ESCAPE,
+            "enter" => VK_RETURN,
+            "tab" => VK_TAB,
+            "space" => VK_SPACE,
+            f if f.starts_with('f') && f.len() > 1 => VK_F1 + f[1..].parse::<u16>().unwrap() - 1,
+            one => one.to_uppercase().as_bytes()[0] as u16,
+        };
+        unsafe {
+            if down != Some(false) {
+                press(vk, true);
+            }
+            if down.is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(80));
+            }
+            if down != Some(true) {
+                press(vk, false);
+            }
+        }
+    }
+    pub fn text(what: &str) {
+        for unit in what.encode_utf16() {
+            for flags in [KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP] {
+                let mut one: INPUT = unsafe { std::mem::zeroed() };
+                one.r#type = INPUT_KEYBOARD;
+                one.Anonymous.ki = KEYBDINPUT { wVk: 0, wScan: unit, dwFlags: flags, time: 0, dwExtraInfo: 0 };
+                unsafe { SendInput(1, &one, size_of::<INPUT>() as i32) };
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+    }
+    pub fn shift(x: i32, y: i32) {
+        unsafe { mouse_event(MOUSEEVENTF_MOVE, x, y, 0, 0) };
+    }
+    pub fn click(x: i32, y: i32) {
+        unsafe {
+            let mut p = POINT { x, y };
+            ClientToScreen(window(), &mut p);
+            SetCursorPos(p.x, p.y);
+            shift(1, 0);
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod hands {
+    use std::ffi::c_void;
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Point {
+        x: f64,
+        y: f64,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Rect {
+        at: Point,
+        size: Point,
+    }
+    #[link(name = "ApplicationServices", kind = "framework")]
+    extern "C" {
+        fn CGEventCreateKeyboardEvent(source: *const c_void, code: u16, down: bool) -> *const c_void;
+        fn CGEventCreateMouseEvent(source: *const c_void, kind: u32, at: Point, button: u32) -> *const c_void;
+        fn CGEventKeyboardSetUnicodeString(event: *const c_void, long: usize, text: *const u16);
+        fn CGEventSetIntegerValueField(event: *const c_void, field: u32, value: i64);
+        fn CGEventPost(tap: u32, event: *const c_void);
+        fn CGEventCreate(source: *const c_void) -> *const c_void;
+        fn CGEventGetLocation(event: *const c_void) -> Point;
+        fn CGMainDisplayID() -> u32;
+        fn CGDisplayBounds(display: u32) -> Rect;
+        fn CFRelease(it: *const c_void);
+    }
+    fn post(event: *const c_void) {
+        unsafe {
+            CGEventPost(0, event);
+            CFRelease(event);
+        }
+    }
+    fn at() -> Point {
+        unsafe {
+            let e = CGEventCreate(std::ptr::null());
+            let p = CGEventGetLocation(e);
+            CFRelease(e);
+            p
+        }
+    }
+    fn script(what: &str) -> String {
+        let out = std::process::Command::new("osascript").args(["-e", what]).output().unwrap();
+        format!("{}{}", String::from_utf8_lossy(&out.stdout).trim(), String::from_utf8_lossy(&out.stderr).trim())
+    }
+    const JAVA: &str = "tell application \"System Events\" to tell (first process whose name contains \"java\")";
+    pub fn front() -> String {
+        script(&format!("{JAVA} to set frontmost to true"));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        rect()
+    }
+    pub fn rect() -> String {
+        let screen = unsafe { CGDisplayBounds(CGMainDisplayID()) };
+        format!("{} on a screen of {}x{}", script(&format!("{JAVA} to get {{position, size, name, frontmost}} of window 1")), screen.size.x, screen.size.y)
+    }
+    pub fn windows() -> Vec<String> {
+        vec![script("tell application \"System Events\" to get name of windows of (processes whose visible is true)")]
+    }
+    pub fn key(name: &str, down: Option<bool>) {
+        let code = match name {
+            "esc" => 53, "enter" => 36, "tab" => 48, "space" => 49, "w" => 13, "t" => 17, "e" => 14,
+            "f2" => 120, "f3" => 99, "f11" => 103, "f5" => 96, "f1" => 122,
+            other => panic!("{other}"),
+        };
+        for way in [true, false] {
+            if down.is_none_or(|down| down == way) {
+                post(unsafe { CGEventCreateKeyboardEvent(std::ptr::null(), code, way) });
+                std::thread::sleep(std::time::Duration::from_millis(80));
+            }
+        }
+    }
+    pub fn text(what: &str) {
+        for unit in what.encode_utf16() {
+            for way in [true, false] {
+                let e = unsafe { CGEventCreateKeyboardEvent(std::ptr::null(), 0, way) };
+                unsafe { CGEventKeyboardSetUnicodeString(e, 1, &unit) };
+                post(e);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+    }
+    pub fn shift(x: i32, y: i32) {
+        let p = at();
+        let e = unsafe { CGEventCreateMouseEvent(std::ptr::null(), 5, Point { x: p.x + x as f64, y: p.y + y as f64 }, 0) };
+        unsafe {
+            CGEventSetIntegerValueField(e, 4, x as i64);
+            CGEventSetIntegerValueField(e, 5, y as i64);
+        }
+        post(e);
+    }
+    /// From the top left of the window's content, as it is in the middle of the screen.
+    pub fn click(x: i32, y: i32) {
+        let p = Point { x: x as f64, y: y as f64 };
+        for kind in [5, 1, 2] {
+            post(unsafe { CGEventCreateMouseEvent(std::ptr::null(), kind, p, 0) });
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+    }
+}

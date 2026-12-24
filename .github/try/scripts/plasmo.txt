@@ -1,0 +1,19 @@
+server fabric 1.21.1 25590 plasmo-voice fabric-api
+option guiScale:2
+join localhost:25590
+game P fabric 1.21.1 boxed plasmo-voice fabric-api
+wait P 300 advancements
+sleep 25
+count P lasmo
+count server lasmo
+bad P
+stop P
+option guiScale:2
+join localhost:25590
+game Q fabric 1.21.1 free plasmo-voice fabric-api
+wait Q 300 advancements
+sleep 25
+count Q lasmo
+bad Q
+stop Q
+stopserver
