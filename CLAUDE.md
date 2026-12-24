@@ -230,6 +230,19 @@ CurseForge key with booleans before the frontend sees it (there is a test named
 `redacted_never_leaks_the_key`), and `AccountView` never includes tokens. Keep
 it that way when adding fields.
 
+**Somebody else's code starts in the sandbox, and is given a path only when a
+real start needs it.** A server, an installer, BuildTools and a Forge processor
+all go through `sandbox::java`; a test in `childenv.rs` reads the three files
+that start them. Each has its own folder, its Java and the network, which is
+not limited. When something does not work in there, find the one path it lacks,
+and never open the folder around it: `servers/<id>/` holds `share.json`, which
+is why the probe has a `probe/` of its own to write in. Nothing inside can make
+a symbolic link, and Geode leans on that, because it goes through `run/` from
+outside. A link in there was made by a person, so it is followed. A computer
+that cannot sandbox still starts the server, and says so on its page and in its
+console. The off switch, `allow_unsandboxed`, is never set by a pack or a
+transfer.
+
 **New code outside `desktop.rs` must not know a window exists.** Emit through
 the `EventSink` trait in `events.rs`, never a Tauri `AppHandle` directly — that
 is the one thing standing between this code and running headless in a container.
@@ -436,7 +449,7 @@ hundreds.
 ```
 config.json  accounts.json  hosts.json
 instances/<id>/         instance.json, media/, world-backups/, .minecraft/
-servers/<id>/           server.json, share.json, media/, run/, backups/
+servers/<id>/           server.json, share.json, media/, run/, backups/, probe/
 plans/<id>.json         versionless mod lists
 versions/<id>/          merged (mc + loader) manifest and jar
 transfers/<id>/         a server arriving from another machine, not yet whole

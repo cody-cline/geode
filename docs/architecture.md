@@ -51,6 +51,7 @@ Everything else is built on these, so read them before anything else.
 | `paths.rs` | The on-disk layout, and the only place that knows it. `GEODE_HOME` overrides the root. Also `maven_relative_path` (Maven coordinate → shared library path, refused when it would leave the store), `is_one_name` (what every id is held to) and `is_safe_relative`, used when extracting archives Geode did not create and on every library path a manifest names. |
 | `error.rs` | One `Error` enum (thiserror) and `Result<T>`. Variants carry user-facing sentences, including domain cases like "this Microsoft account does not own Minecraft: Java Edition" and `Cancelled`. |
 | `net.rs` | The shared `reqwest` client, the `Download` builder (URL, hashes, size, label), and `Progress` — the handle that reports stages and increments, and carries the cancel flag (`check_cancelled`). `Progress::silent` reports nowhere, which is what tests use. |
+| `sandbox/` | Running somebody else's program where it reaches only what a `Reach` names. On Linux that is bubblewrap, with Landlock and a seccomp filter for the two things it cannot do: shut out the unix sockets that are in no folder, and forbid making symbolic links. `java` is the way in for a server and for every tool that makes one, and also cuts the environment down (`childenv.rs`). The network is not limited, so whatever listens on this computer's localhost can still be reached. |
 | `events.rs` | The `Events` trait and `EventSink`. The library is meant to emit here rather than to a Tauri handle, "so the same events go to a WebSocket instead" when running headless — see the caveat below. Includes a `Recorder` sink for tests. |
 | `desktop.rs` | The desktop app's `EventSink`: one adapter, and the only part of the crate allowed to know a window exists. |
 | `deeplink.rs` | Getting a `geode://join` link into the app, whichever of three ways the OS delivers it. Holds the one `#[tauri::command]` that lives outside `commands.rs`, `take_pending_join`. |
@@ -398,9 +399,10 @@ Five frontend traps, each a comment in place:
   and writes the committed `src-tauri/resources/geode-probe.jar`. Rust embeds
   that with `include_bytes!` — "it has to be there the first time a server
   starts, offline included" — writes it to `<root>/tools/geode-probe.jar`, and
-  reads the tree back from `commands.json` beside the server's own record. The
-  user can switch it off (`ServerSettings.readCommands`): it is the one place
-  Geode runs its own code inside somebody's server, so it says so plainly. Off,
+  reads the tree back from `servers/<id>/probe/commands.json`, a folder of its
+  own because the server's sandbox has to let it write there. The user can
+  switch it off (`ServerSettings.readCommands`): it is the one place Geode runs
+  its own code inside somebody's server, so it says so plainly. Off,
   `commands.json` is deleted at the next start, so while the server runs the
   console suggests nothing and the Players tab offers nothing.
 - **`container/`** — Dockerfile and compose for headless hosting. Builds
@@ -412,9 +414,11 @@ Five frontend traps, each a comment in place:
   uses, because a server runs as the same user as the host and
   `/proc/<geoded-pid>/environ` outlives `childenv.rs` (a path there is less
   than the secret, though the same user can still open it) — `GEODE_TOKEN` itself is
-  still read, and setting both is refused. A container stop stops the servers
-  rather than killing them. A whole server moves or copies between the app and
-  a host over two routes of their own
+  still read, and setting both is refused. Docker does not let a program inside
+  make a sandbox, so here the servers run without one: the container is the
+  wall, and nothing stands between one server in it and the next. A container
+  stop stops the servers rather than killing them. A whole server moves or
+  copies between the app and a host over two routes of their own
   (`daemon/api.rs`, with `server/transfer.rs` and the app-side `remote.rs`):
   the app drives both directions, because a host cannot reach a desktop
   machine behind NAT; an upload is bounded by one staging directory at a time
