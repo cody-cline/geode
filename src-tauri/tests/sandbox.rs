@@ -64,6 +64,8 @@ fn main() {
             everything(&place).await;
             println!("== what only a game gets");
             what_only_a_game_gets(&place).await;
+            #[cfg(target_os = "macos")]
+            only_geode_listens(&place).await;
         }
         let place = Place::new(false);
         everything(&place).await;
@@ -473,20 +475,6 @@ async fn this_computer_gets_in(place: &Place) {
     assert!(!geode_lib::sandbox::listens(server.id().unwrap()));
     server.kill().await.unwrap();
 
-    // So does a server with `server-ip=127.0.0.1`, and a Java leaves that
-    // address to Geode, which still lets in nobody else.
-    #[cfg(windows)]
-    {
-        let mut server = within(&place.reach("own"), "serve next to it", [port.to_string()]).spawn().unwrap();
-        assert_eq!(until(|| served("127.0.0.1")).await, "served 127.0.0.1");
-        let ours = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
-        ours.connect("192.0.2.1:9").unwrap();
-        let others = (ours.local_addr().unwrap().ip(), port).into();
-        std::net::TcpStream::connect_timeout(&others, Duration::from_secs(2)).unwrap_err();
-        assert!(!geode_lib::sandbox::listens(server.id().unwrap()));
-        server.kill().await.unwrap();
-    }
-
     // The other way is open on Linux and on a Mac, and Windows keeps it shut.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -563,6 +551,39 @@ async fn what_only_a_game_gets(place: &Place) {
         let server = Reach::default().read(this_program());
         attempt(&server, "hold the mouse", [""; 0]).await.unwrap_err();
     }
+}
+
+/// Where Geode listens for a game on a Mac, in Discord's place, is no way to
+/// what listens anywhere else, and nothing in there can listen itself.
+#[cfg(target_os = "macos")]
+async fn only_geode_listens(place: &Place) {
+    let reach = place.reach("own");
+    let temporary = sandbox::temporary(&reach);
+    // Not in this test's own folder, which is too deep down for a socket.
+    let elsewhere = std::env::temp_dir().join(format!("geode-test-{}", std::process::id()));
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let (ours, theirs) = (temporary.join("ours"), elsewhere.join("file"));
+    for at in [&ours, &theirs] {
+        let listener = std::os::unix::net::UnixListener::bind(at).unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let _ = write!(stream.unwrap(), "heard");
+            }
+        });
+    }
+    assert_eq!(attempt(&reach, "knock", [&ours]).await.unwrap(), "heard");
+    attempt(&reach, "knock", [&theirs]).await.unwrap_err();
+    for (how, what) in [("link file", &elsewhere), ("link hard", &theirs), ("rename", &theirs)] {
+        let door = temporary.join(how);
+        let went = attempt(&reach, how, [what, &door]).await;
+        assert!(went.is_err() && door.symlink_metadata().is_err(), "{how}: {went:?}");
+        attempt(&reach, "knock", [&door]).await.unwrap_err();
+    }
+    // It may put anything else in there.
+    attempt(&reach, "write", [temporary.join("mine")]).await.unwrap();
+    let went = attempt(&reach, "listen", [temporary.join("self")]).await.unwrap_err();
+    assert!(went.contains("not permitted"), "{went}");
+    std::fs::remove_dir_all(elsewhere).unwrap();
 }
 
 /// Killing what was started ends all of it, and on Windows so does Geode dying.
@@ -642,8 +663,6 @@ fn inside(args: &[OsString]) {
             serve(("0.0.0.0", port))
         }
         "serve here" => serve(("127.0.0.1", at_port(&args[1]))),
-        #[cfg(windows)]
-        "serve next to it" => serve(("127.0.0.2", at_port(&args[1]))),
         // And whether a port is one of its own, before that.
         #[cfg(windows)]
         "own ports" => {
@@ -658,6 +677,13 @@ fn inside(args: &[OsString]) {
             let own = own.iter().map(|own| own.local_addr().unwrap().port());
             own.chain([at_port(&args[1])]).map(asked).collect::<std::io::Result<String>>()
         }
+        #[cfg(target_os = "macos")]
+        "knock" => std::os::unix::net::UnixStream::connect(at(1)).and_then(|mut stream| {
+            let mut said = String::new();
+            stream.read_to_string(&mut said).map(|_| said)
+        }),
+        #[cfg(target_os = "macos")]
+        "listen" => std::os::unix::net::UnixListener::bind(at(1)).map(|_| String::new()),
         "connect" => std::net::TcpStream::connect(("127.0.0.1", at_port(&args[1])))
             .map(|_| String::new()),
         // What the agent does for a game: see `Outside` there.
@@ -850,11 +876,7 @@ async fn a_minecraft_server(place: &Place, kind: ServerKind) {
     server.save(&paths).await.unwrap();
     let run = paths.server_run(&server.id);
     let properties = "motd=boxed in\nlevel-type=minecraft\\:flat\nonline-mode=false\nwhite-list=false\ndifficulty=peaceful";
-    let set = |more: &str| {
-        let all = format!("server-port={}\n{properties}\n{more}", port());
-        std::fs::write(run.join("server.properties"), all).unwrap();
-    };
-    set("");
+    std::fs::write(run.join("server.properties"), format!("server-port={}\n{properties}\n", port())).unwrap();
     // One that keeps its settings, and libraries it downloads, in `plugins/`.
     // It wants a newer Java than the oldest of them run on.
     let plugin = kind == ServerKind::Paper && server.java_major.is_some_and(|java| java > 8);
@@ -872,10 +894,9 @@ async fn a_minecraft_server(place: &Place, kind: ServerKind) {
 
     it_starts_and_stops(&client, place, &paths, &server, planted).await;
     assert!(run.join("world/level.dat").is_file(), "it saved no world");
-    // And again, with all it unpacked the first time, without what somebody put
-    // there meanwhile, and only for this computer.
+    // And again, with all it unpacked the first time, and without what somebody
+    // put there meanwhile.
     assert!(run.join(planted).is_file());
-    set("server-ip=127.0.0.1\n");
     it_starts_and_stops(&client, place, &paths, &server, planted).await;
     assert!(software() == before, "the server's own jar has changed");
     assert!(!plugin || run.join("plugins/LuckPerms/config.yml").is_file());

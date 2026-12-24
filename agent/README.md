@@ -77,12 +77,6 @@ in, which Paper reads to warn an administrator and Windows does not give in
 there, is an empty one. And a file copied with its attributes leaves out who may
 open it, so the copy is as open as the folder it is in.
 
-`serving` beside it is for a server. With `server-ip=127.0.0.1`, which is usual
-behind a proxy, a server would have for itself the one address that nobody
-outside the sandbox gets through to. So it listens at `127.0.0.2`, and Geode
-opens the usual one and passes on what comes there (`doors` in
-`src-tauri/src/sandbox/windows.rs`).
-
 A class that is not as expected is left as it was, and what it is for then fails
 the way it did. The Rust side is `boxed_arg` in `server/probe.rs`.
 
