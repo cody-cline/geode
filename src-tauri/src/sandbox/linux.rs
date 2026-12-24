@@ -1,3 +1,4 @@
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -145,9 +146,26 @@ fn build(program: &Path, reach: &Reach, flags: &[&str]) -> Command {
             command.arg(how).arg(&real).arg(&real);
         }
     }
+    command.args(&reach.options);
+    // The rest is empty folders in memory. A file written to one would seem
+    // to be saved and be gone when the program ends.
+    command.args(["--remount-ro", "/"]);
     // SAFETY: nothing but system calls, which is all that is allowed
     // between the fork and the exec.
     unsafe { command.pre_exec(shut_behind) };
+    if let Ok(rules) = no_new_links() {
+        command.arg("--seccomp").arg(rules.as_raw_fd().to_string());
+        let hand_over = move || {
+            // SAFETY: two system calls on a file this closure owns.
+            unsafe {
+                libc::lseek(rules.as_raw_fd(), 0, libc::SEEK_SET);
+                libc::fcntl(rules.as_raw_fd(), libc::F_SETFD, 0);
+            }
+            Ok(())
+        };
+        // SAFETY: as above.
+        unsafe { command.pre_exec(hand_over) };
+    }
     if reach.outlives_geode {
         unsafe { command.pre_exec(wait_for_what_is_inside) };
     }
@@ -196,6 +214,62 @@ fn wait_for_what_is_inside() -> std::io::Result<()> {
         libc::sigprocmask(libc::SIG_BLOCK, &stops, std::ptr::null_mut());
     }
     Ok(())
+}
+
+/// A rule for the kernel that what is inside makes no symbolic links.
+///
+/// Geode reads and writes the same folders from outside, where a link to
+/// somebody's keys leads to their keys. A program that cannot make one
+/// cannot send Geode anywhere, and a link that is there was put there by a
+/// person. `io_uring` goes too, because it can be asked for the same thing
+/// without a system call to refuse.
+fn no_new_links() -> std::io::Result<std::fs::File> {
+    use std::io::Write;
+
+    #[cfg(target_arch = "x86_64")]
+    const ARCH_AND_CALLS: (u32, &[libc::c_long]) =
+        (0xC000_003E, &[libc::SYS_symlink, libc::SYS_symlinkat, libc::SYS_io_uring_setup]);
+    #[cfg(target_arch = "aarch64")]
+    const ARCH_AND_CALLS: (u32, &[libc::c_long]) =
+        (0xC000_00B7, &[libc::SYS_symlinkat, libc::SYS_io_uring_setup]);
+    let (arch, calls) = ARCH_AND_CALLS;
+
+    // Each is an instruction, how many to skip when it is true and when it
+    // is false, and its number.
+    const LOAD: u16 = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
+    const IS: u16 = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16;
+    const AT_LEAST: u16 = (libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K) as u16;
+    const ANSWER: u16 = (libc::BPF_RET | libc::BPF_K) as u16;
+    let refuse = libc::SECCOMP_RET_ERRNO | libc::EPERM as u32;
+    let mut rules: Vec<(u16, u8, u8, u32)> = vec![
+        // The same calls have other numbers for a 32-bit program, and a
+        // third set starts at the last number here. Nothing here is one.
+        (LOAD, 0, 0, 4),
+        (IS, 1, 0, arch),
+        (ANSWER, 0, 0, refuse),
+        (LOAD, 0, 0, 0),
+        (AT_LEAST, 0, 1, 0x4000_0000),
+        (ANSWER, 0, 0, refuse),
+    ];
+    for call in calls {
+        rules.extend([(IS, 0, 1, *call as u32), (ANSWER, 0, 0, refuse)]);
+    }
+    rules.push((ANSWER, 0, 0, libc::SECCOMP_RET_ALLOW));
+
+    // SAFETY: makes a file in memory, and nothing else owns what it gives.
+    let mut file = unsafe {
+        let fd = libc::memfd_create(c"geode-seccomp".as_ptr(), libc::MFD_CLOEXEC);
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        std::fs::File::from_raw_fd(fd)
+    };
+    for (code, yes, no, k) in rules {
+        file.write_all(&code.to_ne_bytes())?;
+        file.write_all(&[yes, no])?;
+        file.write_all(&k.to_ne_bytes())?;
+    }
+    Ok(file)
 }
 
 #[cfg(test)]
@@ -255,6 +329,32 @@ mod tests {
             let (ok, said) = inside(&reach, &format!("printf own > {at}/own/new")).await.unwrap();
             assert!(ok, "{said}");
             assert_eq!(std::fs::read_to_string(root.join("own/new")).unwrap(), "own");
+        }
+    }
+
+    /// Geode goes through the same folder from outside, where a link left in it
+    /// would lead somewhere.
+    #[tokio::test]
+    async fn a_program_inside_makes_no_links() {
+        let scratch = Scratch::new("sandbox-links");
+        let at = scratch.paths.root.display();
+        std::fs::create_dir_all(&scratch.paths.root).unwrap();
+        let reach = Reach::default().write(&scratch.paths.root);
+        let Some((ok, said)) = inside(&reach, &format!("ln -s /etc/passwd {at}/link")).await else {
+            return;
+        };
+        assert!(!ok, "{said}");
+        assert!(std::fs::symlink_metadata(scratch.paths.root.join("link")).is_err());
+        // Anything else that makes a file is left alone.
+        let (ok, said) = inside(&reach, &format!("cd {at} && touch a && ln a b && mv b c")).await.unwrap();
+        assert!(ok, "{said}");
+    }
+
+    /// A file saved where nothing keeps it is one somebody loses.
+    #[tokio::test]
+    async fn a_program_inside_is_told_when_it_cannot_save() {
+        if let Some((ok, said)) = inside(&Reach::default(), "mkdir /pictures").await {
+            assert!(!ok, "{said}");
         }
     }
 

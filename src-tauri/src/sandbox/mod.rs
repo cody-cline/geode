@@ -22,6 +22,8 @@ pub struct Reach {
     read: Vec<PathBuf>,
     write: Vec<PathBuf>,
     outlives_geode: bool,
+    #[cfg(target_os = "linux")]
+    options: Vec<std::ffi::OsString>,
 }
 
 impl Reach {
@@ -44,6 +46,14 @@ impl Reach {
     /// stop at once, and Geode is the quicker of the two.
     pub fn outlives_geode(mut self) -> Self {
         self.outlives_geode = true;
+        self
+    }
+
+    /// One more of bubblewrap's own options, after the folders above. For the
+    /// game, which needs devices, and folders that are not where they seem.
+    #[cfg(target_os = "linux")]
+    pub fn option<W: AsRef<std::ffi::OsStr>>(mut self, words: impl IntoIterator<Item = W>) -> Self {
+        self.options.extend(words.into_iter().map(|word| word.as_ref().to_owned()));
         self
     }
 }
