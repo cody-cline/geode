@@ -14,11 +14,15 @@
 //! then deletes the source — usable from anywhere that port is reachable and
 //! outliving the mod that took it.
 //!
-//! Taken away by name rather than by clearing the environment outright. None
-//! of these is anything a JVM needs, while PATH, HOME, the locale and the
-//! display are: a child started with a cleared environment would break on
-//! somebody's machine in a way no test here could see, and an allow list is a
-//! thing to get wrong once per platform.
+//! From the game they are taken away by name rather than by clearing the
+//! environment outright. None of them is anything it needs, while a desktop
+//! tells a game about its display, its sound and its graphics driver through
+//! more names than anybody could list.
+//!
+//! A server and the tools that make one need very little of it, and what is
+//! left names the places a sandbox is there to hide: the ssh agent, the
+//! desktop's message bus, whatever else was exported in the shell. So on Linux
+//! those get [`keep_only_what_java_needs`] instead.
 //!
 //! This is not the whole of the hole on Linux, where `/proc/<pid>/environ`
 //! still holds the block Geode was exec'd with and the server runs as the same
@@ -65,6 +69,46 @@ pub fn keep_geodes_own_out(command: &mut tokio::process::Command) {
     for name in GEODES_OWN {
         command.env_remove(name);
     }
+}
+
+/// What a server, or a tool that makes one, is told about this computer:
+/// where programs are, who is running it, its language and time zone, its
+/// proxy, and what somebody set for every Java on it.
+#[cfg(target_os = "linux")]
+const JAVA_NEEDS: [&str; 18] = [
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "LANG",
+    "LANGUAGE",
+    "TZ",
+    "JAVA_TOOL_OPTIONS",
+    "JDK_JAVA_OPTIONS",
+    "_JAVA_OPTIONS",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+    "all_proxy",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "ALL_PROXY",
+];
+
+/// [`keep_geodes_own_out`], and everything else that is not in
+/// [`JAVA_NEEDS`] or part of the locale with it.
+///
+/// Before whatever the caller sets, which it leaves alone. Linux alone,
+/// because a process on Windows does not start without names nobody here has
+/// listed.
+pub fn keep_only_what_java_needs(command: &mut tokio::process::Command) {
+    #[cfg(target_os = "linux")]
+    command.env_clear().envs(std::env::vars_os().filter(|(name, _)| {
+        name.to_str().is_some_and(|name| JAVA_NEEDS.contains(&name) || name.starts_with("LC_"))
+    }));
+    #[cfg(not(target_os = "linux"))]
+    keep_geodes_own_out(command);
 }
 
 #[cfg(test)]
@@ -143,18 +187,51 @@ mod tests {
         );
     }
 
-    /// The files that spawn somebody else's code.
+    /// The files that spawn a program with most of Geode's own environment.
     ///
-    /// The four are the ones that run a jar, an installer or a wrapper chosen
-    /// by somebody other than Geode. `java.rs` and `server/git.rs` run
-    /// Geode's own downloads and are not covered by the two tests below.
-    fn spawn_sites() -> [(&'static str, &'static str); 4] {
+    /// `java.rs` and `server/git.rs` run Geode's own downloads and are not
+    /// covered by the two tests below.
+    fn spawn_sites() -> [(&'static str, &'static str); 2] {
         [
-            ("server/run.rs", include_str!("server/run.rs")),
             ("launch/mod.rs", include_str!("launch/mod.rs")),
             ("server/installer.rs", include_str!("server/installer.rs")),
-            ("meta/forge.rs", include_str!("meta/forge.rs")),
         ]
+    }
+
+    /// A server, an installer, a builder and a loader's own steps are all
+    /// somebody else's code in a Java, and [`crate::sandbox::java`] is what
+    /// says how little each of them can reach. One started past it is on the
+    /// whole computer again, and works just as well.
+    #[test]
+    fn everything_that_is_a_servers_starts_through_the_sandbox() {
+        for (name, text) in [
+            ("server/run.rs", include_str!("server/run.rs")),
+            ("server/installer.rs", include_str!("server/installer.rs")),
+            ("meta/forge.rs", include_str!("meta/forge.rs")),
+        ] {
+            let code = code_of(text.split("#[cfg(test)]\nmod tests").next().unwrap());
+            assert!(code.contains("sandbox::java("), "{name} no longer starts a Java");
+            assert!(!code.contains("Command::new(java"), "{name} starts one past the sandbox");
+            assert!(!code.contains("Command::new(&java"), "{name} starts one past the sandbox");
+        }
+    }
+
+    /// What a hacked server would look for first is not there to find.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_server_is_told_little_about_the_computer_it_is_on() {
+        let mut command = tokio::process::Command::new("/nonexistent/java");
+        keep_only_what_java_needs(&mut command);
+        for (name, _) in command.as_std().get_envs() {
+            let name = name.to_str().unwrap();
+            assert!(JAVA_NEEDS.contains(&name) || name.starts_with("LC_"), "it is told {name}");
+        }
+        // Cleared and not only added to, which `get_envs` cannot tell apart.
+        let command = format!("{:?}", command.as_std());
+        assert!(command.contains("env -i"), "{command}");
+        for name in GEODES_OWN.iter().chain(&["SSH_AUTH_SOCK", "DBUS_SESSION_BUS_ADDRESS"]) {
+            assert!(!JAVA_NEEDS.contains(name), "{name} was let through");
+        }
     }
 
     /// Comments taken out before any of this is read, or a rule is satisfied

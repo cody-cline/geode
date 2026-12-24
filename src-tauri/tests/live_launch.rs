@@ -361,8 +361,8 @@ async fn play(paths: &Paths, name: &str, set: impl FnOnce(&mut Instance)) -> (In
         loader,
         loader_version.clone(),
     );
-    instance.overrides.sandbox =
-        (std::env::var("GEODE_TEST_SANDBOX").as_deref() == Ok("0")).then_some(false);
+    instance.overrides.allow_unsandboxed =
+        Some(std::env::var("GEODE_TEST_SANDBOX").as_deref() == Ok("0"));
     instance.overrides.wrapper_command = std::env::var("GEODE_TEST_WRAPPER").ok();
     set(&mut instance);
     let config = Config::default();
@@ -469,6 +469,18 @@ async fn a_running_game_cannot_get_out() {
     ] {
         tries.push((what.into(), how));
     }
+    // One that does not work out here either proves nothing in there.
+    let elsewhere = paths.root.join("elsewhere");
+    let _ = std::fs::remove_dir_all(&elsewhere);
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    tries.retain(|(what, how)| {
+        let out = std::process::Command::new("sh").args(["-c", how]).current_dir(&elsewhere).output();
+        let works = out.unwrap().status.success();
+        println!("== {} {what}", if works { "will try to" } else { "not tried, for not working outside:" });
+        works
+    });
+    assert!(tries.len() >= secrets.len() + 6, "too little of it works outside to prove much");
+
     let mut script = String::from("echo mine > own && test \"$(cat own)\" = mine && echo 'TRIED own'\n");
     for (at, (_, how)) in tries.iter().enumerate() {
         script.push_str(&format!("({how}) >/dev/null 2>&1 && echo 'GOT {at} out'\n"));

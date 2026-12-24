@@ -23,7 +23,7 @@ use super::{next_line, split_words, LaunchPlan};
 use crate::error::{Context, Error, Result};
 use crate::instance::Instance;
 use crate::paths::Paths;
-use crate::sandbox::Reach;
+use crate::sandbox::{is_java, Reach};
 
 /// What runs beside a game for as long as it does. Dropping it stops them.
 pub type Beside = JoinSet<()>;
@@ -112,8 +112,9 @@ pub async fn command(
 
     let java = std::fs::canonicalize(&plan.java)
         .ctx(format!("looking for the Java at {}", plan.java.display()))?;
+    let java_home = java.parent().and_then(Path::parent).filter(|dir| is_java(dir));
     let mut reach = Reach::default()
-        .read(java_home(&java))
+        .read(java_home.unwrap_or(&java))
         .read(paths.libraries())
         .read(paths.versions())
         .read(paths.assets())
@@ -143,6 +144,9 @@ pub async fn command(
         reach.option([OsStr::new("--setenv"), OsStr::new(name), value])
     };
     reach = set(reach, "HOME", home.as_os_str());
+    // Or it waits to be told of a controller plugged in later by a system
+    // service that it cannot hear, instead of looking in the folder.
+    reach = set(reach, "SDL_JOYSTICK_DISABLE_UDEV", "1".as_ref());
 
     let mut beside = Beside::new();
     let runtime = env("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|dir| dir.is_absolute());
@@ -161,11 +165,16 @@ pub async fn command(
             reach = socket(reach, &runtime.join(screen));
         }
     }
-    if let Some(screen) = env("DISPLAY").as_deref().and_then(x11_socket) {
-        reach = socket(reach, &screen);
-        let key = env("XAUTHORITY").map_or_else(|| your_home.join(".Xauthority"), PathBuf::from);
-        if key.is_file() {
-            reach = set(socket(reach, &key), "XAUTHORITY", key.as_os_str());
+    if let Some(number) = env("DISPLAY").as_deref().and_then(x11_number) {
+        let inside = unused_x11_number(&std::fs::read_to_string("/proc/net/unix")?);
+        let at = |number: u32| format!("/tmp/.X11-unix/X{number}");
+        reach = reach.option(["--ro-bind-try", &at(number), &at(inside)]);
+        reach = set(reach, "DISPLAY", format!(":{inside}").as_ref());
+        let theirs = env("XAUTHORITY").map_or_else(|| your_home.join(".Xauthority"), PathBuf::from);
+        if let Ok(theirs) = tokio::fs::read(theirs).await {
+            let own = paths.instance(&instance.id).join("screen-key");
+            crate::server::write_atomic_private(&own, &x11_keys(&theirs, number)).await?;
+            reach = set(reach.read(&own), "XAUTHORITY", own.as_os_str());
         }
     }
 
@@ -286,23 +295,53 @@ impl Drop for RemoveOnDrop {
     }
 }
 
-/// The folder a Java is in, given where its `java` really is.
-///
-/// Only if it is one. A script called `java` in `~/bin` would otherwise open
-/// the whole home folder.
-fn java_home(java: &Path) -> &Path {
-    let is_one = |dir: &&Path| {
-        ["lib/modules", "lib/rt.jar", "jre/lib/rt.jar"].iter().any(|file| dir.join(file).is_file())
-    };
-    java.parent().and_then(Path::parent).filter(is_one).unwrap_or(java)
-}
-
 /// `:0`, `:0.0` and `unix:0` are all the first screen of this computer. One
 /// with a name in front is another computer's, and has no socket here.
-fn x11_socket(display: &OsStr) -> Option<PathBuf> {
+fn x11_number(display: &OsStr) -> Option<u32> {
     let number = display.to_str()?.trim_start_matches("unix").strip_prefix(':')?;
-    let number = number.split('.').next().filter(|n| n.parse::<u32>().is_ok())?;
-    Some(Path::new("/tmp/.X11-unix").join(format!("X{number}")))
+    number.split('.').next()?.parse().ok()
+}
+
+/// What to call the screen inside, given every unix socket there is.
+///
+/// X11 listens twice, at a file and at a name that is in no folder, and
+/// [`crate::sandbox`] forbids those names. A program tries the name first, and
+/// goes on to the file when nothing is there but not when it is forbidden. So
+/// in here the screen is one that nothing out there has the name of.
+fn unused_x11_number(sockets: &str) -> u32 {
+    let taken = |number| sockets.lines().any(|line| line.ends_with(&format!("/X{number}")));
+    (100..).find(|number| !taken(*number)).unwrap_or(100)
+}
+
+/// The keys to screen `number` out of an `.Xauthority`, made to fit whatever
+/// number it goes by inside. The same file can hold those to other computers.
+fn x11_keys(file: &[u8], number: u32) -> Vec<u8> {
+    let mut keys = Vec::new();
+    let mut rest = file;
+    // What kind of address, then the address, the number, what kind of key and
+    // the key, each with how long it is in front.
+    while let Some((kind, mut after)) = rest.split_at_checked(2) {
+        let mut parts = [&[][..]; 4];
+        for part in &mut parts {
+            let Some((length, more)) = after.split_first_chunk() else {
+                return keys;
+            };
+            let Some((this, more)) = more.split_at_checked(u16::from_be_bytes(*length).into()) else {
+                return keys;
+            };
+            (*part, after) = (this, more);
+        }
+        rest = after;
+        if parts[1].is_empty() || parts[1] == number.to_string().as_bytes() {
+            parts[1] = &[];
+            keys.extend(kind);
+            for part in parts {
+                keys.extend((part.len() as u16).to_be_bytes());
+                keys.extend(part);
+            }
+        }
+    }
+    keys
 }
 
 /// Where the sound server of this computer listens, if that is the one to use.

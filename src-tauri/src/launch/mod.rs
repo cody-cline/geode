@@ -458,7 +458,7 @@ pub async fn spawn(
     let mut command = game_command(&plan, &instance.overrides);
     let mut beside = tokio::task::JoinSet::<()>::new();
     #[cfg(target_os = "linux")]
-    if instance.overrides.sandbox.unwrap_or(true) {
+    if !instance.overrides.allow_unsandboxed.unwrap_or_default() {
         match sandbox_unavailable().await {
             None => (command, beside) = sandbox::command(paths, instance, &plan).await?,
             Some(why) => {

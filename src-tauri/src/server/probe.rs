@@ -68,18 +68,19 @@ pub struct CommandNode {
 /// is completing the twelfth word of a command from a list.
 const MAX_DEPTH: usize = 12;
 
-fn agent_jar(paths: &Paths) -> PathBuf {
+pub(super) fn agent_jar(paths: &Paths) -> PathBuf {
     paths.tools().join("geode-probe.jar")
 }
 
-/// Where a server's tree lives: beside Geode's own record of the server, not in
-/// the run directory, so no backup or pack takes it for the server's own data.
+/// Where a server's tree lives: beside its run directory and not in it, so no
+/// backup or pack takes it for the server's own data.
 ///
-/// The one file in that folder Geode does not write itself. The agent writes
-/// it from inside the server's process, where every mod and plugin runs too
-/// and can write it as easily, so [`read`] trusts nothing about it.
+/// In a folder with nothing else in it, because the agent writes it from
+/// inside the server's process, so that process has to be able to write there.
+/// Every mod and plugin runs in it too and can write this as easily, so
+/// [`read`] trusts nothing about it.
 pub fn tree_file(paths: &Paths, id: &str) -> PathBuf {
-    paths.server(id).join("commands.json")
+    paths.server(id).join("probe").join("commands.json")
 }
 
 /// Whether a server, or a game, of this Minecraft version has Log4Shell
