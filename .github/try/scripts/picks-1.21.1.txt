@@ -1,0 +1,15 @@
+run mkdir -p "$OUT/her files"; for n in one two; do echo -n "$n" > "$OUT/her files/$n.txt"; done; rm -f "$OUT"/*.out
+pick her files/one.txt
+pick her files/one.txt|her files/two.txt
+pick
+pick her files/saved here.out
+option guiScale:2
+game A fabric 1.21.1 boxed ./picktest.jar fabric-api
+wait A 120 picktest: over
+run grep "picktest:\|xception" "$OUT/A.log"
+sleep 3
+run cat "$OUT/her files/saved here.out"; echo; ls -la "$OUT/her files"; cat "$OUT/her files/one.txt"
+bad A
+stop A
+sleep 2
+run ls -R "$GEODE_HOME"/instances/*/picked "$GEODE_HOME"/instances/*/home/saving

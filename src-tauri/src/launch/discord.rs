@@ -343,16 +343,11 @@ mod system {
         }
 
         pub async fn next(&mut self) -> Result<NamedPipeServer> {
-            loop {
-                let all = self.waiting.iter().map(|one| Box::pin(one.connect()));
-                let (came, at, _) = futures::future::select_all(all).await;
-                let next = pipe(&self.name, &self.who, false)?;
-                let one = std::mem::replace(&mut self.waiting[at], next);
-                // Or it only looked, and is gone again.
-                if came.is_ok() {
-                    return Ok(one);
-                }
-            }
+            let all = self.waiting.iter().map(|one| Box::pin(one.connect()));
+            let (came, at, _) = futures::future::select_all(all).await;
+            came?;
+            let next = pipe(&self.name, &self.who, false)?;
+            Ok(std::mem::replace(&mut self.waiting[at], next))
         }
     }
 
@@ -399,9 +394,9 @@ mod system {
             let look = || ClientOptions::new().open(&game.name).unwrap();
             drop(look());
             let mut there = look();
-            let mut here = game.next().await.unwrap();
-            here.write_all(b"x").await.unwrap();
-            assert_eq!(there.read_u8().await.unwrap(), b'x');
+            there.write_all(b"x").await.unwrap();
+            // The one that is gone again has nothing to say.
+            while game.next().await.unwrap().read_u8().await.is_err() {}
         }
         // And another game has another.
         assert_ne!(Listener::open("S-1-15-2-1").unwrap().name, game.name);

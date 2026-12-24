@@ -1,0 +1,2 @@
+{ "schemaVersion": 1, "id": "picktest", "version": "1", "name": "picktest", "environment": "client",
+  "entrypoints": { "client": [ "picktest.Pick" ] } }

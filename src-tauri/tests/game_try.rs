@@ -61,7 +61,20 @@ impl Events for Said {
     fn at_a_screen(&self) -> bool {
         true
     }
+    // PICK
+//    fn pick(&self, window: geode_lib::events::FileWindow, picked: tokio::sync::oneshot::Sender<Vec<PathBuf>>) {
+//        println!("         asked for {window:?}");
+//        let next = PICKS.lock().unwrap().pop_front().unwrap_or_default();
+//        println!("         and gets {next:?}");
+//        if !next.is_empty() {
+//            let _ = picked.send(next);
+//        }
+//    }
+    // PICKED
 }
+
+/// What somebody picks next, window by window.
+static PICKS: Mutex<std::collections::VecDeque<Vec<PathBuf>>> = Mutex::new(std::collections::VecDeque::new());
 
 #[derive(Default)]
 struct Next {
@@ -117,6 +130,8 @@ async fn main() {
         let words: Vec<&str> = rest.split_whitespace().collect();
         match word {
             "echo" => {}
+            // "pick <file>|<file>", or "pick" for a window that is closed again.
+            "pick" => PICKS.lock().unwrap().push_back(rest.split('|').filter(|it| !it.is_empty()).map(|it| out.join(it)).collect()),
             "prop" => next.props.push(rest.into()),
             "option" => next.options.push(rest.into()),
             "file" => {
