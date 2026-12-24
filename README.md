@@ -123,6 +123,10 @@ Tests that hit real APIs are `#[ignore]`d and live in `src-tauri/tests/`.
 [Modrinth](https://modrinth.com), [CurseForge](https://curseforge.com) and
 [SpigotMC](https://spigotmc.org).
 
+## Security
+
+Found a security hole? [Report it privately](SECURITY.md), not as a public issue.
+
 ## Licence
 
 [GPL-3.0-only](LICENSE). If you distribute a build, you distribute the source.
