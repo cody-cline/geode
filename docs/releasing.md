@@ -167,10 +167,10 @@ specific things most likely to be wrong first:
 
 Every one of these is optional and none is in the repository. Absent, the
 build still succeeds: the Windows installer is unsigned, the macOS app is
-signed ad-hoc and not notarised, and the release carries no update manifest.
-Set them under Settings → Secrets and variables → Actions. The three the
-updater needs are below, under their own heading, because they are the ones
-with a consequence you cannot undo.
+signed ad-hoc and not notarised, and no Geode built from it can update itself.
+Set them under Settings → Secrets and variables → Actions. The one the updater
+needs is below, under its own heading, because it comes with a consequence you
+cannot undo.
 
 | Secret | What it is | How to make it |
 |---|---|---|
@@ -218,7 +218,10 @@ certificate on the runner at all.
 ### The updater, and the keypair only you can make
 
 Geode can replace itself with a newer build from these releases, and it
-installs one only if it was signed with your key. Nothing in this repository
+installs one only if it was signed with your key. The private half of that key
+is on your PC and nowhere else, GitHub included: GitHub builds a release and
+cannot sign it, so somebody who got into the GitHub account could not send an
+update to anybody who already has Geode. Nothing in this repository
 holds either half of that key, and nothing here generated one — a keypair in
 a repository is a keypair anybody can sign with, and a convincing placeholder
 would be worse than none, because it would look real.
@@ -280,42 +283,51 @@ it.
    compiled with, there is no revocation and no second chance, and the only
    way out is a new key and everybody reinstalling by hand.
 
-2. Add three repository secrets, under Settings → Secrets and variables →
-   Actions:
+   Keep that backup private: a USB stick in a drawer or a password manager,
+   never GitHub. Whoever has the file and its password can send an update to
+   everybody.
 
-   | Secret | What goes in it |
-   |---|---|
-   | `TAURI_SIGNING_PRIVATE_KEY` | the whole contents of `~/.tauri/geode.key` |
-   | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | the password you just chose |
-   | `TAURI_SIGNING_PUBLIC_KEY` | the whole contents of `~/.tauri/geode.key.pub` |
+2. Add one repository secret, under Settings → Secrets and variables →
+   Actions: `TAURI_SIGNING_PUBLIC_KEY`, the whole contents of
+   `~/.tauri/geode.key.pub`. It is not really a secret — it ships inside every
+   binary — but that is where the build reads it from.
 
-   The public half is not a secret — it ships inside every binary — but it
-   lives beside the other two so there is one place to look and one place to
-   rotate.
+3. If `TAURI_SIGNING_PRIVATE_KEY` or `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` is
+   there as well, delete it. Nothing reads them any more, and anybody who can
+   change a workflow can make it hand its secrets over.
 
-3. Tag a release as usual. That is all; nothing else changes.
+**What the `bundle` job then does.** It compiles the public half into the
+binary as `GEODE_UPDATER_PUBKEY`, by `option_env!`, and attaches the same thing
+to the draft as `geode.pub`, for your signatures to be checked against. It
+signs nothing and writes no `latest.json`, so an unsigned release is offered to
+nobody. `createUpdaterArtifacts` stays off, because with it on the pinned CLI
+stops the build when there is no private key. Nothing is lost by that: what
+updates Linux and Windows is the installer itself, and `tauri-action` packs the
+Mac's `.app.tar.gz` when the bundler has not.
 
-**What the `bundle` job then does.** Before building, the *Switch on signed
-updater artifacts* step checks for both halves. With neither, it logs that
-this release carries no manifest and changes nothing. With exactly one, it
-fails the job on purpose: a signed bundle nobody can verify, and a key with
-nothing signed for it, are both quietly broken, and quietly broken is the one
-outcome worth stopping for. With both, it patches the checked-out
-`src-tauri/tauri.conf.json` — `bundle.createUpdaterArtifacts` to `true` and
-`plugins.updater.pubkey` to the public half — and the build step gets the
-public half as `GEODE_UPDATER_PUBKEY` for the Rust compile and the private
-half as `TAURI_SIGNING_PRIVATE_KEY` for the bundler.
+**Signing a release** is one command on your PC, run once the workflow has
+finished and before you publish. It needs `gh` signed in and `npm ci` done:
 
-The config is patched on the runner rather than committed because the bundler
-reads the public key from `plugins > updater > pubkey` to cross-check what it
-just signed, and a key committed there is a key you cannot rotate without a
-commit. The runner's checkout is thrown away, so this costs nothing. The
-binary gets its key from `option_env!` instead, the same route as the
-CurseForge key and the Microsoft client id, and for the same reason.
+```bash
+node scripts/sign-release.mjs v0.2.0
+```
 
-`tauri-action` then writes `latest.json` beside the installers: one entry per
-platform, each naming a bundle URL and its signature. That file is what an
-installed Geode reads, from the endpoint in `tauri.conf.json`:
+It downloads the five files the updater can use and shows them to you: their
+sizes and SHA-256, the commit, and the workflow run that built them. Type `yes`
+and it asks for the key's password once, signs each file, checks every
+signature the way an installed Geode will, and puts the signatures and
+`latest.json` on the draft. It never publishes. It stops with a reason, and
+uploads nothing, if the release is not a draft, a file is missing or was not
+put there by the workflow, the run failed or built another commit, or the key
+is not the other half of `geode.pub`.
+
+Look at the commit before you type `yes`. The key proves that you signed the
+files, not that the code in them is yours, so a commit you do not recognise is
+a reason to stop. And it protects updates only: somebody who downloads an
+installer from the releases page is trusting GitHub.
+
+`latest.json` names a file and its signature for each platform, and it is what
+an installed Geode reads, from the endpoint in `tauri.conf.json`:
 
 ```
 https://github.com/cody-cline/geode/releases/latest/download/latest.json
@@ -329,7 +341,7 @@ Geode, which is the behaviour you want from a draft.
 the public half in `.env` as `GEODE_UPDATER_PUBKEY` and a build from your desk
 will read the signed manifest like any other; leave it out and it reads the
 releases API and only says what is out. Either way a local build can only ever
-install what CI signed, which is the point. Worth knowing before you set it:
+install what you signed, which is the point. Worth knowing before you set it:
 in `tauri dev` the thing an install would replace is the debug binary under
 `target/`, not an installed Geode, so set it on a real bundle rather than on
 the dev run.
@@ -377,7 +389,8 @@ release, and every installed Geode would verify it happily and downgrade
 itself. `requireSignedVersion` in `plugins.updater` is what closes that: the
 Tauri CLI records the app version in each signature's trusted comment, which
 minisign's own signature covers, and the plugin compares the two and refuses a
-mismatch. It needs a signer that records one — **CLI 2.12.0 or newer**, which
+mismatch. `scripts/sign-release.mjs` passes that version as `--app-version`.
+It needs a signer that records one — **CLI 2.12.0 or newer**, which
 is why `package-lock.json` pins it there and
 `the_signed_version_check_is_on_and_the_pinned_signer_records_one` fails if
 either half moves without the other, or if `Cargo.lock` holds an updater plugin
@@ -419,29 +432,31 @@ left is the gap between that second ask and the restart, which is local file
 work rather than a transfer.
 
 **What is wired and what is proven are not the same thing.** Nothing here has
-updated a Geode. There is no signed release to update from, no keypair on this
-machine, and no Windows or macOS to try one on. What the offline tests cover
+updated a Geode. There is no signed release to update from, and no Windows or
+macOS to try one on. What the offline tests cover
 is most of the decisions — the version comparison, the downgrade and
 unparseable refusals, a skip and its expiry and the patch that clears one, the
 refusal under a running game and under a launch or install still in flight,
 the committed endpoint, the absence of a committed key, the signed-version
 flag against the signer the lockfile pins, the tag the releases API hands back
 and the shape it arrives in, the two endpoints naming one repository, that an
-install cannot be reached or a button drawn without a key, and the states of
-the copy Settings shows. What they cannot reach is the part that only a real
-release exercises:
+install cannot be reached or a button drawn without a key, the states of
+the copy Settings shows, and `sign-release.mjs` from end to end with throwaway
+keys and a stand-in for GitHub. The signatures it makes were also given, once
+and by hand, to the updater plugin itself: it accepted all five files, and
+refused another version, another key, a changed byte and a signature with no
+version in it. What none of that reaches is the part that only a real release
+exercises:
 
-- the signature check itself, against a real key and a real bundle, and with
-  it `requireSignedVersion`: that the CLI really does write `version:` into
-  the trusted comment of a bundle it signs, and that the plugin reads it back
-  and accepts a matching release. The pin and the flag are tested; the
-  signature they describe has never been made;
+- your own key and a real bundle: every signature so far was made with a
+  throwaway key over made-up files;
+- the Mac archive, which `tauri-action` packs with the Mac's own `tar`. The
+  updater needs `Geode.app` to be the only thing at its top;
 - the two timeouts actually firing. Both are assignments into plugin fields,
   and proving the behaviour needs a hung endpoint and a live window;
 - the second running-game check, for the same reason: it sits between a
   download and an install that no offline test can reach;
-- `latest.json` having the shape the plugin expects, and
-  `releases/latest/download` resolving to it;
+- `releases/latest/download` resolving to `latest.json`;
 - the releases API answering at all: no test here has made that request, so
   what a keyless build really gets back — the tag, the notes, the rate limit
   an unauthenticated IP is allowed — is pinned against the documented shape
@@ -450,10 +465,10 @@ release exercises:
   new build;
 - Windows, where the NSIS installer closes Geode and relaunches it, and macOS,
   where the `.app` is swapped — neither of which anybody has run;
-- a Geode installed from the `.deb` or `.rpm`. The manifest's Linux entry is
-  the AppImage, so an update there is expected to fail at the install step
-  rather than do anything dangerous, and Settings says to take the new package
-  by hand. Expected, not observed.
+- a Geode installed from the `.deb` or `.rpm`. `latest.json` names those
+  packages too, and the plugin installs one by asking for an administrator's
+  password. Nobody has seen it do that, so Settings still says to take the new
+  package by hand.
 
 The first real release is where all of that gets tested. Cut it as a draft,
 publish it, and update a previous build to it before telling anybody the
@@ -493,17 +508,24 @@ floor Geode supports, so say in the release notes that it moved.
    draft release.
 5. Download the Linux package and run it. Say, in the release notes, which
    bundles were launched and which were not.
-6. Publish the draft. Until it is published, `releases/latest/download` does
+6. Sign it, on your PC: `node scripts/sign-release.mjs vX.Y.Z`. Write the
+   release notes first, because this copies them into the update, and do it
+   before publishing: a published release nobody signed leaves every installed
+   Geode unable to check for updates. If you run the workflow again for the
+   same tag, sign again.
+7. Publish the draft. Until it is published, `releases/latest/download` does
    not resolve to it, so no installed Geode can see the update — which also
    means publishing is the moment the manifest goes live to everybody.
-7. If the updater is switched on, update a copy of the *previous* release to
+8. If the updater is switched on, update a copy of the *previous* release to
    this one before saying anywhere that the updater works. It has never been
    done.
 
-Step 1 matters more now than it used to: the version in `tauri.conf.json` is
-what goes into `latest.json`, and an installed Geode compares that against its
-own `CARGO_PKG_VERSION`. Those two disagreeing is how a release ends up either
-invisible to every existing install or offered to the build it already is.
+Step 1 matters more now than it used to: the tag is what goes into
+`latest.json`, and an installed Geode compares that against its own
+`CARGO_PKG_VERSION`. Those two disagreeing is how a release ends up offered to
+the build it already is. The signing script looks for files named after the
+tag, so it stops if `tauri.conf.json` was forgotten; nothing notices
+`Cargo.toml`.
 
 Nothing in this repository parses the workflow file — GitHub is the first
 thing that reads it, and a syntax error there surfaces as a run that never

@@ -56,9 +56,9 @@ pub const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 ///
 /// Read from the environment rather than committed, for the same reason the
 /// Microsoft client id is ([`crate::auth::default_client_id`]): the private
-/// half belongs to whoever cuts the releases and lives only as a CI secret, and
-/// a build nobody signs for should not claim to verify anything. Committing the
-/// public half would also mean rotating a key in two places instead of one.
+/// half belongs to whoever cuts the releases and lives only on their own PC,
+/// and a build nobody signs for should not claim to verify anything. Committing
+/// the public half would also mean rotating a key in two places instead of one.
 ///
 /// Absent, the feature is off end to end: no plugin, no check, no download, and
 /// Settings says so rather than offering a button that cannot work.
@@ -502,9 +502,9 @@ mod tests {
     /// a desk as well.
     ///
     /// The committed `pubkey` is empty on purpose. The real one is compiled in
-    /// from `GEODE_UPDATER_PUBKEY` and the release job writes it here for the
-    /// bundler alone; a key in the repository would be a key nobody can rotate
-    /// and a placeholder would be worse, because it would look real.
+    /// from `GEODE_UPDATER_PUBKEY`; a key in the repository would be a key
+    /// nobody can rotate and a placeholder would be worse, because it would look
+    /// real.
     #[test]
     fn the_committed_config_names_an_https_endpoint_and_no_key() {
         let config: serde_json::Value =
@@ -530,6 +530,35 @@ mod tests {
         }
     }
 
+    /// The private key is on the owner's PC so that somebody who got into the
+    /// GitHub account could not sign an update with it. One line putting it back
+    /// in the workflow undoes that without breaking anything a build would show,
+    /// and so does letting the workflow publish a manifest for files nobody has
+    /// signed.
+    #[test]
+    fn github_builds_a_release_and_cannot_sign_one() {
+        let workflow = include_str!("../../.github/workflows/build.yml");
+        assert!(
+            !workflow.contains("SIGNING_PRIVATE_KEY"),
+            "build.yml names the updater's private key again, which belongs on the owner's PC \
+             and nowhere else; scripts/sign-release.mjs is what signs"
+        );
+        assert!(
+            workflow.contains("uploadUpdaterJson: false"),
+            "build.yml lets tauri-action publish a latest.json, which would offer installed \
+             copies a release nobody has signed"
+        );
+        // What the script checks its signatures against has to be the key that
+        // was compiled in, so both come from the one secret.
+        assert_eq!(
+            workflow
+                .matches("GEODE_UPDATER_PUBKEY: ${{ secrets.TAURI_SIGNING_PUBLIC_KEY }}")
+                .count(),
+            2,
+            "build.yml no longer compiles the public key in and attaches the same one"
+        );
+    }
+
     /// `requireSignedVersion`, the signer that records one and the plugin that
     /// reads the flag have to move together, and this is the only place that
     /// can hold them to each other.
@@ -547,8 +576,8 @@ mod tests {
     /// The flag alone is not enough either, and is actively worse: against a
     /// signer that records no version every update fails instead. The Tauri
     /// CLI began writing `version:` into the signature's trusted comment in
-    /// 2.12.0, and the release job runs `npm ci`, so the lockfile is what
-    /// decides which signer cuts a release.
+    /// 2.12.0, and `scripts/sign-release.mjs` signs with the one `npm ci`
+    /// installed, so the lockfile is what decides which signer cuts a release.
     ///
     /// And a plugin too old to know the key ignores it without a word, because
     /// its config does not refuse unknown fields. `Cargo.toml` asks for any 2,
