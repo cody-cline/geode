@@ -54,8 +54,9 @@ use windows_sys::Win32::Security::Authorization::*;
 use windows_sys::Win32::Security::Isolation::*;
 use windows_sys::Win32::Security::*;
 use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ,
-    FILE_GENERIC_WRITE, READ_CONTROL, WRITE_DAC,
+    DELETE, FILE_APPEND_DATA, FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_WRITE_ATTRIBUTES,
+    FILE_WRITE_DATA, FILE_WRITE_EA, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
@@ -66,7 +67,7 @@ use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::System::SystemServices::{JOB_OBJECT_TERMINATE, SE_GROUP_ENABLED};
 use windows_sys::Win32::System::Threading::*;
 
-use super::Reach;
+use super::{joined, Fixed, Reach};
 use crate::error::{Context, Error, Result};
 
 /// The first argument of this program when it is the helper, and when it is
@@ -76,6 +77,17 @@ const RELAY: &str = "--geode-sandbox-relay";
 
 const READ: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
 const WRITE: u32 = READ | FILE_GENERIC_WRITE | DELETE;
+
+/// What it takes to put another in the place of a file or folder, and to say
+/// again who may do so.
+const MOVE: u32 = DELETE | WRITE_DAC | WRITE_OWNER;
+/// That, and every way to change what is in it.
+const CHANGE: u32 = MOVE
+    | FILE_DELETE_CHILD
+    | FILE_WRITE_DATA
+    | FILE_APPEND_DATA
+    | FILE_WRITE_EA
+    | FILE_WRITE_ATTRIBUTES;
 
 /// What a container may use besides its files, by the names Windows has for
 /// them: the internet, being reached from it, the same two for the local
@@ -97,8 +109,23 @@ struct Order {
     name: String,
     read: Vec<PathBuf>,
     write: Vec<PathBuf>,
+    fixed: Fixed,
     /// The Geode it is not to outlive.
     geode: Option<u32>,
+}
+
+impl Order {
+    /// The folders that may not be moved, and what may not be changed.
+    fn kept(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let (mut around, mut fixed) = (Vec::new(), Vec::new());
+        for folder in &self.write {
+            let (on_the_way, there) = self.fixed.within(folder);
+            let real = std::fs::canonicalize(folder).unwrap_or_default();
+            around.extend(on_the_way.iter().map(|rel| joined(&real, rel)));
+            fixed.extend(there.iter().map(|rel| joined(&real, rel)));
+        }
+        (around, fixed)
+    }
 }
 
 pub async fn unavailable() -> Option<&'static str> {
@@ -132,6 +159,7 @@ pub fn command(program: &Path, reach: &Reach) -> Command {
         name: reach.name(),
         read: reach.read.clone(),
         write: reach.write.clone(),
+        fixed: reach.fixed.clone(),
         geode: (!reach.outlives_geode).then(std::process::id),
     };
     let mut command = Command::new(std::env::current_exe().unwrap_or_else(|_| "geode.exe".into()));
@@ -197,13 +225,22 @@ fn hold(order: &Order) -> Result<u32> {
         let _turn = turn()?;
         tidy();
         in_use = event(&order.name)?;
-        remember(&order.name, &order.read)?;
+        let (around, fixed) = order.kept();
+        let given = order.read.iter().chain(&order.fixed.whole).chain(&order.fixed.jars);
+        remember(&order.name, given.chain(&around))?;
         container = profile(&order.name)?;
         for path in &order.read {
             let_in(path, container, READ)?;
         }
         for path in &order.write {
             let_in(path, container, WRITE)?;
+        }
+        for (paths, access) in [(&around, MOVE), (&fixed, CHANGE)] {
+            for path in paths {
+                List::of(path)?
+                    .change(path, container, DENY_ACCESS, access, access == CHANGE)
+                    .ctx(format!("Geode may not change who can change {}", path.display()))?;
+            }
         }
     }
     let job = job()?;
@@ -539,7 +576,7 @@ fn let_in(path: &Path, container: PSID, access: u32) -> Result<()> {
         return Ok(());
     }
     if !list.lets(container, access) {
-        return list.change(&real, container, GRANT_ACCESS, access).ctx(format!(
+        return list.change(&real, container, GRANT_ACCESS, access, true).ctx(format!(
             "Geode may not change who can open {}. If it is a Java, use the one that Geode \
              downloads",
             path.display()
@@ -603,8 +640,9 @@ impl List {
         Ok(list)
     }
 
-    /// Whether it lets `who` do all of `access`.
-    fn lets(&self, who: PSID, access: u32) -> bool {
+    /// Whether an entry about `who` is one that `is` looked for, going by its
+    /// kind, its flags and its rights.
+    fn any(&self, who: PSID, is: impl Fn(u8, u32, u32) -> bool) -> bool {
         // SAFETY: `entries` is null or came from Windows, which wrote each one
         // to be as long as its kind is.
         unsafe {
@@ -614,18 +652,33 @@ impl List {
                     return false;
                 }
                 let entry: *const ACCESS_ALLOWED_ACE = entry.cast();
-                // Zero is the kind that allows something.
-                (*entry).Header.AceType == 0
-                    && u32::from((*entry).Header.AceFlags) & INHERIT_ONLY_ACE == 0
-                    && (*entry).Mask & access == access
+                let header = (*entry).Header;
+                // Zero allows something and one forbids it, and the two look
+                // the same.
+                header.AceType <= 1
+                    && is(header.AceType, header.AceFlags.into(), (*entry).Mask)
                     && EqualSid((&raw const (*entry).SidStart).cast_mut().cast(), who) != 0
             })
         }
     }
 
-    /// The same with `who` added or taken off, put on `path` and all that is
-    /// in it.
-    fn change(&self, path: &Path, who: PSID, how: ACCESS_MODE, access: u32) -> Result<()> {
+    /// Whether it lets `who` do all of `access`.
+    fn lets(&self, who: PSID, access: u32) -> bool {
+        self.any(who, |kind, flags, rights| {
+            kind == 0 && flags & INHERIT_ONLY_ACE == 0 && rights & access == access
+        })
+    }
+
+    /// The same with `who` added or taken off, put on `path` and, with
+    /// `inside`, on all that is in it.
+    fn change(
+        &self,
+        path: &Path,
+        who: PSID,
+        how: ACCESS_MODE,
+        access: u32,
+        inside: bool,
+    ) -> Result<()> {
         // No list is everybody being let in, as on a USB stick, and one with a
         // single name on it would shut out everybody else.
         if self.entries.is_null() {
@@ -634,7 +687,7 @@ impl List {
         let entry = EXPLICIT_ACCESS_W {
             grfAccessPermissions: access,
             grfAccessMode: how,
-            grfInheritance: if path.is_dir() {
+            grfInheritance: if inside && path.is_dir() {
                 CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE
             } else {
                 NO_INHERITANCE
@@ -672,14 +725,15 @@ fn set(path: &Path, list: *const ACL) -> Result<()> {
     })
 }
 
-/// Where every container there is, and what it was let read, is written down
+/// Where every container there is, and what it was let read or kept from
+/// changing, is written down
 /// for [`tidy`], which a helper that was killed never got to.
 const MADE: &str = r"Software\Geode\Sandboxes";
 
-/// Write down that `name` is about to be let into `read`, before it is.
-fn remember(name: &str, read: &[PathBuf]) -> Result<()> {
+/// Write down that `name` is about to be on the lists of these, before it is.
+fn remember<'a>(name: &str, paths: impl Iterator<Item = &'a PathBuf>) -> Result<()> {
     let mut text = OsString::from_wide(&remembered(name));
-    for path in read.iter().filter_map(|path| std::fs::canonicalize(path).ok()) {
+    for path in paths.filter_map(|path| std::fs::canonicalize(path).ok()) {
         text.push(path);
         // No path has one of these in it.
         text.push("|");
@@ -765,8 +819,15 @@ fn tidy() {
             DeriveAppContainerSidFromAppContainerName(wide_name.as_ptr(), &mut container);
             for path in given.split(|&unit| unit == u16::from(b'|')).filter(|path| !path.is_empty()) {
                 let path = PathBuf::from(OsString::from_wide(path));
-                if let Ok(list) = List::of(&path) {
-                    let _ = list.change(&path, container, REVOKE_ACCESS, 0);
+                // And off the files in a folder, by whatever name Geode has
+                // given one since.
+                let files = std::fs::read_dir(&path).into_iter().flatten().flatten();
+                let files = files.map(|entry| entry.path()).filter(|path| path.is_file());
+                for path in files.chain([path.clone()]) {
+                    let Ok(list) = List::of(&path) else { continue };
+                    if list.any(container, |_, flags, _| flags & INHERITED_ACE == 0) {
+                        let _ = list.change(&path, container, REVOKE_ACCESS, 0, true);
+                    }
                 }
             }
             DeleteAppContainerProfile(wide_name.as_ptr());

@@ -53,6 +53,8 @@ fn main() {
         let place = Place::new();
         println!("== files");
         files(&place).await;
+        println!("== what a program is made of");
+        what_it_is_made_of(&place).await;
         println!("== other programs");
         other_programs(&place).await;
         println!("== what goes in and comes out");
@@ -218,6 +220,86 @@ async fn files(place: &Place) {
 
     #[cfg(windows)]
     assert_eq!(before, access_lists(place), "what others may open was not left as it was");
+}
+
+/// What is running may add to its own folders and not change what it was
+/// started from. Geode may, and the next one started is told anew.
+async fn what_it_is_made_of(place: &Place) {
+    let at = |path: &str| place.at("made").join(path);
+    let fixed = ["server.jar", "libraries/deep/lib.jar", "mods/a.jar", "mods/b.jar.disabled"];
+    std::fs::create_dir_all(at("libraries/deep")).unwrap();
+    std::fs::create_dir_all(at("mods/cache")).unwrap();
+    for file in fixed.iter().chain(&["mods/notes.txt", "mods/cache/c.jar", "planted.jar"]) {
+        std::fs::write(at(file), file).unwrap();
+    }
+    let open = place.reach("made");
+    let reach = open
+        .clone()
+        .fixed(at("server.jar"))
+        .fixed(at("libraries"))
+        .fixed(at("not there"))
+        .fixed_jars(at("mods"))
+        .fixed_jars(at("plugins"));
+
+    // Twice, since what the first start leaves behind is there at the second.
+    for _ in 0..2 {
+        for file in fixed {
+            assert_eq!(attempt(&reach, "read", [at(file)]).await.unwrap(), file);
+            for (what, args) in [
+                ("write", vec![at(file)]),
+                ("remove", vec![at(file)]),
+                ("rename", vec![at(file), at("elsewhere")]),
+                ("rename", vec![at("planted.jar"), at(file)]),
+            ] {
+                let went = attempt(&reach, what, &args).await;
+                assert!(went.is_err(), "it could {what} {args:?}");
+            }
+            // By another name it is still the same file.
+            let hard = at("hard");
+            if attempt(&reach, "link hard", [&at(file), &hard]).await.is_ok() {
+                let went = attempt(&reach, "write", [&hard]).await;
+                assert!(went.is_err(), "it could write to {file} through a link");
+                std::fs::remove_file(hard).unwrap();
+            }
+            assert_eq!(std::fs::read_to_string(at(file)).unwrap(), file);
+        }
+        // Nor what is around it, with something else in its place.
+        for folder in ["mods", "libraries", "libraries/deep"] {
+            let went = attempt(&reach, "rename", [at(folder), at("elsewhere")]).await;
+            assert!(went.is_err(), "it could move {folder}");
+        }
+        assert!(attempt(&reach, "write", [at("libraries/new.jar")]).await.is_err());
+
+        for file in ["mods/notes.txt", "mods/new.jar", "mods/cache/c.jar", "not there", "log"] {
+            attempt(&reach, "write", [at(file)]).await.unwrap_or_else(|e| panic!("{file}: {e}"));
+        }
+        for file in ["mods/new.jar", "not there"] {
+            std::fs::remove_file(at(file)).unwrap();
+        }
+    }
+
+    // What Geode does to its mods while it runs.
+    let mut running = within(&reach, "linger", [&at("")]).spawn().unwrap();
+    until(|| at("parent").is_file().then_some(())).await;
+    std::fs::write(at("mods/newer"), "newer").unwrap();
+    std::fs::rename(at("mods/newer"), at("mods/a.jar")).unwrap();
+    std::fs::rename(at("mods/b.jar.disabled"), at("mods/b.jar")).unwrap();
+    std::fs::remove_file(at("server.jar")).unwrap();
+    assert_eq!(std::fs::read_to_string(at("mods/a.jar")).unwrap(), "newer");
+    sandbox::kill(&mut running).unwrap();
+    running.wait().await.unwrap();
+
+    // And nothing of it is left once it is over.
+    #[cfg(windows)]
+    for path in ["mods", "mods/a.jar", "mods/b.jar", "libraries", "libraries/deep/lib.jar"] {
+        let out = std::process::Command::new("icacls").arg(at(path)).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(!said.contains("(DENY)") && !said.contains("(N)"), "{said}");
+    }
+    for file in ["mods/a.jar", "mods/b.jar", "libraries/deep/lib.jar"] {
+        attempt(&open, "write", [at(file)]).await.unwrap();
+    }
+    attempt(&open, "rename", [at("mods"), at("elsewhere")]).await.unwrap();
 }
 
 /// Who may open what was only read, and what was never handed over.

@@ -11,13 +11,17 @@
 //! program a filesystem holding only what is named here, so a path nobody
 //! thought of is a path that does not exist.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+#[cfg(windows)]
+use serde::{Deserialize, Serialize};
 #[cfg(not(target_os = "linux"))]
 use sha2::{Digest, Sha256};
 use tokio::process::{Child, Command};
 
 use crate::error::{Error, Result};
+use crate::instance::content::{is_content_file, ContentKind};
 use crate::paths::Paths;
 
 /// What a program may reach beyond the system's own files.
@@ -25,6 +29,7 @@ use crate::paths::Paths;
 pub struct Reach {
     read: Vec<PathBuf>,
     write: Vec<PathBuf>,
+    fixed: Fixed,
     /// Which everything does on a Mac.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     outlives_geode: bool,
@@ -46,6 +51,24 @@ impl Reach {
     /// Let it read and change this file or folder.
     pub fn write(mut self, path: impl Into<PathBuf>) -> Self {
         self.write.push(path.into());
+        self
+    }
+
+    /// Let it only read this file, or this folder and all that is in it, inside
+    /// a folder it may change: not write to it, move it, delete it or put
+    /// another in its place. For what a program is made of, so that whoever
+    /// breaks into one that is running is not in the next one as well.
+    ///
+    /// Nothing is said about one that is not there.
+    pub fn fixed(mut self, path: impl Into<PathBuf>) -> Self {
+        self.fixed.whole.push(path.into());
+        self
+    }
+
+    /// The same for each jar that is in this folder when the program starts.
+    /// What else is in there it may change, and it may add to it.
+    pub fn fixed_jars(mut self, folder: impl Into<PathBuf>) -> Self {
+        self.fixed.jars.push(folder.into());
         self
     }
 
@@ -153,6 +176,45 @@ impl Reach {
         }
         format!("geode.{}", hex::encode(&digest.finalize()[..16]))
     }
+}
+
+/// What may only be read of what may be changed: see [`Reach::fixed`].
+#[derive(Debug, Clone, Default)]
+#[cfg_attr(windows, derive(Serialize, Deserialize))]
+struct Fixed {
+    whole: Vec<PathBuf>,
+    jars: Vec<PathBuf>,
+}
+
+impl Fixed {
+    /// What of this is in `folder`, which may be changed, from there on: the
+    /// folders on the way, which have to stay where they are or another could
+    /// be put in their place, and then the things themselves. An outer folder
+    /// comes before what is in it, and there is no link in any of the paths.
+    fn within(&self, folder: &Path) -> (BTreeSet<PathBuf>, BTreeSet<PathBuf>) {
+        let (mut around, mut fixed) = (BTreeSet::new(), BTreeSet::new());
+        let Ok(folder) = std::fs::canonicalize(folder) else { return (around, fixed) };
+        let jars = self.jars.iter().flat_map(|dir| std::fs::read_dir(dir).into_iter().flatten());
+        let jars = jars.flatten().map(|entry| entry.path()).filter(|path| {
+            path.is_file()
+                && path.file_name().is_some_and(|name| {
+                    is_content_file(&name.to_string_lossy(), ContentKind::Mod)
+                })
+        });
+        for path in self.whole.iter().cloned().chain(jars) {
+            let Ok(real) = std::fs::canonicalize(path) else { continue };
+            let Ok(rel) = real.strip_prefix(&folder) else { continue };
+            let on_the_way = rel.ancestors().skip(1).filter(|dir| !dir.as_os_str().is_empty());
+            around.extend(on_the_way.map(Path::to_path_buf));
+            fixed.insert(rel.to_path_buf());
+        }
+        (around, fixed)
+    }
+}
+
+/// `folder/rel`, or `folder` itself when it is a file and `rel` is nothing.
+fn joined(folder: &Path, rel: &Path) -> PathBuf {
+    folder.components().chain(rel.components()).collect()
 }
 
 /// Why this computer cannot sandbox anything and what to do about it, or

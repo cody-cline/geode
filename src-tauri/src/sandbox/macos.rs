@@ -14,7 +14,7 @@ use std::path::Path;
 
 use tokio::process::Command;
 
-use super::Reach;
+use super::{joined, Reach};
 
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
@@ -110,6 +110,20 @@ pub fn command(program: &Path, reach: &Reach) -> Command {
     let temporary = std::env::temp_dir().join(&name);
     let _ = std::fs::create_dir_all(&temporary);
     allow(WRITE, &temporary);
+    // The last rule about a path is the one that counts. A path is what these
+    // are about, so the folders on the way may not get another one.
+    for folder in &reach.write {
+        let (around, fixed) = reach.fixed.within(folder);
+        let folder = std::fs::canonicalize(folder).unwrap_or_default();
+        let around = around.iter().map(|rel| ("file-write-unlink (literal", rel));
+        for (what, rel) in around.chain(fixed.iter().map(|rel| ("file-write* (subpath", rel))) {
+            let name = names.next().unwrap_or_default();
+            rules.push_str(&format!("(deny {what} (param \"{name}\")))\n"));
+            let mut parameter = OsString::from(name + "=");
+            parameter.push(joined(&folder, rel));
+            command.arg("-D").arg(parameter);
+        }
+    }
 
     // Set in there, where a caller that clears the environment does not. A Java
     // looking for a program gives up at the first folder it may not look in, so

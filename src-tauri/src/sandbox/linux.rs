@@ -1,10 +1,11 @@
+use std::collections::BTreeSet;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use tokio::process::Command;
 
-use super::Reach;
+use super::{joined, Reach};
 
 /// The parts of `/etc` a program needs to find libraries, names, time
 /// zones, fonts and certificates. Not the whole of it, which on some
@@ -154,6 +155,21 @@ fn build(program: &Path, reach: &Reach, flags: &[&str]) -> Command {
         // Fedora Silverblue.
         if let Some(real) = std::fs::canonicalize(path).ok().filter(|real| real != path) {
             command.arg(how).arg(&real).arg(&real);
+        }
+    }
+    // What may not be changed of that goes over it, and is a mount of its own,
+    // which nothing in here can move or take away. So is every folder on the
+    // way to it. Under each name its folder has, or the other would be a way
+    // around.
+    for folder in &reach.write {
+        let (around, fixed) = reach.fixed.within(folder);
+        let real = std::fs::canonicalize(folder).unwrap_or_default();
+        for (how, all) in [("--bind", around), ("--ro-bind", fixed)] {
+            for rel in &all {
+                for name in BTreeSet::from([folder, &real]) {
+                    command.arg(how).arg(joined(&real, rel)).arg(joined(name, rel));
+                }
+            }
         }
     }
     command.args(&reach.options);
