@@ -1206,13 +1206,13 @@ function SchedulesSection({ server }: { server: Server }) {
   const [saving, setSaving] = useState(false);
   const dirty = JSON.stringify(draft) !== JSON.stringify(server.schedules ?? []);
 
-  function add() {
+  function add(everyMinutes: number) {
     setDraft((was) => [
       ...was,
       {
         id: crypto.randomUUID(),
         action: { kind: "backup" },
-        everyMinutes: 360,
+        everyMinutes,
         enabled: true,
         lastRun: null,
       },
@@ -1252,18 +1252,24 @@ function SchedulesSection({ server }: { server: Server }) {
             Save
           </button>
         )}
-        <button className="btn btn-sm" onClick={add}>
+        <button className="btn btn-sm" onClick={() => add(360)}>
           <Plus size={13} />
           Add
         </button>
       </div>
 
       {draft.length === 0 ? (
-        <p className={styles.pending}>
-          Nothing scheduled. A server can back itself up on a timer, or run a
-          command — a restart warning, a broadcast, whatever you would type at
-          the console.
-        </p>
+        <>
+          <p className={styles.pending}>
+            Nothing scheduled. A backup every day is recommended: without one, a
+            world that breaks is gone. A server can also run a command on a timer
+            — a restart warning, a broadcast, whatever you would type at the
+            console.
+          </p>
+          <button className="btn btn-sm" onClick={() => add(1440)}>
+            Back up every day
+          </button>
+        </>
       ) : (
         <div className={styles.rows}>
           {draft.map((schedule) => (
