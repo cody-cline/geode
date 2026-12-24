@@ -179,7 +179,9 @@ async fn files(place: &Place) {
         assert!(kept, "it could {what} {}: {went:?}", path.display());
     }
     // Where a sandbox makes the way to a folder up, the way is all it shows.
-    for (folder, hidden) in [(place.at(""), "secret"), (home.clone(), "Documents")] {
+    let own_way = this_program().starts_with(home.join("Documents"));
+    let hidden = if own_way { "Downloads" } else { "Documents" };
+    for (folder, hidden) in [(place.at(""), "secret"), (home.clone(), hidden)] {
         let seen = attempt(&reach, "list", [&folder]).await.unwrap_or_default();
         assert!(!seen.contains(hidden), "it could look around {}: {seen}", folder.display());
     }

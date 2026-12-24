@@ -540,8 +540,8 @@ fn let_in(path: &Path, container: PSID, access: u32) -> Result<()> {
     }
     if !list.lets(container, access) {
         return list.change(&real, container, GRANT_ACCESS, access).ctx(format!(
-            "Geode may not change who can open {}. Use the Java that Geode downloads, or one in \
-             Program Files",
+            "Geode may not change who can open {}. If it is a Java, use the one that Geode \
+             downloads",
             path.display()
         ));
     }

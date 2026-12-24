@@ -228,9 +228,12 @@ pub fn could_read(file: &Path) -> bool {
 
 /// Whether the Java at `java` could be used in a sandbox. On Windows somebody
 /// else's folder cannot be opened up to one, unless it is in Program Files.
+/// Nor can the one Oracle puts first on the `PATH`, which is in there and lets
+/// in fewer than what is around it.
 pub fn could_use(java: &Path) -> bool {
     #[cfg(windows)]
-    return java.parent().and_then(Path::parent).is_some_and(system::could_let_in);
+    return system::could_let_in(java)
+        && java.parent().and_then(Path::parent).is_some_and(system::could_let_in);
     #[cfg(not(windows))]
     return java.is_file();
 }
