@@ -51,6 +51,74 @@ impl Reach {
         self
     }
 
+    /// Let it use what `folder` has links to, and `say` so about each. `who` is
+    /// what to call the program.
+    ///
+    /// Followed without a question, because making the link was the answer to
+    /// it: nothing in a sandbox can make one. Said all the same, as is the one
+    /// kind that is not followed, which is to Geode's own files or to a folder
+    /// with them in it. A server's or a game's folder is neither.
+    pub fn through_links(
+        mut self,
+        folder: &Path,
+        geode: &Path,
+        who: &str,
+        mut say: impl FnMut(String),
+    ) -> Result<Self> {
+        let geode = std::fs::canonicalize(geode)?;
+        let own = std::fs::canonicalize(folder)?;
+        // As deep as anybody puts one by hand. A map plugin alone can keep a
+        // million files further down.
+        let mut folders = vec![(own.clone(), 3)];
+        while let Some((folder, deeper)) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+                let link = entry.path();
+                if deeper > 0 && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    folders.push((link, deeper - 1));
+                    continue;
+                }
+                let Ok(text) = std::fs::read_link(&link) else { continue };
+                // One that leads nowhere leads nowhere in there as well.
+                let Ok(real) = std::fs::canonicalize(&link) else { continue };
+                if real.starts_with(&own) || real.starts_with("/usr") || real.starts_with("/dev") {
+                    continue;
+                }
+                let anothers = [("servers", "run"), ("instances", ".minecraft")].iter().any(|(all, one)| {
+                    real.strip_prefix(geode.join(all)).is_ok_and(|rest| {
+                        rest.components().nth(1).is_some_and(|dir| dir.as_os_str() == *one)
+                    })
+                });
+                let geodes = geode.starts_with(&real) || real.starts_with(&geode) && !anothers;
+                let (name, at) = (link.strip_prefix(&own).unwrap_or(&link).display(), real.display());
+                if geodes {
+                    say(format!(
+                        "{name} is a link to {at}. Geode keeps its own files there, so {who} \
+                         cannot follow it."
+                    ));
+                    continue;
+                }
+                say(format!("{name} is a link to {at}, so {who} can use that too."));
+                // By the name the link has for it, with each `..` worked out,
+                // and by its real one, which the core adds.
+                let mut named = PathBuf::new();
+                for part in folder.join(text).components() {
+                    match part {
+                        std::path::Component::ParentDir => _ = named.pop(),
+                        part => named.push(part),
+                    }
+                }
+                // A link with another link on its way can mean somewhere else
+                // once it is worked out like that, and was not looked at.
+                let same = std::fs::canonicalize(&named).is_ok_and(|at| at == real);
+                self = self.write(if same { &named } else { &real });
+                if deeper > 0 && real.is_dir() {
+                    folders.push((real, deeper - 1));
+                }
+            }
+        }
+        Ok(self)
+    }
+
     /// One more of bubblewrap's own options, after the folders above. For the
     /// game, which needs devices, and folders that are not where they seem.
     #[cfg(target_os = "linux")]
@@ -126,7 +194,7 @@ pub fn kill(child: &mut Child) -> std::io::Result<()> {
 
 /// Whether `dir` is a Java and not only a folder with a `bin` in it. A script
 /// called `java` in `~/bin` would otherwise open the whole home folder.
-fn is_java(dir: &Path) -> bool {
+pub(crate) fn is_java(dir: &Path) -> bool {
     ["lib/jvm.cfg", "lib/rt.jar", "jre/lib/rt.jar"].iter().any(|file| dir.join(file).is_file())
 }
 

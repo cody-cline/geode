@@ -128,6 +128,41 @@ library with no webview in its dependency tree at all.
   need 17, 1.20.5+ need 21).
 - **`launch/`** assembles the command line and runs the game. `launch/log.rs`
   parses Minecraft's log4j XML stream back into levelled, filterable entries.
+  On Linux the game runs in a sandbox (`launch/sandbox.rs`, over the core in
+  `sandbox/`). It can change its own `.minecraft` and a home folder of its own,
+  `instances/<id>/home`; it can read what every instance is started from; and
+  it has the graphics card, the controllers, the sound and the screen. Four
+  things are arranged differently from the obvious way, each because the
+  obvious way was a way out:
+  - *Sound* goes through `launch/sound.rs`, never straight to the sound server.
+    That server can be told to load a plug-in, and it is not in the sandbox:
+    PipeWire took any path for one as late as 1.4. PipeWire's own socket is
+    not given at all.
+  - *The screen* has another number inside than outside. X11 also listens at a
+    name that is in no folder, which `sandbox/` forbids, and a program that is
+    refused there never tries the file.
+  - *The message bus* is not there, because it starts programs for whoever
+    asks. So a stand-in `xdg-open` (`resources/game/`) hands what the game
+    wants opened to Geode, and `gamemoderun` is asked for by bubblewrap on the
+    game's behalf. Geode opens web pages, and for anything in the instance's
+    `.minecraft` that folder itself: never a file, which would run as the
+    player, and never the folder that was named, which a game could swap for a
+    file in between. One at a time, and what is asked for too soon is dropped.
+  - *An instance's variables and wrapper command* apply inside only, because an
+    imported pack can bring both. Which sockets and folders are given is
+    decided from Geode's own environment.
+
+  What it does not stop: the network, the microphone, and the session the game
+  was handed to sign in with. On an X11 desktop any program can read what is
+  typed into the others and type for them. Under Wayland the same holds only
+  among programs that still use X11, and that is every Minecraft before 26.4,
+  the first that asks for Wayland by itself. The before-launch and after-exit
+  hooks run outside: they are the player's own commands, and no pack can set
+  one. Not working in there: links in chat in 1.12.2 and older, where Java
+  asks the message bus whether there is a browser, dragging a file onto the
+  window, an input method that needs the message bus, and a `-javaagent` or any
+  other file named by a path outside the instance, unless there is a link to
+  its folder in `.minecraft`.
 - **`instance/`** owns instance CRUD and what an instance holds: `content.rs`
   (tracked content records, `Origin` for whose mod it is, `Sharing` marks),
   `jar.rs` (reading a jar for its name and which `Side` it runs on),

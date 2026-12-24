@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
 import Modal from "./Modal";
 import StatusNote from "./StatusNote";
@@ -18,12 +18,15 @@ export default function SandboxSetting({
   missing,
   allowed,
   onChange,
+  children,
 }: {
   what: "server" | "game";
   /** Why this computer cannot make a sandbox, or null when it can. */
   missing: string | null;
   allowed: boolean;
   onChange: (allowed: boolean) => void;
+  /** Anything more to say about this one. */
+  children?: ReactNode;
 }) {
   const [asking, setAsking] = useState(false);
   if (missing && !allowed) {
@@ -57,6 +60,7 @@ export default function SandboxSetting({
           </span>
         </span>
       </label>
+      {children}
       {asking && (
         <Modal
           title="Turn off the sandbox?"

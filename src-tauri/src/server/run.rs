@@ -1413,73 +1413,10 @@ async fn spawn(
 
 /// What an admin keeps somewhere else and has linked to from the server's
 /// folder, like a world on a bigger disk, is the server's too.
-///
-/// Followed without a question, because making the link was the answer to it:
-/// nothing in a sandbox can make one. Said in the console all the same, as is
-/// the one kind that is not followed, which is to Geode's own files or to a
-/// folder with them in it.
-fn reach_through_links(
-    sink: &EventSink,
-    paths: &Paths,
-    id: &str,
-    mut reach: Reach,
-) -> Result<Reach> {
-    let geode = std::fs::canonicalize(&paths.root)?;
-    let run = std::fs::canonicalize(paths.server_run(id))?;
-    // As deep as anybody puts one by hand. A map plugin alone can keep a
-    // million files further down.
-    let mut folders = vec![(run.clone(), 3)];
-    while let Some((folder, deeper)) = folders.pop() {
-        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
-            let link = entry.path();
-            if deeper > 0 && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                folders.push((link, deeper - 1));
-                continue;
-            }
-            let Ok(text) = std::fs::read_link(&link) else { continue };
-            // One that leads nowhere leads nowhere in there as well.
-            let Ok(real) = std::fs::canonicalize(&link) else { continue };
-            if real.starts_with(&run) || real.starts_with("/usr") || real.starts_with("/dev") {
-                continue;
-            }
-            let another_servers = real
-                .strip_prefix(geode.join("servers"))
-                .is_ok_and(|rest| rest.components().nth(1).is_some_and(|dir| dir.as_os_str() == "run"));
-            let geodes = geode.starts_with(&real) || real.starts_with(&geode) && !another_servers;
-            let (name, at) = (link.strip_prefix(&run).unwrap_or(&link).display(), real.display());
-            super::schedule::announce(
-                sink,
-                id,
-                if geodes {
-                    format!(
-                        "{name} is a link to {at}. Geode keeps its own files there, so this \
-                         server cannot follow it."
-                    )
-                } else {
-                    format!("{name} is a link to {at}, so this server can use that too.")
-                },
-            );
-            if !geodes {
-                // By the name the link has for it, with each `..` worked out,
-                // and by its real one, which the core adds.
-                let mut named = PathBuf::new();
-                for part in folder.join(text).components() {
-                    match part {
-                        std::path::Component::ParentDir => _ = named.pop(),
-                        part => named.push(part),
-                    }
-                }
-                // A link with another link on its way can mean somewhere else
-                // once it is worked out like that, and was not looked at.
-                let same = std::fs::canonicalize(&named).is_ok_and(|at| at == real);
-                reach = reach.write(if same { &named } else { &real });
-                if deeper > 0 && real.is_dir() {
-                    folders.push((real, deeper - 1));
-                }
-            }
-        }
-    }
-    Ok(reach)
+fn reach_through_links(sink: &EventSink, paths: &Paths, id: &str, reach: Reach) -> Result<Reach> {
+    reach.through_links(&paths.server_run(id), &paths.root, "this server", |line| {
+        super::schedule::announce(sink, id, line)
+    })
 }
 
 /// Do what an exit was judged to deserve: say so in the console, wait out the

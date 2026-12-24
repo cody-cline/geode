@@ -1,0 +1,4 @@
+#!/bin/sh
+# Nothing in Geode's sandbox can start a browser or a file manager, so a game's
+# request to open something goes to Geode, which decides whether to.
+printf '%s\n' "$1" > "$GEODE_OPEN"

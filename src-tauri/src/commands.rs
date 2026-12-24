@@ -416,6 +416,9 @@ pub struct InstanceView {
     /// needs to know where the data directory is.
     pub icon_path: Option<String>,
     pub banner_path: Option<String>,
+    /// Why this computer cannot sandbox a game, or `None` when it can, as a
+    /// server's view says for a server.
+    pub sandbox_missing: Option<&'static str>,
 }
 
 /// An uploaded image's full path, if it is still there.
@@ -437,6 +440,7 @@ async fn view(instance: Instance, state: &AppState) -> InstanceView {
         mod_count: instance::content::count(&state.paths, &instance.id, ContentKind::Mod).await,
         icon_path: media_path(&media, &instance.icon),
         banner_path: media_path(&media, &instance.banner),
+        sandbox_missing: crate::launch::sandbox_unavailable().await,
         instance,
     }
 }

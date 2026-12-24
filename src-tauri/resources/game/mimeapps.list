@@ -1,0 +1,4 @@
+[Default Applications]
+x-scheme-handler/http=geode-open.desktop
+x-scheme-handler/https=geode-open.desktop
+inode/directory=geode-open.desktop
