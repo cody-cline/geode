@@ -354,12 +354,18 @@ async fn download_runtime(
 ) -> Result<JavaInstall> {
     progress.stage(&format!("Finding Java {major}"), 1).await;
 
-    let url = format!(
-        "{api}/assets/latest/{major}/hotspot?architecture={}&image_type={image}&os={}&vendor=eclipse",
-        adoptium_arch()?,
-        adoptium_os()
-    );
-    let assets: Vec<AdoptiumAsset> = crate::net::get_json(client, &url).await?;
+    let (arch, os) = (adoptium_arch()?, adoptium_os());
+    let builds = |image: &str| {
+        format!(
+            "{api}/assets/latest/{major}/hotspot?architecture={arch}&image_type={image}&os={os}&vendor=eclipse"
+        )
+    };
+    let mut assets: Vec<AdoptiumAsset> = crate::net::get_json(client, &builds(image)).await?;
+    // Some majors only ever came out as a JDK. 16 is one, and it is the Java
+    // Minecraft 1.17 asks for. A JDK runs whatever a JRE does.
+    if assets.is_empty() && image == "jre" {
+        assets = crate::net::get_json(client, &builds("jdk")).await?;
+    }
     let asset = assets.into_iter().next().ok_or_else(|| {
         Error::msg(format!(
             "Adoptium has no Java {major} build for this system"
@@ -877,6 +883,27 @@ mod tests {
         );
     }
 
+    /// Java 16 was never published as a JRE, and Minecraft 1.17 needs it, so
+    /// neither it nor a server of it could start on a machine without one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_java_published_only_as_a_jdk_is_still_installed() {
+        let scratch = crate::paths::Scratch::new("java-jdk-only");
+        let adoptium = Adoptium::start(true, 1);
+        let got = download_runtime(
+            &crate::net::client(),
+            // The stand-in has no JRE of anything asked for under this name.
+            &format!("{}/only-jdk", adoptium.api),
+            &scratch.paths,
+            97,
+            "jre",
+            &Progress::silent("java"),
+        )
+        .await
+        .expect("the JDK does the same job");
+        assert_eq!(got.major, 97);
+    }
+
     /// Just enough of Adoptium: an answer for any major, and a tarball holding
     /// a `java` that says it is that major. No real Java is version 97, so the
     /// ones on the machine running the test cannot answer for these.
@@ -922,11 +949,14 @@ mod tests {
                         }
                         let path = request.split(' ').nth(1).unwrap_or_default();
                         let major = if path.contains("98") { 98 } else { 97 };
-                        let jdk = path.contains("jdk");
+                        let jdk = path.contains("image_type=jdk") || path.ends_with("-jdk.tar.gz");
+                        let absent = path.starts_with("/only-jdk/") && !jdk;
                         let archive = runtime_archive(major, jdk);
                         let is_archive = path.ends_with(".tar.gz");
                         let body = if is_archive {
                             archive
+                        } else if absent {
+                            b"[]".to_vec()
                         } else {
                             lookups.fetch_add(1, SeqCst);
                             let checksum = hex::encode(sha2::Sha256::digest(&archive));
