@@ -1,5 +1,5 @@
 //! Sound for a sandboxed game, less the one thing that would let it out, and
-//! less the microphone until somebody has allowed it.
+//! less the microphone where somebody has turned it off.
 //!
 //! Whoever can play a sound can also ask the sound server to load a plug-in,
 //! by the name of a file anywhere on the computer. The sound server is not in

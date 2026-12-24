@@ -458,14 +458,11 @@ pub async fn spawn(
             let line = log::LogEntry::geode(&instance.id, line, level);
             events::emit(&Some(sink.clone()), "geode://log", &line);
         };
-        // Said twice, because whoever this is about is looking at the game.
         let (window, id) = (Some(sink.clone()), instance.id.clone());
         let microphone_refused = move || {
-            let line = "Something in this game asked for the microphone and did not get it. If it \
-                        is a voice chat mod, turn the microphone on in this instance's Settings \
-                        and start the game again.";
+            let line = "Something in this game asked for the microphone, which is off in this \
+                        instance's Settings, and did not get it.";
             events::emit(&window, "geode://log", &log::LogEntry::geode(&id, line.into(), "WARN"));
-            events::emit(&window, "geode://microphone-refused", &id);
         };
         match crate::sandbox::unavailable().await {
             None => {
@@ -489,6 +486,16 @@ pub async fn spawn(
         })?;
 
     let pid = child.id().unwrap_or(0);
+    // What stands around a game is only there with a sandbox, and Windows asks
+    // about one without it by itself.
+    #[cfg(windows)]
+    if !beside.is_empty() && sink.at_a_screen() {
+        let (window, id) = (Some(sink.clone()), instance.id.clone());
+        let say = move |line| {
+            events::emit(&window, "geode://log", &log::LogEntry::geode(&id, line, "WARN"));
+        };
+        beside.spawn(crate::firewall::let_guests_in(paths.clone(), plan.java.clone(), pid, say));
+    }
     let (kill_tx, mut kill_rx) = tokio::sync::watch::channel(false);
     let started_at = std::time::Instant::now();
 

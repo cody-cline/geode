@@ -2,7 +2,7 @@
 //!
 //! Windows lets nobody in from another computer until somebody has answered its
 //! question about the program they want to reach. It never asks about one in a
-//! container, which is where a server and the pack host run (see
+//! container, which is where a server, a game and the pack host run (see
 //! `sandbox/windows.rs`): players are turned away and nobody hears of it. The
 //! answer counts for the program wherever it runs, though. So the same program
 //! listens outside a container for a moment, to nobody, and Windows asks about
@@ -13,7 +13,7 @@
 
 use std::ffi::OsStr;
 use std::net::{Ipv4Addr, TcpListener};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
@@ -25,11 +25,15 @@ use windows::Win32::System::Ole::IEnumVARIANT;
 use crate::events::EventSink;
 use crate::java::resolved;
 use crate::paths::Paths;
+use crate::sandbox::joined_at;
 use crate::server::run::ServerRegistry;
 use crate::server::{self, Server};
 
 /// How long the question is given before the host is told that nobody can join.
 const TIME_TO_ANSWER: Duration = Duration::from_secs(60);
+
+/// What Windows' question calls a Java.
+const JAVA_IS_ASKED_AS: &str = "OpenJDK Platform binary";
 
 /// A program the firewall lets nobody reach.
 struct KeptOut {
@@ -165,22 +169,56 @@ pub fn let_players_in(
             if contained {
                 ask_about_java(&paths, &java).await;
             }
-            let asked = Instant::now();
-            while asked.elapsed() < TIME_TO_ANSWER {
-                tokio::time::sleep(Duration::from_secs(2)).await;
-                match kept_out(&java, at.port()).await {
-                    Some(still) if registry.is_running(&id) => kept = still,
-                    _ => return,
-                }
+            match still_kept_out(&java, at.port(), || registry.is_running(&id)).await {
+                Some(still) => kept = still,
+                None => return,
             }
         }
         let who = "players on other computers from joining this server";
-        let line = kept.what_to_do(who, here.then_some("OpenJDK Platform binary"), &java);
+        let line = kept.what_to_do(who, here.then_some(JAVA_IS_ASKED_AS), &java);
         if !here {
             crate::ownlog::say(format!("{id}: {line}"));
         }
         server::schedule::announce(&sink, &id, line);
     });
+}
+
+/// The same for a world that is opened to LAN in the sandboxed game that
+/// `helper` holds, for as long as this is awaited. `say` is told when nobody
+/// lets them in.
+///
+/// Windows is asked nothing before there is such a world: most people never
+/// open one.
+pub async fn let_guests_in(paths: Paths, java: PathBuf, helper: u32, say: impl Fn(String)) {
+    let java = resolved(&java);
+    let port = loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        if let Some(port) = joined_at(helper).first() {
+            break *port;
+        }
+    };
+    if kept_out(&java, port).await.is_none() {
+        return;
+    }
+    ask_about_java(&paths, &java).await;
+    let open = || joined_at(helper).contains(&port);
+    if let Some(kept) = still_kept_out(&java, port, open).await {
+        let who = "players on other computers from joining your world";
+        say(kept.what_to_do(who, Some(JAVA_IS_ASKED_AS), &java));
+    }
+}
+
+/// Give somebody [`TIME_TO_ANSWER`], and say whether `java` is still kept out
+/// after it. Not when nothing is `open` any more.
+async fn still_kept_out(java: &Path, port: u16, open: impl Fn() -> bool) -> Option<KeptOut> {
+    let asked = Instant::now();
+    loop {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let kept = kept_out(java, port).await.filter(|_| open())?;
+        if asked.elapsed() >= TIME_TO_ANSWER {
+            return Some(kept);
+        }
+    }
 }
 
 /// Run `java` outside a container, for as long as one class of Geode's own

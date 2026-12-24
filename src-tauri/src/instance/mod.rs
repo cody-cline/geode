@@ -66,8 +66,8 @@ pub struct InstanceOverrides {
     #[serde(default)]
     pub allow_unsandboxed: Option<bool>,
     /// Whether the game may use the microphone from inside its sandbox, which
-    /// is what a voice chat mod is for. Off until somebody turns it on, and
-    /// like the two above never something a pack asked for.
+    /// is what a voice chat mod is for. It may until somebody says `false`, and
+    /// like the two above what is said here never came from a pack.
     #[serde(default)]
     pub allow_microphone: Option<bool>,
 }
@@ -84,14 +84,19 @@ impl InstanceOverrides {
         self.allow_unsandboxed.unwrap_or(!SANDBOXED_UNLESS_SAID)
     }
 
+    /// Whether the game may use the microphone from inside its sandbox.
+    pub fn may_record(&self) -> bool {
+        self.allow_microphone.unwrap_or(true)
+    }
+
     /// What to ask the person before these settings become `new`, or `None`
     /// when there is nothing to ask.
     ///
     /// The window shows text from strangers, so it is not taken at its word for
     /// a setting that runs a command on this computer or takes the sandbox
-    /// away or opens the microphone. The app asks in a dialog the window cannot
-    /// answer, and saves nothing without a yes. Clearing a command and turning
-    /// either of the others back asks nothing.
+    /// away. The app asks in a dialog the window cannot answer, and saves
+    /// nothing without a yes. Clearing a command and turning the sandbox back
+    /// on asks nothing.
     pub fn needs_a_yes(&self, new: &Self) -> Option<String> {
         // As `run_hook` reads one, where spaces alone are no command.
         fn hook(command: &Option<String>) -> &str {
@@ -113,13 +118,6 @@ impl InstanceOverrides {
         }
         if new.runs_free() && !self.runs_free() {
             asks.push(without_a_sandbox("game"));
-        }
-        if new.allow_microphone.unwrap_or_default() && !self.allow_microphone.unwrap_or_default() {
-            asks.push(
-                "This game could use your microphone. Every mod in it could then listen while the \
-                 game is open. Only do this for voice chat, and if you trust the mods."
-                    .into(),
-            );
         }
         (!asks.is_empty()).then(|| asks.join("\n\n"))
     }
@@ -749,11 +747,6 @@ mod tests {
         assert!(asked(&plain, &overrides("mount /mods", "", Some(false))).contains("mount /mods"));
         assert!(asked(&plain, &overrides("", "sync-saves", Some(false))).contains("sync-saves"));
         assert!(asked(&plain, &overrides("", "", Some(true))).contains("without a sandbox"));
-
-        let voice = InstanceOverrides { allow_microphone: Some(true), ..plain.clone() };
-        assert!(asked(&plain, &voice).contains("microphone"));
-        assert_eq!(voice.needs_a_yes(&voice), None);
-        assert_eq!(voice.needs_a_yes(&plain), None);
 
         // Changed, and moved from one to the other.
         let set = overrides("mount /mods", "", Some(false));

@@ -368,6 +368,9 @@ pub fn helper() {
     system::helper();
 }
 
+#[cfg(any(windows, test))]
+mod datagrams;
+
 #[cfg(target_os = "linux")]
 pub mod home;
 
@@ -382,3 +385,5 @@ mod system;
 #[cfg(windows)]
 #[path = "windows.rs"]
 mod system;
+#[cfg(windows)]
+pub use system::joined_at;

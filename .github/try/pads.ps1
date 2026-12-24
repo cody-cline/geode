@@ -5,14 +5,17 @@ $x = $bus.CreateXbox360Controller()
 try { $x.Connect(); "xbox: there" } catch { "xbox: $($_.Exception.InnerException)"; $x = $null }
 $d = $bus.CreateDualShock4Controller()
 try { $d.Connect(); "dualshock: there" } catch { "dualshock: $($_.Exception.InnerException)"; $d = $null }
+$n = 0
 while ($true) {
+  # Pressed for half a second and let go for half a second, and the stick moves.
+  $down = ($n % 10) -lt 5; $stick = if ($down) { 20000 } else { -20000 }; $n++
   if ($x) {
-    $x.SetButtonState([Nefarius.ViGEm.Client.Targets.Xbox360.Xbox360Button]::A, $true)
-    $x.SetAxisValue([Nefarius.ViGEm.Client.Targets.Xbox360.Xbox360Axis]::LeftThumbX, [int16]20000)
+    $x.SetButtonState([Nefarius.ViGEm.Client.Targets.Xbox360.Xbox360Button]::A, $down)
+    $x.SetAxisValue([Nefarius.ViGEm.Client.Targets.Xbox360.Xbox360Axis]::LeftThumbX, [int16]$stick)
   }
   if ($d) {
-    $d.SetButtonState([Nefarius.ViGEm.Client.Targets.DualShock4.DualShock4Button]::Cross, $true)
-    $d.SetAxisValue([Nefarius.ViGEm.Client.Targets.DualShock4.DualShock4Axis]::LeftThumbX, [byte]200)
+    $d.SetButtonState([Nefarius.ViGEm.Client.Targets.DualShock4.DualShock4Button]::Cross, $down)
+    $d.SetAxisValue([Nefarius.ViGEm.Client.Targets.DualShock4.DualShock4Axis]::LeftThumbX, [byte](128 + $stick / 256))
   }
   Start-Sleep -Milliseconds 100
 }

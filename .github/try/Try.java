@@ -18,6 +18,7 @@ public class Try {
                     case "glfw": glfw(); break;
                     case "sdl": sdl(); break;
                     case "hid": hid(); break;
+                    case "xinput": xinput(); break;
                     default: System.out.println("what is " + what);
                 }
             } catch (Throwable t) {
@@ -142,6 +143,21 @@ public class Try {
         int found = 0;
         for (int id = 0; id < 16; id++) {
             if (!GLFW.glfwJoystickPresent(id)) continue;
+            int changes = 0;
+            float low = 1, high = -1;
+            byte last = -1;
+            for (int i = 0; i < 60; i++) {
+                GLFW.glfwPollEvents();
+                byte now = 0;
+                ByteBuffer all = GLFW.glfwGetJoystickButtons(id);
+                for (int n = 0; all != null && n < all.limit(); n++) now |= all.get(n);
+                if (now != last) changes++;
+                last = now;
+                FloatBuffer moves = GLFW.glfwGetJoystickAxes(id);
+                if (moves != null && moves.limit() > 0) { low = Math.min(low, moves.get(0)); high = Math.max(high, moves.get(0)); }
+                Thread.sleep(50);
+            }
+            System.out.println("glfw: pad " + id + " pressed or let go " + changes + " times, moved " + low + " to " + high);
             found++;
             StringBuilder s = new StringBuilder("glfw: pad " + id + " " + GLFW.glfwGetJoystickName(id)
                     + " guid " + GLFW.glfwGetJoystickGUID(id) + " gamepad " + GLFW.glfwJoystickIsGamepad(id) + " pressed");
@@ -182,7 +198,20 @@ public class Try {
             if (j == 0) {
                 s.append(' ').append(SDLError.SDL_GetError());
             } else {
-                s.append(" pressed");
+                int changes = 0, low = 32767, high = -32768;
+                boolean last = false;
+                for (int i = 0; i < 60; i++) {
+                    if (window != 0) GLFW.glfwPollEvents();
+                    SDLGamepad.SDL_UpdateGamepads();
+                    boolean now = false;
+                    for (int n = 0; n < SDLJoystick.SDL_GetNumJoystickButtons(j); n++) now |= SDLJoystick.SDL_GetJoystickButton(j, n);
+                    if (now != last) changes++;
+                    last = now;
+                    low = Math.min(low, SDLJoystick.SDL_GetJoystickAxis(j, 0));
+                    high = Math.max(high, SDLJoystick.SDL_GetJoystickAxis(j, 0));
+                    Thread.sleep(50);
+                }
+                s.append(" PRESSED OR LET GO " + changes + " times, MOVED " + low + " to " + high + " pressed");
                 for (int i = 0; i < SDLJoystick.SDL_GetNumJoystickButtons(j); i++) if (SDLJoystick.SDL_GetJoystickButton(j, i)) s.append(' ').append(i);
                 s.append(" axes");
                 for (int i = 0; i < SDLJoystick.SDL_GetNumJoystickAxes(j); i++) s.append(' ').append(SDLJoystick.SDL_GetJoystickAxis(j, i));
@@ -210,5 +239,25 @@ public class Try {
             long d = SDLHIDAPI.SDL_hid_open_path(path);
             System.out.println("hid: by its path " + path + " " + (d != 0 ? "OPENED" : "refused: " + SDLError.SDL_GetError()));
         }
+    }
+
+    /** What GLFW asks, over time. */
+    static void xinput() throws Exception {
+        org.lwjgl.system.SharedLibrary x = org.lwjgl.system.Library.loadNative(Try.class, "", "xinput1_4");
+        long capabilities = x.getFunctionAddress("XInputGetCapabilities"), state = x.getFunctionAddress("XInputGetState");
+        ByteBuffer b = org.lwjgl.system.MemoryUtil.memCalloc(64);
+        long at = org.lwjgl.system.MemoryUtil.memAddress(b), start = System.nanoTime();
+        String last = "";
+        while (System.nanoTime() - start < 6_000_000_000L) {
+            StringBuilder s = new StringBuilder();
+            for (int i = 0; i < 4; i++) {
+                int c = org.lwjgl.system.JNI.callPI(i, 0, at, capabilities);
+                int g = org.lwjgl.system.JNI.callPI(i, at, state);
+                s.append(" [").append(c).append(' ').append(g).append(g == 0 ? " buttons " + Integer.toHexString(b.getShort(4)) + " x " + b.getShort(8) : "").append(']');
+            }
+            if (!last.equals(last = s.toString())) System.out.println("xinput: " + (System.nanoTime() - start) / 1_000_000 + " ms" + s);
+            rest();
+        }
+        System.out.println("xinput: RESULT in front " + focused());
     }
 }

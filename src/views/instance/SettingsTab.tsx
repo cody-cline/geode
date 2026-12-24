@@ -638,8 +638,8 @@ export default function SettingsTab({ instance }: { instance: Instance }) {
             onChange={(allowed) =>
               set("allowUnsandboxed", allowed || (instance.sandboxIsNew ? false : null))
             }
-            microphone={overrides.allowMicrophone ?? false}
-            onMicrophone={(allowed) => set("allowMicrophone", allowed || null)}
+            microphone={overrides.allowMicrophone ?? true}
+            onMicrophone={(allowed) => set("allowMicrophone", allowed ? null : false)}
           />
         </section>
 

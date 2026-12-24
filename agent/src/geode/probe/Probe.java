@@ -6,6 +6,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
+import java.net.DatagramSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -129,7 +130,7 @@ public final class Probe {
         if (asked.contains(PLAYING) && hookOnBootstrap(inst)) {
             inst.addTransformer(new Playing(), true);
             try {
-                inst.retransformClasses(ProcessBuilder.class);
+                inst.retransformClasses(ProcessBuilder.class, DatagramSocket.class);
             } catch (Throwable t) {
                 moan("could not have what the game opens go to Geode", t);
             }
@@ -375,6 +376,8 @@ public final class Probe {
                                 ProtectionDomain domain, byte[] bytes) {
             try {
                 return name != null && (name.equals("java/lang/ProcessBuilder")
+                        || name.equals("java/net/DatagramSocket")
+                        || name.equals("sun/nio/ch/DatagramChannelImpl")
                         || name.equals("java/awt/Desktop")
                         || name.equals("org/lwjgl/sdl/SDLMisc")
                         || name.equals("io/netty/channel/socket/nio/NioSocketChannel"))
@@ -398,6 +401,19 @@ public final class Probe {
     /** The one that every Minecraft since 1.7 connects to a server with. */
     private static final String CONNECTS =
             "doConnect(Ljava/net/SocketAddress;Ljava/net/SocketAddress;)Z";
+
+    /** What sends a datagram or says where to, and which argument that is. */
+    private static final Map<String, Integer> SENDS = new HashMap<String, Integer>();
+
+    private static final String PACKET = "Ljava/net/DatagramPacket;";
+    private static final String ADDRESS = "Ljava/net/SocketAddress;";
+
+    static {
+        SENDS.put("send(" + PACKET + ")V", 1);
+        SENDS.put("connect(" + ADDRESS + ")V", 1);
+        SENDS.put("send(Ljava/nio/ByteBuffer;" + ADDRESS + ")I", 2);
+        SENDS.put("connect(" + ADDRESS + ")Ljava/nio/channels/DatagramChannel;", 1);
+    }
 
     private static byte[] sentOutside(byte[] bytes) {
         ClassReader reader = new ClassReader(bytes);
@@ -434,9 +450,26 @@ public final class Probe {
                             super.visitFieldInsn(Opcodes.PUTFIELD, builder, "command", list);
                         } else if (method.equals(CONNECTS)) {
                             super.visitVarInsn(Opcodes.ALOAD, 1);
-                            outside(mv, "reached", "(Ljava/net/SocketAddress;)Ljava/net/SocketAddress;");
+                            outside(mv, "reached", "(" + ADDRESS + ")" + ADDRESS);
                             super.visitVarInsn(Opcodes.ASTORE, 1);
+                        } else if (SENDS.containsKey(method)) {
+                            String what = method.contains(PACKET) ? PACKET : ADDRESS;
+                            super.visitVarInsn(Opcodes.ALOAD, SENDS.get(method));
+                            outside(mv, "sent", "(" + what + ")" + what);
+                            super.visitVarInsn(Opcodes.ASTORE, SENDS.get(method));
                         }
+                    }
+
+                    @Override
+                    public void visitInsn(int opcode) {
+                        if (opcode == Opcodes.RETURN && method.equals("receive(" + PACKET + ")V")) {
+                            super.visitVarInsn(Opcodes.ALOAD, 1);
+                            outside(mv, "received", "(" + PACKET + ")V");
+                        } else if (opcode == Opcodes.ARETURN
+                                && method.equals("receive(Ljava/nio/ByteBuffer;)" + ADDRESS)) {
+                            outside(mv, "received", "(" + ADDRESS + ")" + ADDRESS);
+                        }
+                        super.visitInsn(opcode);
                     }
                 };
             }

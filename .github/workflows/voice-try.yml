@@ -38,6 +38,9 @@ jobs:
       - uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925
         if: ${{ !cancelled() }}
         continue-on-error: true
+      - name: no way out
+        if: ${{ !cancelled() }}
+        run: cargo test --no-default-features --test sandbox -- --test-threads=1 --nocapture
       - name: devices
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -58,6 +61,8 @@ jobs:
           key: voicetry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: voicetry-${{ runner.os }}-${{ runner.arch }}-
       - run: cargo test --no-default-features --test voice_try --test sandbox --no-run
+      - run: cargo test --no-default-features --test sandbox -- --test-threads=1 --nocapture
+        if: ${{ !cancelled() }}
       - uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925
         continue-on-error: true
       - run: ../.github/try/devices.sh

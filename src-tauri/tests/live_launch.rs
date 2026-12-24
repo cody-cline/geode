@@ -598,22 +598,21 @@ async fn a_game_gets_the_microphone_only_when_it_may() {
         let id = instance.id.clone();
         let playing = Playing { games, id, pid, since: Instant::now(), heard, _screen: None };
         playing.until(&["played again"]).await;
-        let asked = playing.heard.topics().iter().filter(|topic| *topic == "geode://microphone-refused").count();
-        said.push((allowed, playing.lines(), asked));
+        said.push((allowed, playing.lines()));
     }
     std::env::remove_var("PULSE_SERVER");
     drop(sound.stdin.take());
     let _ = sound.wait().await;
     let _ = std::fs::remove_dir_all(&dir);
 
-    for (allowed, lines, asked) in said {
+    for (allowed, lines) in said {
         println!("== allowed: {allowed:?}\n{}", lines.join("\n"));
         let has = |line: &str| lines.iter().any(|one| one == line);
         assert!(has("played") && has("played again"), "it cannot play");
-        let may = allowed == Some(true);
+        let may = allowed != Some(false);
         assert_eq!(has("recorded 1000"), may);
         assert_eq!(has("recorded 0"), !may);
-        assert_eq!(asked, usize::from(!may), "how often somebody is told");
-        assert_eq!(lines.iter().any(|line| line.contains("asked for the microphone")), !may);
+        let told = lines.iter().filter(|line| line.contains("asked for the microphone")).count();
+        assert_eq!(told, usize::from(!may), "how often the log says so");
     }
 }

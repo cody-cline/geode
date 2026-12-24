@@ -15,7 +15,7 @@ foreach ($one in 'lwjgl', 'lwjgl-openal', 'lwjgl-glfw', 'lwjgl-sdl') {
     Invoke-WebRequest "https://repo1.maven.org/maven2/org/lwjgl/$one/3.4.3/$one-3.4.3$kind.jar" -OutFile "$lib\$one$kind.jar"
   }
 }
-& C:\try\jdk\bin\javac.exe -cp "$lib\*" -d $lib ..\.github\try\Try.java
+& C:\try\jdk\bin\javac.exe -cp "$lib\*" -d $lib ..\.github\try\Try.java ..\.github\try\Udp.java
 $cp = "$lib;" + ((Get-ChildItem $lib -Filter *.jar).FullName -join ';')
 Copy-Item (Get-ChildItem target\debug -Recurse -Filter voice_try-*.exe | Sort-Object LastWriteTime | Select-Object -Last 1).FullName C:\try\voice_try.exe
 $exe = 'C:\try\voice_try.exe'
@@ -66,23 +66,31 @@ foreach ($kind in '{4d1e55b2-f16f-11cf-88cb-001111000030}', '{ec87f1e3-c13b-4100
 }
 # Clicks on the window of whoever is being tried, as a player does.
 $click = Start-Process pwsh -ArgumentList '-Command', '. D:\a\geode\geode\.github\try\click.ps1' -PassThru -WindowStyle Hidden
-Try-It free - @('glfw', 'glfw', 'sdl')
-Try-It boxed - @('glfw', 'glfw', 'sdl')
-foreach ($hint in 'WGI', 'GAMEINPUT', 'RAWINPUT') {
-  "==== with SDL told to use $hint"
-  Set-Item "env:SDL_JOYSTICK_$hint" 1
-  Try-It free - @(, 'sdl')
-  Try-It boxed - @(, 'sdl')
-  Remove-Item "env:SDL_JOYSTICK_$hint"
-}
-"==== without XInput, told to use WGI"
-$env:SDL_XINPUT_ENABLED = '0'; $env:SDL_JOYSTICK_WGI = '1'; $env:SDL_JOYSTICK_RAWINPUT = '0'; $env:SDL_JOYSTICK_HIDAPI = '0'; $env:SDL_JOYSTICK_DIRECTINPUT = '0'
+"==== one after another in one program"
+Try-It free - @('glfw', 'xinput')
+Try-It boxed - @('glfw', 'xinput')
+"==== the other way round"
+Try-It boxed - @('xinput', 'glfw')
+"==== who else hears"
+Try-It server - @('javax', 'openal')
+"==== datagrams to and from a server on this computer"
+$echo = Start-Job { $u = [Net.Sockets.UdpClient]::new([Net.IPEndPoint]::new([Net.IPAddress]::Any, 24454)); while ($true) { $w = [Net.IPEndPoint]::new(0, 0); $d = $u.Receive([ref]$w); $b = [Text.Encoding]::ASCII.GetBytes('outside ') + $d; [void]$u.Send($b, $b.Length, $w) } }
+Start-Sleep 3
+Set-Content C:\try\lib\udp.txt "-cp `"$($cp -replace '\\', '/')`" Udp 24454"
+foreach ($i in 1..3) { "-- boxed $i"; & $exe boxed - $java $lib C:\try\own '@C:\try\lib\udp.txt' 2>&1 | ForEach-Object { "$_" } }
+"-- free"; & $exe free - $java $lib C:\try\own '@C:\try\lib\udp.txt' 2>&1 | ForEach-Object { "$_" }
+Stop-Job $echo
+"==== SDL as it is"
 Try-It free - @(, 'sdl')
 Try-It boxed - @(, 'sdl')
-Remove-Item env:SDL_XINPUT_ENABLED, env:SDL_JOYSTICK_WGI, env:SDL_JOYSTICK_RAWINPUT, env:SDL_JOYSTICK_HIDAPI, env:SDL_JOYSTICK_DIRECTINPUT
-Try-Plain boxed - @('glfw', 'sdl')
-$extra = ''
-Try-Plain free - @('openal', 'javax')
-Try-Plain boxed - @('openal', 'javax')
+"==== SDL told of WGI"
+$env:SDL_JOYSTICK_WGI = '1'
+Try-It boxed - @(, 'sdl')
+"==== SDL told of WGI and not XInput"
+$env:SDL_XINPUT_ENABLED = '0'
+Try-It free - @(, 'sdl')
+Try-It boxed - @(, 'sdl')
+Try-Plain boxed - @('sdl')
+Remove-Item env:SDL_XINPUT_ENABLED, env:SDL_JOYSTICK_WGI
 Stop-Process -Id $pads.Id, $tone.Id, $click.Id -Force -ErrorAction SilentlyContinue
 exit 0
