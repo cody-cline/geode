@@ -582,14 +582,14 @@ pub(super) fn listen(port: u16) -> std::io::Result<std::net::TcpListener> {
     }
 }
 
-/// Refuse if something already holds the IPv4 wildcard on this port.
+/// Refuse if something already holds this address and port.
 ///
-/// Only Linux treats a dual-stack `[::]` bind as clashing with a socket
-/// already on `0.0.0.0`. macOS and Windows both bind it happily — measured on
-/// the runners, with and without `SO_REUSEADDR`, so it is the dual-stack rule
-/// rather than that option. Without this, sharing on those two comes up
-/// believing it owns a port whose IPv4 players are all reaching something
-/// else, and reports itself as listening while it does.
+/// `listen` asks about the IPv4 wildcard. Only Linux treats a dual-stack `[::]`
+/// bind as clashing with a socket already on `0.0.0.0`. macOS and Windows both
+/// bind it happily — measured on the runners, with and without `SO_REUSEADDR`,
+/// so it is the dual-stack rule rather than that option. Without this, sharing
+/// on those two comes up believing it owns a port whose IPv4 players are all
+/// reaching something else, and reports itself as listening while it does.
 ///
 /// The IPv4 wildcard refuses correctly on all three, so it is what gets asked.
 /// Asked with the same `SO_REUSEADDR` the real bind uses, or a port whose last
@@ -598,18 +598,19 @@ pub(super) fn listen(port: u16) -> std::io::Result<std::net::TcpListener> {
 /// the dual-stack socket below is what actually serves. A port taken in the
 /// moment between the two is the same race `bound` already has with the rest
 /// of the machine, and it narrows a real failure to a rare one.
-fn already_taken(v4: SocketAddr) -> std::io::Result<()> {
+pub(crate) fn already_taken(at: SocketAddr) -> std::io::Result<()> {
     // Port 0 is a fresh port each time, so there is nothing it could clash
     // with and the answer would be about a different port anyway.
-    if v4.port() == 0 {
+    if at.port() == 0 {
         return Ok(());
     }
-    let probe = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
+    let probe = Socket::new(Domain::for_address(at), Type::STREAM, Some(Protocol::TCP))?;
     #[cfg(not(windows))]
     probe.set_reuse_address(true)?;
-    probe.bind(&v4.into())?;
-    // Listened on as well as bound, because that is the pair the platforms
-    // were measured as refusing; a bind alone was never checked.
+    probe.bind(&at.into())?;
+    // Not on Windows, whose firewall asks about any program that listens for
+    // other computers, and where a bind alone is refused as well.
+    #[cfg(not(windows))]
     probe.listen(1)?;
     Ok(())
 }

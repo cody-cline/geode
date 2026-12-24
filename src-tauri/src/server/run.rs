@@ -1010,11 +1010,10 @@ async fn refuse_if_the_port_is_taken(paths: &Paths, server: &super::Server) -> R
     let Some(address) = super::properties::game_socket(paths, &server.id).await else {
         return Ok(());
     };
-    // `TcpListener::bind` sets `SO_REUSEADDR`, so a socket merely sitting in
-    // TIME_WAIT from this server's own last run does not read as taken —
-    // which matters, because stopping and starting again is when that is most
-    // likely.
-    if std::net::TcpListener::bind(address).is_ok() {
+    // A socket merely sitting in TIME_WAIT from this server's own last run does
+    // not read as taken — which matters, because stopping and starting again is
+    // when that is most likely.
+    if crate::share::host::already_taken(address).is_ok() {
         return Ok(());
     }
 
