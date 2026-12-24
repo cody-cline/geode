@@ -40,6 +40,7 @@ pub mod providers;
 /// The `geoded` hosts this app can send a server to, or bring one back from.
 pub mod remote;
 pub mod rt;
+pub mod sandbox;
 pub mod server;
 pub mod settings;
 pub mod share;

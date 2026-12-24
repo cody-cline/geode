@@ -37,8 +37,8 @@
     "shortDescription": "Minecraft launcher and mod manager",
     "longDescription": "Geode is a fast, native Minecraft launcher with first-class Modrinth and CurseForge mod management.",
     "linux": {
-      "deb": { "desktopTemplate": "geode.desktop.hbs" },
-      "rpm": { "desktopTemplate": "geode.desktop.hbs" }
+      "deb": { "desktopTemplate": "geode.desktop.hbs", "depends": ["bubblewrap"] },
+      "rpm": { "desktopTemplate": "geode.desktop.hbs", "depends": ["bubblewrap"] }
     }
   },
   "plugins": {
