@@ -26,6 +26,8 @@ pub mod diagnostics;
 pub mod desktop;
 pub mod error;
 pub mod events;
+#[cfg(windows)]
+pub mod firewall;
 pub mod install;
 pub mod instance;
 pub mod java;

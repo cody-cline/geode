@@ -23,6 +23,10 @@ impl Events for Desktop {
         // that, and a job in flight should finish rather than unwind.
         let _ = self.0.emit(topic, payload);
     }
+
+    fn at_a_screen(&self) -> bool {
+        true
+    }
 }
 
 /// Wrap an app handle so the library can report to it.

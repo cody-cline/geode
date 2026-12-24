@@ -55,7 +55,7 @@ use windows_sys::Win32::Security::Isolation::*;
 use windows_sys::Win32::Security::*;
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ,
-    FILE_GENERIC_WRITE, READ_CONTROL, WRITE_DAC,
+    FILE_GENERIC_WRITE, FILE_WRITE_DATA, READ_CONTROL, WRITE_DAC,
 };
 use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
@@ -562,6 +562,24 @@ pub fn could_let_in(path: &Path) -> bool {
                 .is_ok()
 }
 
+/// Whether any container may write to `path`, or could have before now: its
+/// name stays on the list. See [`tidy`].
+pub fn could_change(path: &Path) -> bool {
+    let Ok(list) = std::fs::canonicalize(path).map_err(Error::from).and_then(|real| List::of(&real))
+    else {
+        return true;
+    };
+    // With no list there is nothing that says it could not.
+    list.entries.is_null()
+        || list.any(|entry, who| {
+            // SAFETY: a SID, which is what `any` hands over.
+            let by = unsafe { (*GetSidIdentifierAuthority(who)).Value };
+            // What every name for a container or for what one is capable of
+            // begins with.
+            by == SECURITY_APP_PACKAGE_AUTHORITY.Value && entry.Mask & FILE_WRITE_DATA != 0
+        })
+}
+
 /// Let `container` do what `access` says with `path` and everything in it.
 fn let_in(path: &Path, container: PSID, access: u32) -> Result<()> {
     let real = std::fs::canonicalize(path).ctx(format!("looking for {}", path.display()))?;
@@ -693,6 +711,15 @@ impl List {
 
     /// Whether it lets `who` do all of `access`.
     fn lets(&self, who: PSID, access: u32) -> bool {
+        self.any(|entry, whose| {
+            // SAFETY: two SIDs.
+            entry.Mask & access == access && unsafe { EqualSid(whose, who) } != 0
+        })
+    }
+
+    /// Whether `fits` says so of any entry that lets somebody do something
+    /// here, and of who that is.
+    fn any(&self, fits: impl Fn(&ACCESS_ALLOWED_ACE, PSID) -> bool) -> bool {
         // SAFETY: `entries` is null or came from Windows, which wrote each one
         // to be as long as its kind is.
         unsafe {
@@ -705,8 +732,7 @@ impl List {
                 // Zero is the kind that allows something.
                 (*entry).Header.AceType == 0
                     && u32::from((*entry).Header.AceFlags) & INHERIT_ONLY_ACE == 0
-                    && (*entry).Mask & access == access
-                    && EqualSid((&raw const (*entry).SidStart).cast_mut().cast(), who) != 0
+                    && fits(&*entry, (&raw const (*entry).SidStart).cast_mut().cast())
             })
         }
     }

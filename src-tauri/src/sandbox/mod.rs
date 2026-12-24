@@ -301,6 +301,13 @@ pub fn could_use(java: &Path) -> bool {
     return java.is_file();
 }
 
+/// Whether something in a sandbox could have changed `path`, so that running it
+/// outside one would let that out.
+#[cfg(windows)]
+pub fn could_change(path: &Path) -> bool {
+    system::could_change(path)
+}
+
 /// Kill what runs inside a sandbox, and leave what stands around it to end by
 /// itself. Then waiting for `child` is waiting for all of it, and a server that
 /// is over no longer holds its port or its world.

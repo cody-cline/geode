@@ -154,7 +154,7 @@ pub async fn forget(paths: &Paths, id: &str) {
 }
 
 /// Write the agent out if it is missing or stale, and prove it is usable.
-async fn ensure(paths: &Paths) -> Option<PathBuf> {
+pub(crate) async fn ensure(paths: &Paths) -> Option<PathBuf> {
     let jar = agent_jar(paths);
     // Servers starting together all come through here, and Windows will not
     // rename over a jar while another of them is reading it.

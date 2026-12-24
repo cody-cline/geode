@@ -173,6 +173,13 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_SystemServices",
     "Win32_System_Threading",
 ] }
+# What Windows' firewall lets in, which is only told through COM: `firewall.rs`.
+# At the version `sysinfo` builds anyway.
+windows = { version = "0.57", features = [
+    "Win32_NetworkManagement_WindowsFirewall",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+] }
 
 [dev-dependencies]
 # A fake UPnP gateway, so port mapping is tested without touching a real router.

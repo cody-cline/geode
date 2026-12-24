@@ -16,12 +16,19 @@ use std::sync::Arc;
 
 /// Somewhere for an event to go.
 ///
-/// Deliberately one method taking already-serialised JSON. The alternative — a
-/// method per event kind — would put every event type in this file and mean
-/// touching it to add one, which is how an abstraction becomes a bottleneck.
+/// Deliberately one method for all of them, taking already-serialised JSON. The
+/// alternative — a method per event kind — would put every event type in this
+/// file and mean touching it to add one, which is how an abstraction becomes a
+/// bottleneck.
 pub trait Events: Send + Sync + 'static {
     /// `topic` is the event name, e.g. `geode://progress`.
     fn emit(&self, topic: &str, payload: serde_json::Value);
+
+    /// Whether somebody is at the screen of this computer, who can answer what
+    /// its own system asks. Nobody is at a host's.
+    fn at_a_screen(&self) -> bool {
+        false
+    }
 }
 
 pub type EventSink = Arc<dyn Events>;

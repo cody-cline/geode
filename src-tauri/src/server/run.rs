@@ -1395,6 +1395,11 @@ async fn spawn(
             console: console_tx,
         },
     );
+    // Not again for one that comes back by itself.
+    #[cfg(windows)]
+    if restarts == 0 {
+        crate::firewall::let_players_in(sink, paths, registry, server, &java, sandboxed);
+    }
 
     let sink_for_wait = sink.clone();
     let paths_for_wait = paths.clone();

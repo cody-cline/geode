@@ -220,7 +220,12 @@ async fn files(place: &Place) {
     attempt(&reach, "write", ["temporary"]).await.unwrap();
 
     #[cfg(windows)]
-    assert_eq!(before, access_lists(place), "what others may open was not left as it was");
+    {
+        assert_eq!(before, access_lists(place), "what others may open was not left as it was");
+        assert!(sandbox::could_change(&place.at("own")));
+        assert!(!sandbox::could_change(&place.at("shared")));
+        assert!(!sandbox::could_change(Path::new(r"C:\Windows\System32\cmd.exe")));
+    }
 }
 
 /// What is running may add to its own folders and not change what it was
@@ -739,6 +744,11 @@ impl Events for Console {
                 std::process::exit(1);
             }
         }
+    }
+
+    // So that Windows asks about a server that stays, as it does in the app.
+    fn at_a_screen(&self) -> bool {
+        true
     }
 }
 
