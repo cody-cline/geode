@@ -32,8 +32,22 @@ static void modules(const char *when) {
   printf("  loaded %s: %s\n", when, out.c_str());
 }
 static BOOL CALLBACK Found(LPCDIDEVICEINSTANCEW d, void *n) { printf("  directinput: %ls\n", d->tszProductName); ++*(int *)n; return DIENUM_CONTINUE; }
-int main() {
+// With no window, while another program has the one in front.
+static int back() {
+  init_apartment(apartment_type::multi_threaded);
+  WNDCLASSW c{}; c.lpfnWndProc = Proc; c.lpszClassName = L"back"; c.hInstance = GetModuleHandleW(0); RegisterClassW(&c);
+  HWND w = CreateWindowW(L"back", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, 0, c.hInstance, 0);
+  RAWINPUTDEVICE want[2] = {{1, 5, RIDEV_INPUTSINK | RIDEV_DEVNOTIFY, w}, {1, 4, RIDEV_INPUTSINK | RIDEV_DEVNOTIFY, w}}; printf("registered %d", RegisterRawInputDevices(want, 2, sizeof(RAWINPUTDEVICE))); pump(3000);
+  printf(", heard of %zu devices", heard.size()); for (auto &h : heard) printf(", %d times", h.second); printf("\n");
+  wchar_t name[200] = L""; GetWindowTextW(GetForegroundWindow(), name, 200); printf("in front is %ls\n", name);
+  Gamepad::GamepadAdded([](auto &&, Gamepad const &) { printf("  a gamepad was added\n"); }); pump(4000);
+  printf("gaming input: %u, gamepads %u\n", RawGameController::RawGameControllers().Size(), Gamepad::Gamepads().Size());
+  for (auto g : Gamepad::Gamepads()) { double low = 9, high = -9; for (int i = 0; i < 60; i++) { auto r = g.GetCurrentReading(); low = std::min(low, r.LeftThumbstickX); high = std::max(high, r.LeftThumbstickX); pump(50); } printf("  moved %.2f to %.2f\n", low, high); }
+  return 0;
+}
+int main(int argc, char **) {
   setvbuf(stdout, 0, _IONBF, 0);
+  if (argc > 1) return back();
   init_apartment(apartment_type::multi_threaded);
   WNDCLASSW c{}; c.lpfnWndProc = Proc; c.lpszClassName = L"pads"; c.hInstance = GetModuleHandleW(0); RegisterClassW(&c);
   HWND w = CreateWindowW(L"pads", L"try", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 50, 50, 600, 400, 0, 0, c.hInstance, 0);

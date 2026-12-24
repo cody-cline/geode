@@ -65,20 +65,16 @@ $click = Start-Process pwsh -ArgumentList '-Command', '. D:\a\geode\geode\.githu
 if ($Only -eq 'dualshock') {
   $vs = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -latest -property installationPath
   cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && cl /nologo /std:c++20 /EHsc /O1 /MT /Fo:C:\try\ /Fe:C:\try\lib\pads.exe ..\.github\try\pads.cpp windowsapp.lib user32.lib hid.lib cfgmgr32.lib dinput8.lib dxguid.lib psapi.lib" 2>&1 | Select-Object -Last 8
-  foreach ($how in 'free', 'boxed') {
-    $from = Get-Date; "######## $how"; & $exe $how - C:\try\lib\pads.exe $lib C:\try\own 2>&1 | ForEach-Object { "$_" }
-    foreach ($log in 'System', 'Application') { Get-WinEvent -FilterHashtable @{ LogName = $log; StartTime = $from } -ErrorAction SilentlyContinue | Select-Object -First 12 | ForEach-Object { "event $($_.ProviderName) $($_.Id): $($_.Message -replace '\s+', ' ')" } }
-  }
-  # And without the service that 2022 has not got.
-  if (Get-Service GameInputSvc -ErrorAction SilentlyContinue) {
-    Stop-Service GameInputSvc -Force -ErrorAction Continue; Set-Service GameInputSvc -StartupType Disabled -ErrorAction Continue
-    Get-Process GameInputSvc -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 3
-    Get-Service GameInputSvc | Format-Table Name, Status, StartType | Out-String
-    foreach ($how in 'free', 'boxed') { "######## $how, without the service"; & $exe $how - C:\try\lib\pads.exe $lib C:\try\own 2>&1 | ForEach-Object { "$_" } }
-    Set-Service GameInputSvc -StartupType Manual; Start-Sleep 2
-    "######## boxed, with it again"; & $exe boxed - C:\try\lib\pads.exe $lib C:\try\own 2>&1 | ForEach-Object { "$_" }
-  }
-  Get-ChildItem HKLM:\SOFTWARE\Classes\CLSID -ErrorAction SilentlyContinue | Where-Object { "$($_.GetValue(''))" -match 'force ?feedback|ffbroker|Gaming.?Input|GameInput' } | ForEach-Object { "$($_.PSChildName) $($_.GetValue('')) app $($_.GetValue('AppID'))"; $a = $_.GetValue('AppID'); if ($a) { $k = Get-Item "HKLM:\SOFTWARE\Classes\AppID\$a"; foreach ($v in $k.GetValueNames()) { $b = $k.GetValue($v); if ($b -is [byte[]]) { $b = ([Security.AccessControl.RawSecurityDescriptor]::new($b, 0)).GetSddlForm('All') }; "    $v = $b" } } }
+  "######## with no window, and another in front"
+  $front = Start-Process C:\try\lib\pads.exe -PassThru -RedirectStandardOutput C:\try\front.txt; Start-Sleep 5
+  & C:\try\lib\pads.exe back; $front.WaitForExit(60000) | Out-Null
+  "######## SDL and a joystick that is not there"
+  Invoke-WebRequest https://repo1.maven.org/maven2/net/java/dev/jna/jna/5.14.0/jna-5.14.0.jar -OutFile "$lib\jna.jar"
+  Invoke-WebRequest https://cdn.modrinth.com/data/DOUdJVEm/versions/y9bu5RxH/controlify-3.0.1%2Blts%2B1.21.1-fabric.jar -OutFile C:\try\c3.zip
+  Invoke-WebRequest https://cdn.modrinth.com/data/DOUdJVEm/versions/1u3hz6Zk/controlify-4.1.0%2Bmc26.4-universal.jar -OutFile C:\try\c4.zip
+  foreach ($one in 'c3', 'c4') { Expand-Archive "C:\try\$one.zip" "C:\try\$one"; Copy-Item "C:\try\$one\win32-x86-64\SDL3.dll" "$lib\$one.dll" }
+  & C:\try\jdk\bin\javac.exe -cp "$lib\jna.jar" -d $lib ..\.github\try\virt\Virt.java
+  foreach ($how in 'free', 'boxed') { "-- $how"; & $exe $how - $java $lib C:\try\own -cp "$lib;$lib\jna.jar" Virt "$lib\c3.dll" "$lib\c4.dll" 2>&1 | ForEach-Object { "$_" } | Select-String -NotMatch 'WARNING' }
   Get-Service *gip*, *gameinput*, *xb* | Format-Table Name, Status, StartType | Out-String
   Stop-Process -Id $pads.Id, $tone.Id, $click.Id -Force -ErrorAction SilentlyContinue
   exit 0
