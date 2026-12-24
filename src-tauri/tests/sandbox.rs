@@ -435,6 +435,10 @@ async fn this_computer_gets_in(place: &Place) {
             assert_eq!(answer, format!("served {word}"));
         }
     }
+    #[cfg(windows)]
+    if place.is_for_a_game() {
+        assert!(geode_lib::sandbox::listens(server.id().unwrap()));
+    }
     server.kill().await.unwrap();
 
     // The other way is open on Linux and on a Mac, and Windows keeps it shut.

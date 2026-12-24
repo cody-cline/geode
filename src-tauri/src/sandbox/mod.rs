@@ -394,3 +394,5 @@ mod system;
 #[cfg(windows)]
 #[path = "windows.rs"]
 mod system;
+#[cfg(windows)]
+pub use system::listens;

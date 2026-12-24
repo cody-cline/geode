@@ -66,7 +66,9 @@ use windows_sys::Win32::System::Environment::GetCommandLineW;
 use windows_sys::Win32::System::JobObjects::*;
 use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::System::StationsAndDesktops::OpenWindowStationW;
-use windows_sys::Win32::System::SystemServices::{JOB_OBJECT_TERMINATE, SE_GROUP_ENABLED};
+use windows_sys::Win32::System::SystemServices::{
+    JOB_OBJECT_QUERY, JOB_OBJECT_TERMINATE, SE_GROUP_ENABLED,
+};
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, WINSTA_WRITEATTRIBUTES,
@@ -192,6 +194,21 @@ pub fn end(helper: u32) -> bool {
         CloseHandle(job);
         ended
     }
+}
+
+/// Whether the game that the helper with this process id holds listens to other
+/// computers.
+pub fn listens(helper: u32) -> bool {
+    // SAFETY: a string that ends in a NUL, and a handle that is closed again.
+    let job = unsafe {
+        let job = OpenJobObjectW(JOB_OBJECT_QUERY, 0, wide(job_name(helper)).as_ptr());
+        if job.is_null() {
+            return false;
+        }
+        OwnedHandle::from_raw_handle(job)
+    };
+    // One is the way out, which every game has.
+    listening(&job).len() > 1
 }
 
 fn job_name(helper: u32) -> String {

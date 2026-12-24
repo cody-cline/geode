@@ -486,6 +486,12 @@ pub async fn spawn(
         })?;
 
     let pid = child.id().unwrap_or(0);
+    // What stands around a game is only there with a sandbox, and Windows asks
+    // about one without it by itself.
+    #[cfg(windows)]
+    if !beside.is_empty() {
+        beside.spawn(crate::firewall::let_guests_in(paths.clone(), plan.java.clone(), pid));
+    }
     let (kill_tx, mut kill_rx) = tokio::sync::watch::channel(false);
     let started_at = std::time::Instant::now();
 

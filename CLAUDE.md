@@ -252,7 +252,8 @@ anything else, and a Java in there is told by the probe what it may not ask the
 drive (`contained_arg` in `server/probe.rs`): without that no server starts. A
 proxy has no sandbox on Windows (`ServerKind::sandbox_missing`), and BuildTools
 has one on Linux only (`server/install.rs`). Windows' firewall asks nobody about
-a program in a container and lets nobody in, so `firewall.rs` has it ask, and
+a program in a container and lets nobody in, so `firewall.rs` has it ask, for a
+server when it starts and for a game when its Multiplayer screen opens, and
 never touches a rule itself. A game has a sandbox on all three, and on Windows
 and macOS only once somebody turns it on (`SANDBOXED_UNLESS_SAID` in
 `instance/mod.rs`), because nobody has played for long in one there. A computer

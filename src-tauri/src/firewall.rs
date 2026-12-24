@@ -2,7 +2,7 @@
 //!
 //! Windows lets nobody in from another computer until somebody has answered its
 //! question about the program they want to reach. It never asks about one in a
-//! container, which is where a server and the pack host run (see
+//! container, which is where a server, a game and the pack host run (see
 //! `sandbox/windows.rs`): players are turned away and nobody hears of it. The
 //! answer counts for the program wherever it runs, though. So the same program
 //! listens outside a container for a moment, to nobody, and Windows asks about
@@ -13,7 +13,7 @@
 
 use std::ffi::OsStr;
 use std::net::{Ipv4Addr, TcpListener};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
@@ -181,6 +181,22 @@ pub fn let_players_in(
         }
         server::schedule::announce(&sink, &id, line);
     });
+}
+
+/// Have Windows ask the same about the `java` of a sandboxed game that `helper`
+/// holds, once something in it listens to other computers. That is when Windows
+/// asks about one without a sandbox: Minecraft looks for worlds on the network
+/// when somebody opens its Multiplayer screen.
+///
+/// Whoever has answered is not asked again. Windows keeps the answer.
+pub async fn let_guests_in(paths: Paths, java: PathBuf, helper: u32) {
+    while !crate::sandbox::listens(helper) {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    let java = resolved(&java);
+    if kept_out(&java, 25565).await.is_some() {
+        ask_about_java(&paths, &java).await;
+    }
 }
 
 /// Run `java` outside a container, for as long as one class of Geode's own
