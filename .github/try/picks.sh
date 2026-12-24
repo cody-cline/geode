@@ -12,7 +12,18 @@ for all in open: many: save: open:shown save:shown open:hidden save:hidden; do
   sleep 3; open -a TextEdit "/tmp/try/her files/two.txt"; sleep 4; echo "in front before: $(front)"
   sleep 8; echo "in front after: $(front)"; screencapture -x /tmp/try/shots/$name-0.png
   # With Geode's own window there the keyboard stays with the game until somebody clicks.
-  [ "$PICK_WINDOW" = shown ] && { keys "click at {$([ $how = save ] && echo 510, 156 || echo 584, 102)}"; sleep 1; echo "in front after a click: $(front)"; }
+  [ "$PICK_WINDOW" = shown ] && {
+    # In the middle of its top edge, wherever the system put it.
+    osascript -e 'tell application "System Events" to tell (first process whose name starts with "pick_try")
+      repeat with w in windows
+        log (name of w as text) & " " & (position of w as text) & " " & (size of w as text)
+      end repeat
+      set {x, y} to position of window 1
+      set {w, h} to size of window 1
+    end tell
+    tell application "System Events" to click at {x + (w div 2), y + 14}' 2>&1 | head -8
+    sleep 1; echo "in front after a click: $(front)"
+  }
   [ $how = save ] || { keys 'keystroke "one"'; sleep 1; }
   [ $how = many ] && keys 'keystroke "a" using command down'
   sleep 1; keys 'key code 36'; sleep 4; screencapture -x /tmp/try/shots/$name-1.png
