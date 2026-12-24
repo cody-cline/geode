@@ -2641,7 +2641,7 @@ mod tests {
         let config = manual(taken, None);
         service.reconcile_with(&admin, &config, sink.clone()).await;
         wait_for_retry(&service, &admin, &config, |r| r.needs_you).await;
-        assert_eq!(listen_notices(&recorder).len(), 1);
+        assert_eq!(told_at_least(|| listen_notices(&recorder), 1).await.len(), 1);
 
         // The share file alone, as `unshare_server` writes it before taking
         // the turn a reconcile takes.
@@ -2684,7 +2684,7 @@ mod tests {
         let config = manual(taken, None);
         service.reconcile_with(&admin, &config, sink.clone()).await;
         let stuck = wait_for_retry(&service, &admin, &config, |r| r.needs_you).await;
-        assert_eq!(listen_notices(&recorder).len(), 1);
+        assert_eq!(told_at_least(|| listen_notices(&recorder), 1).await.len(), 1);
 
         // Saving the settings with the port untouched — the admin changing
         // the mapping mode, or typing a public address.
