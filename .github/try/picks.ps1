@@ -21,7 +21,7 @@ Set-Content "$exe.manifest" '<assembly xmlns="urn:schemas-microsoft-com:asm.v1" 
 $env:PICK_WAIT = 12
 foreach ($how in $(if ($args -contains 'ask') { @() } else { 'open', 'many', 'save' })) {
   "== $how"
-  $p = Start-Process $exe -ArgumentList $how, "`"$dir`"" -RedirectStandardOutput "C:\t\$how.txt" -RedirectStandardError "C:\t\$how.err" -PassThru -WindowStyle Hidden; $null = $p.Handle
+  $p = Start-Process $exe -ArgumentList $how, "`"$dir`"" -RedirectStandardOutput "C:\t\$how.txt" -RedirectStandardError "C:\t\$how.err" -PassThru -NoNewWindow; $null = $p.Handle
   Start-Sleep 3; $n = Start-Process notepad -PassThru; Start-Sleep 5
   "in front before: $([F]::Now())"
   [System.Windows.Forms.SendKeys]::SendWait('playing'); "typed into it"
@@ -37,7 +37,7 @@ foreach ($how in $(if ($args -contains 'ask') { @() } else { 'open', 'many', 'sa
 }
 foreach ($keys in '{ENTER}', '{ESC}', ' ') {
   "== the question, key $keys"; $name = $keys -replace '\W', ''
-  $p = Start-Process $exe -ArgumentList 'ask', "`"$dir`"" -RedirectStandardOutput C:\t\ask.txt -RedirectStandardError C:\t\ask.err -PassThru -WindowStyle Hidden; $null = $p.Handle
+  $p = Start-Process $exe -ArgumentList 'ask', "`"$dir`"" -RedirectStandardOutput C:\t\ask.txt -RedirectStandardError C:\t\ask.err -PassThru -NoNewWindow; $null = $p.Handle
   Start-Sleep 3; $n = Start-Process notepad -PassThru; Start-Sleep 5; "in front before: $([F]::Now())"
   [System.Windows.Forms.SendKeys]::SendWait('playing'); Start-Sleep 9; "in front after: $([F]::Now())"; shot "ask-$name"
   1..3 | ForEach-Object { [System.Windows.Forms.SendKeys]::SendWait($keys); Start-Sleep 2 }

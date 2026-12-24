@@ -165,6 +165,13 @@ library with no webview in its dependency tree at all.
     player said, each time the game is done writing. A mod chooses the title,
     the name of a new file and which files are shown, but no folder outside its
     own to start in. One window at a time.
+  - *A file dropped on the window* cannot be read in there. The system says
+    which one it was to the game and not to Geode, and a game can name any file
+    there is. So the agent passes the name on (`Outside.outside`), Geode shows it
+    with every link followed and asks, and the game gets a copy after a yes and
+    nothing after a no. The game goes on meanwhile, and hears of the files when
+    there is an answer. A folder is refused out loud, and so is a name with
+    nothing behind it, or a game could find out what there is.
   - *Discord* does not hear from a game, because it also tells whoever asks who
     is signed in, and passes invitations on. A mod that shows what is being
     played talks to `launch/discord.rs`, and Geode shows it: two lines, a time,
@@ -193,7 +200,7 @@ library with no webview in its dependency tree at all.
   home are opened to what is in one, and the app asks it in a system dialog the
   window cannot answer (`desktop.rs`). Without a yes nothing in that save is
   written. `geoded` has no window and does not ask: whoever holds its token may
-  change this. Not working in there: dragging a file onto the window, a
+  change this. Not working in there: dragging a folder onto the window, a
   `-javaagent` or any other file named by a path outside the instance, unless
   there is a link to its folder in `.minecraft`, and OBS through its
   `obs-vkcapture` plug-in, whose socket has a name that is in no folder. OBS
@@ -211,9 +218,9 @@ library with no webview in its dependency tree at all.
   - *Skins* are downloaded into the middle of the assets, which every instance
     reads. So a game is told of an assets folder of its own, with links to the
     shared ones and a real `skins` in it.
-  - *Opening a page or a folder*, and picking a file, goes to Geode through a
-    file that the agent writes (`Outside` in `agent/`), under the same rules as
-    on Linux.
+  - *Opening a page or a folder*, and picking or dropping a file, goes to Geode
+    through a file that the agent writes (`Outside` in `agent/`), under the same
+    rules as on Linux.
   - *Discord* has the same stand-in as on Linux. On a Mac it listens in the
     game's folder for temporary files. On Windows mods stop at the first of
     Discord's names, which is Discord, so the agent has them look for a name of
