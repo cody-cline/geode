@@ -5,15 +5,22 @@
 //! exists. Everything else takes an `EventSink` and does not care whether the
 //! other end is a webview, a WebSocket, or nothing at all.
 
-use std::sync::atomic::Ordering;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use tauri::{AppHandle, Emitter};
-use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_dialog::{DialogExt, FilePath, MessageDialogButtons, MessageDialogKind};
+use tokio::sync::oneshot;
 
 use crate::error::{Error, Result};
-use crate::events::{EventSink, Events};
+use crate::events::{EventSink, Events, FileWindow};
 use crate::tray;
+
+/// Whether a window to pick files in is up, of which there is never a second.
+/// Not `tray::DIALOG_UP`: a mod asks for these, and must not be what keeps
+/// somebody from Geode's own.
+static PICKING: AtomicBool = AtomicBool::new(false);
 
 pub struct Desktop(AppHandle);
 
@@ -26,6 +33,49 @@ impl Events for Desktop {
 
     fn at_a_screen(&self) -> bool {
         true
+    }
+
+    /// With no window of ours behind it, because the one it is asked from is a
+    /// game's, and Geode's own may well be hidden.
+    fn pick(&self, window: FileWindow, picked: oneshot::Sender<Vec<PathBuf>>) {
+        if PICKING.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let mut dialog = self.0.dialog().file().set_title(window.title);
+        if let Some(folder) = window.folder {
+            dialog = dialog.set_directory(folder);
+        }
+        if let Some(name) = window.name {
+            dialog = dialog.set_file_name(name);
+        }
+        if !window.kinds.is_empty() {
+            let kinds: Vec<_> = window.kinds.iter().map(String::as_str).collect();
+            dialog = dialog.add_filter(window.label, &kinds);
+        }
+        let done = move |files: Vec<FilePath>| {
+            PICKING.store(false, Ordering::SeqCst);
+            let _ = picked.send(files.into_iter().filter_map(|file| file.into_path().ok()).collect());
+        };
+        #[cfg(windows)]
+        may_come_to_the_front();
+        match (window.save, window.many) {
+            (true, _) => dialog.save_file(move |file| done(file.into_iter().collect())),
+            (false, true) => dialog.pick_files(move |files| done(files.unwrap_or_default())),
+            (false, false) => dialog.pick_file(move |file| done(file.into_iter().collect())),
+        }
+    }
+}
+
+/// Windows opens a window behind the others for a program that is not in front,
+/// and in front is the game that asked for this one. It makes an exception for
+/// whoever had the last input, which can be one that does nothing.
+#[cfg(windows)]
+fn may_come_to_the_front() {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_MOUSE};
+    // SAFETY: a mouse that neither moves nor clicks, which is all zeroes.
+    unsafe {
+        let nothing = INPUT { r#type: INPUT_MOUSE, ..std::mem::zeroed() };
+        SendInput(1, &nothing, std::mem::size_of::<INPUT>() as i32);
     }
 }
 

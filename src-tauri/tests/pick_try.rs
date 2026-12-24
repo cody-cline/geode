@@ -1,0 +1,40 @@
+//! TEMPORARY: the windows that a game's mod gets, shown by the real app shell.
+//! pick_try <open|many|save> <folder>
+use std::path::PathBuf;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let window = geode_lib::events::FileWindow {
+        title: "Import settings".into(),
+        save: args[0] == "save",
+        many: args[0] == "many",
+        folder: args.get(1).map(PathBuf::from),
+        name: (args[0] == "save").then(|| "BSL.txt".into()),
+        kinds: vec!["txt".into(), "json".into()],
+        label: "Settings (.txt)".into(),
+    };
+    let sink = geode_lib::desktop::sink(app.handle().clone());
+    let handle = app.handle().clone();
+    tauri::async_runtime::spawn(async move {
+        let wait = std::env::var("PICK_WAIT").ok().and_then(|it| it.parse().ok()).unwrap_or(0);
+        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+        for turn in 0..2 {
+            let (picked, files) = tokio::sync::oneshot::channel();
+            let again = geode_lib::events::FileWindow { title: format!("{} {turn}", window.title), kinds: window.kinds.clone(), label: window.label.clone(), folder: window.folder.clone(), name: window.name.clone(), ..window };
+            sink.pick(again, picked);
+            if turn == 0 {
+                // A second one while the first is up is refused at once.
+                let (other, nothing) = tokio::sync::oneshot::channel();
+                sink.pick(Default::default(), other);
+                println!("the second: {:?}", nothing.await);
+            }
+            println!("picked {:?}", files.await);
+        }
+        handle.exit(0);
+    });
+    app.run(|_, _| {});
+}

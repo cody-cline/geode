@@ -12,7 +12,10 @@
 //! events go nowhere, which is what [`crate::net::Progress::silent`] has always
 //! done.
 
+use std::path::PathBuf;
 use std::sync::Arc;
+
+use tokio::sync::oneshot;
 
 /// Somewhere for an event to go.
 ///
@@ -29,6 +32,25 @@ pub trait Events: Send + Sync + 'static {
     fn at_a_screen(&self) -> bool {
         false
     }
+
+    /// Have whoever is at the screen pick files in the system's own window.
+    /// `picked` hears which, and is dropped with nothing sent when it is none.
+    fn pick(&self, _window: FileWindow, _picked: oneshot::Sender<Vec<PathBuf>>) {}
+}
+
+/// A window to pick files in, to open them or to say where one is to be saved.
+#[derive(Debug, Default, PartialEq)]
+pub struct FileWindow {
+    pub title: String,
+    pub save: bool,
+    pub many: bool,
+    /// Where it starts, or where the system would have it start.
+    pub folder: Option<PathBuf>,
+    /// What to call the file that is saved, unless somebody says otherwise.
+    pub name: Option<String>,
+    /// Which files it shows, by what their names end in, and what to call those.
+    pub kinds: Vec<String>,
+    pub label: String,
 }
 
 pub type EventSink = Arc<dyn Events>;

@@ -1,0 +1,15 @@
+run New-Item -ItemType Directory -Force "$env:OUT\her files" | Out-Null; foreach ($n in 'one', 'two') { Set-Content -NoNewline "$env:OUT\her files\$n.txt" $n }
+pick her files/one.txt
+pick her files/one.txt|her files/two.txt
+pick
+pick her files/saved here.out
+option guiScale:2
+game A fabric 26.4.1 boxed ./picktest.jar fabric-api
+wait A 200 picktest: over
+sleep 3
+run Select-String 'picktest:' "$env:OUT\A.log" | ForEach-Object Line
+run Get-Content "$env:OUT\her files\saved here.out"; Get-ChildItem "$env:OUT\her files" | Format-Table Name, Length; Get-Content "$env:OUT\her files\one.txt"
+bad A
+stop A
+sleep 2
+run Get-ChildItem -Recurse "$env:GEODE_HOME\instances\*\picked", "$env:GEODE_HOME\instances\*\home\saving" -ErrorAction SilentlyContinue | ForEach-Object FullName

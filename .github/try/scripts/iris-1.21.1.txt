@@ -1,0 +1,9 @@
+run mkdir -p "$OUT/her files"; rm -rf "$GEODE_HOME"/instances/try-a/.minecraft/shaderpacks "$OUT/her files"/*; mkdir -p "$GEODE_HOME"/instances/try-a/.minecraft/shaderpacks; cp ~codyc/.cache/geode-agents/voice-tmp/art/sh/shader.zip "$GEODE_HOME"/instances/try-a/.minecraft/shaderpacks/; printf 'SHADOW_QUALITY=0\n' > "$OUT/her files/mine.txt"
+file config/iris.properties|shaderPack=shader.zip\nenableShaders=true\n
+option guiScale:2
+pick her files/mine.txt
+pick her files/saved.txt
+game A fabric 1.21.1 boxed iris sodium fabric-api
+sleep 18
+run rm -f $OUT/stop $OUT/cmd; for i in $(seq 1200); do [ -f $OUT/stop ] && break; if [ -f $OUT/cmd ]; then bash $OUT/cmd > $OUT/ans 2>&1; rm $OUT/cmd; fi; sleep .3; done
+stop A

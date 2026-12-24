@@ -185,9 +185,11 @@ library with no webview in its dependency tree at all.
   home are opened to what is in one, and the app asks it in a system dialog the
   window cannot answer (`desktop.rs`). Without a yes nothing in that save is
   written. `geoded` has no window and does not ask: whoever holds its token may
-  change this. Not working in there: dragging a file onto the window, and a
+  change this. Not working in there: dragging a file onto the window, a
   `-javaagent` or any other file named by a path outside the instance, unless
-  there is a link to its folder in `.minecraft`.
+  there is a link to its folder in `.minecraft`, and OBS through its
+  `obs-vkcapture` plug-in, whose socket has a name that is in no folder. OBS
+  records the window all the same.
 
   On Windows and macOS (`launch/sandbox_elsewhere.rs`) the same is there and is
   off until somebody turns it on for an instance, because nobody has played for
@@ -256,7 +258,10 @@ library with no webview in its dependency tree at all.
   in System Settings, lets the games read it too.
 
   Neither takes a wrapper command: the launch is refused rather than started
-  without it.
+  without it. Dragging a file onto the window works on neither. Mods that read
+  out what the computer is made of are told little of it on Windows, and say so
+  in the log. On a Mac a mod cannot put a file in the trash or open one in an
+  editor.
 - **`instance/`** owns instance CRUD and what an instance holds: `content.rs`
   (tracked content records, `Origin` for whose mod it is, `Sharing` marks),
   `jar.rs` (reading a jar for its name and which `Side` it runs on),

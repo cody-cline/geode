@@ -37,6 +37,11 @@ harness = false
 
 # TEMPORARY
 [[test]]
+name = "pick_try"
+harness = false
+required-features = ["desktop"]
+
+[[test]]
 name = "voice_try"
 harness = false
 
@@ -187,6 +192,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_StationsAndDesktops",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
@@ -203,6 +209,7 @@ windows = { version = "0.57", features = [
 mock-igd = "0.3"
 # Paused time, so a two-minute wait is tested without taking two minutes.
 tokio = { version = "1", features = ["test-util"] }
+tauri = { version = "2", features = ["test"] }
 
 # Moving the mouse, as somebody at a game would.
 [target.'cfg(windows)'.dev-dependencies]

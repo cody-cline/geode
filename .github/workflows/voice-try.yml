@@ -53,9 +53,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { on: windows-2022, scripts: 'discord-win' }
-          - { on: windows-2025, scripts: 'discord-win' }
-          - { on: windows-2022, scripts: 'pads', pads: 'dualshock' }
+          - { on: windows-2022, scripts: 'picks-win-1.21.1 picks-win-26.4.1' }
+          - { on: windows-2025, scripts: 'picks-win-1.21.1 picks-win-26.4.1' }
     runs-on: ${{ matrix.on }}
     timeout-minutes: 120
     env:
@@ -414,7 +413,7 @@ jobs:
       - run: cargo test --no-default-features --test game_try --no-run
       - uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925
         continue-on-error: true
-      - run: ../.github/try/game.sh voice-mac discord-mac
+      - run: ../.github/try/game.sh picks-1.21.1 picks-26.4.1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
