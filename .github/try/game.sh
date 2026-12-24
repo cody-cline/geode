@@ -13,12 +13,14 @@ osascript -e 'tell application "System Events" to tell process "UserNotification
 cp="/tmp/try/lib:$(ls /tmp/try/lib/*.jar | tr '\n' ':')"
 export GEODE_TRY_LOUD="'$jdk/bin/java' -Dhear='Background Music' -cp '$cp' Try openal 2>&1 | sed 's/.*peak /loudest /'"
 ( while true; do screencapture -x "/tmp/try/shots/$(date +%H%M%S).png"; sleep 6; done ) & shots=$!
-exe=$(find target/debug -type f -perm +111 -name 'game_try-*' | grep -v '\.' | head -1)
+exe=$(ls -t $(find target/debug -type f -perm +111 -name 'game_try-*' | grep -v '\.') | head -1)
+rm -f /tmp/try/hands.*; mkfifo /tmp/try/hands.in /tmp/try/hands.out
+"$exe" hands < /tmp/try/hands.in > /tmp/try/hands.out 2>/tmp/try/hands.txt & helping=$!
 for one in "$@"; do
   echo "######## $one $(date +%H:%M:%S)"
   tone=; case $one in voice*) "$jdk/bin/java" -Dplay="Background Music" -cp "$cp" Try tone > /tmp/try/tone.txt 2>&1 & tone=$!;; esac
-  "$exe" ../.github/try/scripts/$one.txt /tmp/try/out/$one 2>&1
+  GEODE_TRY_HANDS=/tmp/try/hands "$exe" ../.github/try/scripts/$one.txt /tmp/try/out/$one 2>&1
   [ -n "$tone" ] && kill $tone
 done
-kill $shots
+kill $shots $helping; cat /tmp/try/hands.txt
 exit 0

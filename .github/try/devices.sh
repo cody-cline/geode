@@ -9,7 +9,7 @@ for one in lwjgl lwjgl-openal lwjgl-glfw lwjgl-sdl; do for kind in "" "-natives-
 done; done
 "$jdk/bin/javac" -cp "$lib/*" -d $lib ../.github/try/Try.java
 cp="$lib:$(ls $lib/*.jar | tr '\n' ':')"
-exe=$(find target/debug -type f -perm +111 -name 'voice_try-*' | grep -v '\.' | head -1); echo "exe $exe"
+exe=$(ls -t $(find target/debug -type f -perm +111 -name 'voice_try-*' | grep -v '\.') | head -1); echo "exe $exe"
 codesign -d --entitlements - --xml "$jdk/bin/java" 2>/dev/null | plutil -p - ; codesign -dv "$jdk/bin/java" 2>&1 | grep -i "flags\|Authority\|Identifier"
 system_profiler SPAudioDataType
 for db in "/Library/Application Support/com.apple.TCC/TCC.db" "$HOME/Library/Application Support/com.apple.TCC/TCC.db"; do

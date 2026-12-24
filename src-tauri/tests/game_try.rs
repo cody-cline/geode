@@ -81,6 +81,13 @@ struct Next {
 async fn main() {
     geode_lib::sandbox::helper();
     geode_lib::instance::pack_reader::run_if_asked();
+    #[cfg(target_os = "macos")]
+    if std::env::args().nth(1).is_some_and(|one| one == "hands") {
+        return hands::serve();
+    }
+    if std::env::var_os("GEODE_TRY_HANDS").is_some() {
+        println!("answers for itself: {}", geode_lib::sandbox::answer_for_itself());
+    }
     // A click is at a dot of the screen, also where Windows makes everything larger.
     #[cfg(windows)]
     unsafe {
@@ -828,7 +835,44 @@ mod hands {
         format!("{}{}", String::from_utf8_lossy(&out.stdout).trim(), String::from_utf8_lossy(&out.stderr).trim())
     }
     const JAVA: &str = "tell application \"System Events\" to tell (first process whose name contains \"java\")";
+    /// With `GEODE_TRY_HANDS`, somebody else's hands: this program may not type
+    /// into another once it answers for itself, no more than Geode may.
+    fn away(what: &str) -> Option<String> {
+        use std::io::{BufRead, Write};
+        type Ends = std::sync::Mutex<(std::fs::File, std::io::BufReader<std::fs::File>)>;
+        static HANDS: std::sync::OnceLock<Option<Ends>> = std::sync::OnceLock::new();
+        let hands = HANDS.get_or_init(|| {
+            let at = std::env::var("GEODE_TRY_HANDS").ok()?;
+            let to = std::fs::OpenOptions::new().write(true).open(format!("{at}.in")).unwrap();
+            let from = std::fs::File::open(format!("{at}.out")).unwrap();
+            Some(std::sync::Mutex::new((to, std::io::BufReader::new(from))))
+        });
+        let mut hands = hands.as_ref()?.lock().unwrap();
+        writeln!(hands.0, "{what}").unwrap();
+        let mut said = String::new();
+        hands.1.read_line(&mut said).unwrap();
+        Some(said.trim_end_matches('\n').to_string())
+    }
+    pub fn serve() {
+        for line in std::io::stdin().lines() {
+            let line = line.unwrap();
+            let (what, rest) = line.split_once(' ').unwrap_or((&line, ""));
+            let two = || { let mut n = rest.split(' ').map(|n| n.parse::<i32>().unwrap()); (n.next().unwrap(), n.next().unwrap()) };
+            let said = match what {
+                "front" => front(),
+                "rect" => rect(),
+                "windows" => windows().join("\x1f"),
+                "key" => { let (name, how) = rest.split_once(' ').unwrap(); key(name, how.parse().ok()); String::new() }
+                "text" => { text(rest); String::new() }
+                "shift" => { let (x, y) = two(); shift(x, y); String::new() }
+                "click" => { let (x, y) = two(); click(x, y); String::new() }
+                other => panic!("{other}"),
+            };
+            println!("{}", said.replace('\n', " "));
+        }
+    }
     pub fn front() -> String {
+        if let Some(said) = away("front") { return said; }
         script(&format!("{JAVA} to set frontmost to true"));
         std::thread::sleep(std::time::Duration::from_millis(500));
         rect()
@@ -837,6 +881,7 @@ mod hands {
         (854, 480)
     }
     pub fn rect() -> String {
+        if let Some(said) = away("rect") { return said; }
         let screen = unsafe { CGDisplayBounds(CGMainDisplayID()) };
         let game = windows().into_iter().find(|one| one.starts_with("java|")).unwrap_or_default();
         let mut parts = game.split('|').skip(1);
@@ -845,10 +890,12 @@ mod hands {
     }
     pub fn close(_: &[&str]) {}
     pub fn windows() -> Vec<String> {
+        if let Some(said) = away("windows") { return said.split('\x1f').map(String::from).collect(); }
         let out = std::process::Command::new("/tmp/try/lib/win").output().unwrap();
         String::from_utf8_lossy(&out.stdout).lines().map(String::from).collect()
     }
     pub fn key(name: &str, down: Option<bool>) {
+        if away(&format!("key {name} {}", down.map_or("both".into(), |down| down.to_string()))).is_some() { return; }
         let code = match name {
             "esc" => 53, "enter" => 36, "tab" => 48, "space" => 49, "w" => 13, "t" => 17, "e" => 14, "u" => 32,
             "f2" => 120, "f3" => 99, "f11" => 103, "f5" => 96, "f1" => 122,
@@ -862,6 +909,7 @@ mod hands {
         }
     }
     pub fn text(what: &str) {
+        if away(&format!("text {what}")).is_some() { return; }
         for unit in what.encode_utf16() {
             for way in [true, false] {
                 let e = unsafe { CGEventCreateKeyboardEvent(std::ptr::null(), 0, way) };
@@ -872,6 +920,7 @@ mod hands {
         }
     }
     pub fn shift(x: i32, y: i32) {
+        if away(&format!("shift {x} {y}")).is_some() { return; }
         let p = at();
         let e = unsafe { CGEventCreateMouseEvent(std::ptr::null(), 5, Point { x: p.x + x as f64, y: p.y + y as f64 }, 0) };
         unsafe {
@@ -881,6 +930,7 @@ mod hands {
         post(e);
     }
     pub fn click(x: i32, y: i32) {
+        if away(&format!("click {x} {y}")).is_some() { return; }
         let rect = rect();
         let corner = rect.trim_start_matches("at ").split(' ').next().unwrap_or("");
         let mut corner = corner.split(',').map(|n| n.parse::<f64>().unwrap_or(0.0));

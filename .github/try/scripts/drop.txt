@@ -1,0 +1,51 @@
+run mkdir C:\drop -Force | Out-Null; Set-Content C:\drop\pack.mcmeta '{"pack":{"pack_format":34,"min_format":1,"max_format":999,"supported_formats":[1,999],"description":"dropped"}}' -Encoding ascii; New-Item -ItemType Directory -Force C:\drop\assets\minecraft\texts | Out-Null; Set-Content C:\drop\assets\minecraft\texts\splashes.txt 'dropped' -Encoding ascii; Compress-Archive C:\drop\* "$HOME\Downloads\Dropped pack.zip" -Force; dir $HOME\Downloads
+option guiScale:2
+game A vanilla 1.21.1 boxed
+wait A 200 textures/atlas/gui.png-atlas
+sleep 12
+click 324 404
+sleep 2
+click 268 337
+sleep 3
+run powershell -NoProfile -ExecutionPolicy Bypass -File C:\try\scripts\drop.ps1 "$HOME\Downloads\Dropped pack.zip"
+sleep 3
+run powershell -NoProfile -ExecutionPolicy Bypass -File C:\try\scripts\shot.ps1 A-1-asked
+click 324 300
+sleep 3
+run powershell -NoProfile -ExecutionPolicy Bypass -File C:\try\scripts\shot.ps1 A-2-after
+bad A
+tail A 12
+stop A
+option guiScale:2
+game F vanilla 1.21.1 free
+wait F 200 textures/atlas/gui.png-atlas
+sleep 12
+click 324 404
+sleep 2
+click 268 337
+sleep 3
+run powershell -NoProfile -ExecutionPolicy Bypass -File C:\try\scripts\drop.ps1 "$HOME\Downloads\Dropped pack.zip"
+sleep 3
+run powershell -NoProfile -ExecutionPolicy Bypass -File C:\try\scripts\shot.ps1 F-1-asked
+click 324 300
+sleep 3
+run powershell -NoProfile -ExecutionPolicy Bypass -File C:\try\scripts\shot.ps1 F-2-after
+tail F 6
+stop F
+option guiScale:2
+game B vanilla 26.4.1 boxed
+wait B 200 textures/atlas/gui.png-atlas
+sleep 15
+click 324 428
+sleep 2
+run powershell -NoProfile -ExecutionPolicy Bypass -File C:\try\scripts\shot.ps1 B-0-options
+click 268 337
+sleep 3
+run powershell -NoProfile -ExecutionPolicy Bypass -File C:\try\scripts\drop.ps1 "$HOME\Downloads\Dropped pack.zip"
+sleep 3
+run powershell -NoProfile -ExecutionPolicy Bypass -File C:\try\scripts\shot.ps1 B-1-asked
+click 324 300
+sleep 3
+run powershell -NoProfile -ExecutionPolicy Bypass -File C:\try\scripts\shot.ps1 B-2-after
+tail B 12
+stop B

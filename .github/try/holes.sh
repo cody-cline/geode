@@ -14,7 +14,7 @@ curl -sfL -o $lib/slf4j.jar https://repo1.maven.org/maven2/org/slf4j/slf4j-api/2
 curl -sfL -o $lib/objc.jar https://repo1.maven.org/maven2/ca/weblite/java-objc-bridge/1.1/java-objc-bridge-1.1.jar
 "$jdk/bin/javac" -nowarn -cp "$lib/*" -d $lib ../.github/try/Holes.java
 cp="$lib:$(ls $lib/*.jar | tr '\n' ':')"
-exe=$(find target/debug -type f -perm +111 -name 'voice_try-*' | grep -v '\.' | head -1)
+exe=$(ls -t $(find target/debug -type f -perm +111 -name 'voice_try-*' | grep -v '\.') | head -1)
 echo 'to pick' > /tmp/try/pick.txt
 # Somebody whose Discord is running, as far as its socket goes.
 python3 -c "
