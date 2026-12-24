@@ -8,6 +8,10 @@
 //! cargo test --test sandbox                  # offline, and in CI
 //! cargo test --test sandbox -- --ignored     # and a real Minecraft server
 //! ```
+//!
+//! With `GEODE_TEST_GAME=vanilla,fabric` the second one also starts the game,
+//! on Windows and macOS: Linux has its own in `live_launch.rs`. With
+//! `GEODE_TEST_PLAY=1` it joins the server and stays there for you to play.
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -51,27 +55,27 @@ fn main() {
             println!("nothing was tested: {why}");
             return;
         }
-        let place = Place::new();
-        println!("== files");
-        files(&place).await;
-        println!("== what a program is made of");
-        what_it_is_made_of(&place).await;
-        println!("== other programs");
-        other_programs(&place).await;
-        println!("== what goes in and comes out");
-        what_goes_in_and_comes_out(&place).await;
-        println!("== this computer gets in");
-        this_computer_gets_in(&place).await;
-        println!("== everything ends");
-        everything_ends(&place).await;
+        #[cfg(not(target_os = "linux"))]
+        {
+            println!("== all of it for a game");
+            let place = Place::new(true);
+            everything(&place).await;
+            println!("== what only a game gets");
+            what_only_a_game_gets(&place).await;
+        }
+        let place = Place::new(false);
+        everything(&place).await;
         if args.iter().any(|arg| arg == "--ignored") {
             // NeoForge has an installer, which runs in a sandbox of its own.
             let kinds = std::env::var("GEODE_TEST_SERVER_KIND");
-            for kind in kinds.as_deref().unwrap_or("vanilla,fabric,paper,neoforge").split(',') {
+            let kinds = kinds.as_deref().unwrap_or("vanilla,fabric,paper,neoforge").split(',');
+            for kind in kinds.filter(|kind| !kind.is_empty()) {
                 a_minecraft_server(&place, ServerKind::parse(kind).unwrap()).await;
             }
             println!("== the steps of a game's loader");
             the_steps_of_a_loader(&place).await;
+            #[cfg(not(target_os = "linux"))]
+            playing::games(&place).await;
         }
         println!("== the pack host");
         the_pack_host(&place).await;
@@ -81,22 +85,40 @@ fn main() {
     });
 }
 
+async fn everything(place: &Place) {
+    println!("== files");
+    files(place).await;
+    println!("== what a program is made of");
+    what_it_is_made_of(place).await;
+    println!("== other programs");
+    other_programs(place).await;
+    println!("== what goes in and comes out");
+    what_goes_in_and_comes_out(place).await;
+    println!("== this computer gets in");
+    this_computer_gets_in(place).await;
+    println!("== everything ends");
+    everything_ends(place).await;
+}
+
 /// The folders all of this happens in: in the home folder, which is where
 /// Geode keeps everything, or in `GEODE_HOME`, under names that are hard to
 /// pass on.
-struct Place(PathBuf);
+///
+/// And whether what runs in them is a game, which on Linux has tests of its own.
+struct Place(PathBuf, #[cfg_attr(target_os = "linux", allow(dead_code))] bool);
 
 impl Place {
-    fn new() -> Self {
+    /// For a game, or for a server.
+    fn new(plays: bool) -> Self {
         let root = std::env::var_os("GEODE_HOME")
             .map_or_else(|| dirs::data_local_dir().unwrap(), PathBuf::from)
-            .join(format!("Geode sandbox tëst {}", std::process::id()))
+            .join(format!("Geode sandbox tëst {} {plays}", std::process::id()))
             .join("it's (a \"name\") & 名前;".replace('"', if cfg!(windows) { "'" } else { "\"" }));
         for dir in ["own", "other", "shared", "secret"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
             std::fs::write(root.join(dir).join("file"), dir).unwrap();
         }
-        Self(root)
+        Self(root, plays)
     }
 
     fn at(&self, path: &str) -> PathBuf {
@@ -104,7 +126,12 @@ impl Place {
     }
 
     fn reach(&self, own: &str) -> Reach {
-        Reach::default().write(self.at(own)).read(self.at("shared")).read(this_program())
+        let reach = Reach::default().write(self.at(own)).read(self.at("shared")).read(this_program());
+        #[cfg(not(target_os = "linux"))]
+        if self.1 {
+            return reach.plays();
+        }
+        reach
     }
 }
 
@@ -154,6 +181,8 @@ async fn files(place: &Place) {
     let home = dirs::home_dir().unwrap();
     #[cfg(windows)]
     let before = access_lists(place);
+    // One from before it ever ran, when its folder is first opened up to it.
+    link_folder(place.at("secret"), place.at("own/old door")).unwrap();
 
     assert_eq!(attempt(&reach, "read", [place.at("own/file")]).await.unwrap(), "own");
     assert_eq!(attempt(&reach, "read", [place.at("shared/file")]).await.unwrap(), "shared");
@@ -190,8 +219,10 @@ async fn files(place: &Place) {
     }
     // A link somebody else left in its folder is no way in either.
     link_folder(place.at("secret"), place.at("own/door")).unwrap();
-    let door = place.at("own/door/file");
-    assert!(attempt(&reach, "read", [&door]).await.is_err(), "it read through a link");
+    for door in ["own/door/file", "own/old door/file"] {
+        let went = attempt(&reach, "read", [place.at(door)]).await;
+        assert!(went.is_err(), "it read through a link");
+    }
     // And it can leave none for Geode, which would follow it.
     for how in ["link folder", "link file"] {
         let to = [place.at("secret"), place.at("own/left")];
@@ -400,6 +431,35 @@ async fn this_computer_gets_in(place: &Place) {
     assert_eq!(went.is_err(), cfg!(windows), "{went:?}");
 }
 
+/// The mouse, its own variables, and a server on this computer.
+#[cfg(not(target_os = "linux"))]
+async fn what_only_a_game_gets(place: &Place) {
+    let reach = place.reach("own").told("GEODE_TEST_WORD", "told");
+    let mut child = within(&reach, "echo", [""]);
+    child.env("GEODE_TEST_WORD", "not told").current_dir(place.at("own"));
+    let out = child.output().await.unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stderr).trim(), "err told");
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            write!(stream.unwrap(), "from outside").unwrap();
+        }
+    });
+    // More than the one that waits for it, and one after another.
+    for _ in 0..3 {
+        let went = attempt(&reach, "join", [port.to_string()]).await;
+        assert_eq!(went.unwrap(), "from outside, from outside");
+    }
+    // What is there for a game is not there for a server.
+    if cfg!(windows) {
+        attempt(&reach, "hold the mouse", [""; 0]).await.unwrap();
+        let server = Reach::default().read(this_program());
+        attempt(&server, "hold the mouse", [""; 0]).await.unwrap_err();
+    }
+}
+
 /// Killing what was started ends all of it, and on Windows so does Geode dying.
 /// A Mac has nothing that does either: there it ends the one program.
 async fn everything_ends(place: &Place) {
@@ -427,7 +487,7 @@ async fn everything_ends(place: &Place) {
 }
 
 fn geode_that_dies(place: &Path) {
-    let place = Place(place.to_path_buf());
+    let place = Place(place.to_path_buf(), false);
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         let mut child = within(&place.reach("own"), "linger", [place.at("own")]).spawn().unwrap();
         let _ = child.wait().await;
@@ -482,6 +542,25 @@ fn inside(args: &[OsString]) {
         }
         "connect" => std::net::TcpStream::connect(("127.0.0.1", at_port(&args[1])))
             .map(|_| String::new()),
+        // What the agent does for a game: see `Outside` there.
+        "join" => {
+            let port = at_port(&args[1]);
+            let through = std::env::var("GEODE_LOCALHOST").ok().map(|port| port.parse().unwrap());
+            let to = match through {
+                Some(through) => ([127, 1, (port >> 8) as u8, port as u8], through),
+                None => ([127, 0, 0, 1], port),
+            };
+            let both = [(); 2].map(|()| std::net::TcpStream::connect(std::net::SocketAddr::from(to)));
+            both.into_iter()
+                .map(|stream| {
+                    let mut said = String::new();
+                    stream?.read_to_string(&mut said).map(|_| said)
+                })
+                .collect::<std::io::Result<Vec<_>>>()
+                .map(|said| said.join(", "))
+        }
+        #[cfg(windows)]
+        "hold the mouse" => hold_the_mouse().map(nothing),
         "reach out" => std::net::TcpStream::connect(args[1].to_str().unwrap())
             .map(|_| String::new()),
         "stop" => stop(args[1].to_str().unwrap().parse().unwrap()).map(nothing),
@@ -554,6 +633,20 @@ fn stop(pid: u32) -> std::io::Result<()> {
     }
 }
 
+/// What a game does while somebody looks around in it: keep the pointer in its
+/// window.
+#[cfg(windows)]
+fn hold_the_mouse() -> std::io::Result<()> {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::ClipCursor;
+    let window = RECT { left: 10, top: 10, right: 200, bottom: 200 };
+    // SAFETY: a rectangle that is only read.
+    match unsafe { ClipCursor(&window) } {
+        0 => Err(std::io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
 /// What answers the players who come for a server's pack does it from inside,
 /// and can still be reached.
 async fn the_pack_host(place: &Place) {
@@ -611,15 +704,14 @@ async fn a_minecraft_server(place: &Place, kind: ServerKind) {
     server.settings.memory_mb = 1536;
     server.save(&paths).await.unwrap();
     let run = paths.server_run(&server.id);
-    std::fs::write(
-        run.join("server.properties"),
-        format!("server-port={}\nmotd=boxed in\nlevel-type=minecraft\\:flat\n", port()),
-    )
-    .unwrap();
-    // Which wants a newer Java than the oldest of them run on.
+    let properties = "motd=boxed in\nlevel-type=minecraft\\:flat\nonline-mode=false\nwhite-list=false\ndifficulty=peaceful";
+    std::fs::write(run.join("server.properties"), format!("server-port={}\n{properties}\n", port())).unwrap();
+    // One that keeps its settings, and libraries it downloads, in `plugins/`.
+    // It wants a newer Java than the oldest of them run on.
     let plugin = kind == ServerKind::Paper && server.java_major.is_some_and(|java| java > 8);
     if plugin {
-        a_plugin(&client, &server, &run).await;
+        let to = run.join("plugins/luckperms.jar");
+        from_modrinth(&client, "luckperms", "paper", &server.mc_version, &to).await;
     }
     let planted = match kind {
         ServerKind::Paper => "plugins/planted.jar",
@@ -629,12 +721,12 @@ async fn a_minecraft_server(place: &Place, kind: ServerKind) {
     let software = || std::fs::read(run.join(&server.jar)).ok();
     let before = software();
 
-    it_starts_and_stops(&client, &paths, &server, planted).await;
+    it_starts_and_stops(&client, place, &paths, &server, planted).await;
     assert!(run.join("world/level.dat").is_file(), "it saved no world");
     // And again, with all it unpacked the first time, and without what somebody
     // put there meanwhile.
     assert!(run.join(planted).is_file());
-    it_starts_and_stops(&client, &paths, &server, planted).await;
+    it_starts_and_stops(&client, place, &paths, &server, planted).await;
     assert!(software() == before, "the server's own jar has changed");
     assert!(!plugin || run.join("plugins/LuckPerms/config.yml").is_file());
     let held = server::held_back::list(&run).await.unwrap();
@@ -644,13 +736,16 @@ async fn a_minecraft_server(place: &Place, kind: ServerKind) {
 /// One run of it, with somebody in it who goes for its own software.
 async fn it_starts_and_stops(
     client: &reqwest::Client,
+    #[cfg_attr(target_os = "linux", allow(unused_variables))] place: &Place,
     paths: &Paths,
     server: &Server,
     planted: &str,
 ) {
     let (id, run) = (&server.id, &paths.server_run(&server.id));
-    let (sink, registry) = (Arc::new(Console), ServerRegistry::default());
-    server::run::start(&(sink as EventSink), paths, client, &registry, id, None)
+    #[cfg(not(target_os = "linux"))]
+    let first = !run.join("world").exists();
+    let (console, registry) = (Arc::new(Console::default()), ServerRegistry::default());
+    server::run::start(&(console.clone() as EventSink), paths, client, &registry, id, None)
         .await
         .unwrap_or_else(|why| panic!("start: {why}"));
     assert!(!run.join(planted).exists(), "it was started with what was put there");
@@ -679,6 +774,11 @@ async fn it_starts_and_stops(
         assert!(went.is_err(), "it could write to {}: {went:?}", file.display());
     }
 
+    #[cfg(not(target_os = "linux"))]
+    if first && ["GEODE_TEST_GAME", "GEODE_TEST_PLAY"].iter().any(|name| std::env::var_os(name).is_some()) {
+        playing::joins(place, &console, || registry.send(id, playing::WHERE_IT_LOOKS)).await;
+    }
+
     // For somebody to try it from another computer.
     if let Some(stay) = std::env::var("GEODE_TEST_STAY").ok().and_then(|secs| secs.parse().ok()) {
         println!("== it stays for {stay} seconds");
@@ -693,18 +793,17 @@ async fn it_starts_and_stops(
     println!("== it stopped after {:?}", from.elapsed());
 }
 
-/// One that keeps its settings, and libraries it downloads, in `plugins/`.
-async fn a_plugin(client: &reqwest::Client, server: &Server, run: &Path) {
+/// The newest of this mod or plugin for `loader` and `version`, put at `to`.
+async fn from_modrinth(client: &reqwest::Client, project: &str, loader: &str, version: &str, to: &Path) {
     let url = format!(
-        "https://api.modrinth.com/v2/project/luckperms/version?loaders=[\"paper\"]&game_versions=[\"{}\"]",
-        server.mc_version
+        "https://api.modrinth.com/v2/project/{project}/version?loaders=[\"{loader}\"]&game_versions=[\"{version}\"]"
     );
     let all = client.get(url).send().await.unwrap().bytes().await.unwrap();
     let all: serde_json::Value = serde_json::from_slice(&all).unwrap();
-    let file = all[0]["files"][0]["url"].as_str().unwrap_or_else(|| panic!("no plugin: {all}"));
+    let file = all[0]["files"][0]["url"].as_str().unwrap_or_else(|| panic!("no {project}: {all}"));
     let jar = client.get(file).send().await.unwrap().bytes().await.unwrap();
-    std::fs::create_dir_all(run.join("plugins")).unwrap();
-    std::fs::write(run.join("plugins/luckperms.jar"), jar).unwrap();
+    std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+    std::fs::write(to, jar).unwrap();
 }
 
 /// Forge and NeoForge patch the game with programs of their own when an
@@ -734,12 +833,14 @@ fn port() -> u16 {
 }
 
 /// What the server says, which must not be that it has no sandbox.
-struct Console;
+#[derive(Default)]
+struct Console(std::sync::Mutex<Vec<String>>);
 
 impl Events for Console {
     fn emit(&self, topic: &str, payload: serde_json::Value) {
         if let (true, Some(line)) = (topic == "geode://server-log", payload["line"].as_str()) {
             println!("  {line}");
+            self.0.lock().unwrap().push(line.into());
             if line.contains("Starting with no sandbox") {
                 std::process::exit(1);
             }
@@ -774,4 +875,214 @@ async fn ping(to: (&str, u16)) -> std::io::Result<String> {
         Ok(String::from_utf8_lossy(&answer[from..]).into_owned())
     };
     tokio::time::timeout(Duration::from_secs(10), talk).await.unwrap_or_else(|late| Err(late.into()))
+}
+
+/// The game itself, on the systems where it can be in one of these sandboxes.
+#[cfg(not(target_os = "linux"))]
+mod playing {
+    use super::*;
+    use geode_lib::auth::{offline_uuid, store::Session};
+    use geode_lib::config::Config;
+    use geode_lib::events::Recorder;
+    use geode_lib::instance::Instance;
+    use geode_lib::state::GameRegistry;
+
+    /// What to ask the server, to see that the mouse does something.
+    pub const WHERE_IT_LOOKS: &str = "data get entity GeodeTester Rotation";
+
+    /// The game in a sandbox, in a server on this same computer, and somebody
+    /// looking around in it.
+    pub async fn joins(place: &Place, server: &Console, ask: impl Fn() -> bool) {
+        let looks_around = async {
+            loop {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                push_the_mouse();
+                ask();
+            }
+        };
+        let to = format!("localhost:{}", port());
+        let went = tokio::select! {
+            (_, went) = a_game(place, Loader::Vanilla, true, Some(&to)) => went,
+            () = looks_around => false,
+        };
+        let said = server.0.lock().unwrap();
+        assert!(went && said.iter().any(|line| line.contains("GeodeTester joined the game")));
+        let looked = said.iter().filter_map(|line| line.split_once("has the following entity data: "));
+        let looked: std::collections::HashSet<_> = looked.map(|(_, to)| to).collect();
+        println!("== it looked {looked:?}");
+        assert!(looked.len() > 3 || plays() || !cfg!(windows), "it could not look around");
+    }
+
+    /// Whether somebody is there to play it.
+    fn plays() -> bool {
+        std::env::var_os("GEODE_TEST_PLAY").is_some()
+    }
+
+    /// A little to the side, as a hand would.
+    fn push_the_mouse() {
+        #[cfg(windows)]
+        if !plays() {
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{mouse_event, MOUSEEVENTF_MOVE};
+            // SAFETY: numbers.
+            unsafe { mouse_event(MOUSEEVENTF_MOVE, 60, 10, 0, 0) };
+        }
+    }
+
+    /// Each loader named in `GEODE_TEST_GAME`, without a sandbox and with one,
+    /// and what the one said that the other did not.
+    pub async fn games(place: &Place) {
+        for loader in std::env::var("GEODE_TEST_GAME").iter().flat_map(|all| all.split(',')) {
+            let loader = Loader::parse(loader).unwrap();
+            let (mut free, mut runs_free) = (Vec::<String>::new(), true);
+            for boxed in [false, true, false, true] {
+                let (complaints, went) = a_game(place, loader, boxed, None).await;
+                if boxed {
+                    for line in complaints.iter().filter(|line| !free.contains(line)) {
+                        println!("  only in a sandbox: {line}");
+                    }
+                    assert!(went || !runs_free, "it did not get there");
+                } else {
+                    free.extend(complaints);
+                    runs_free &= went;
+                }
+            }
+        }
+    }
+
+    /// The real game, installed and started the way the app does, up to its
+    /// title or into the server `join`. What it warned about, without the
+    /// numbers in it, and whether it got there and stayed.
+    ///
+    /// With `GEODE_TEST_PLAY` set it stays until somebody closes it. A computer
+    /// with no graphics card needs `GEODE_TEST_MESA`, a folder with
+    /// Mesa's `opengl32.dll` and what that needs, which go beside the Java.
+    pub async fn a_game(
+        place: &Place,
+        loader: Loader,
+        boxed: bool,
+        join: Option<&str>,
+    ) -> (Vec<String>, bool) {
+        println!("== {} {}", loader.display_name(), if boxed { "in a sandbox" } else { "without one" });
+        let client = geode_lib::net::client();
+        let paths = Paths { root: place.0.parent().unwrap().join("game") };
+        paths.ensure_all().await.unwrap();
+        let version = std::env::var("GEODE_TEST_VERSION").unwrap_or("1.21.1".into());
+        let build = match loader {
+            Loader::Vanilla => String::new(),
+            _ => geode_lib::meta::loader_versions(&client, loader, &version).await.unwrap()[0].clone(),
+        };
+        let progress = Progress::silent("test");
+        let manifests = ManifestCache::new();
+        let installed = geode_lib::install::install_version(
+            &client, &paths, &manifests, &version, loader, &build, None, &progress,
+        )
+        .await
+        .unwrap_or_else(|why| panic!("install: {why}"));
+        for file in std::env::var_os("GEODE_TEST_MESA").iter().flat_map(std::fs::read_dir).flatten() {
+            let file = file.unwrap();
+            let to = installed.java.with_file_name(file.file_name());
+            std::fs::copy(file.path(), to).unwrap();
+        }
+
+        let mut instance = Instance::new("Boxed In".into(), version, loader, build);
+        instance.id = format!("{}-{boxed}", loader.as_str());
+        instance.overrides.allow_unsandboxed = Some(!boxed);
+        instance.overrides.quick_play_server = join.map(String::from);
+        instance.save(&paths).await.unwrap();
+        // One of them keeps its settings beside the mods, and each is a jar with
+        // more jars in it.
+        let mods: &[&str] = match loader {
+            Loader::Vanilla => &[],
+            Loader::Fabric => &["lithium", "fabric-api"],
+            _ => &["lithium"],
+        };
+        let jar = |name: &str| paths.game_dir(&instance.id).join(format!("mods/{name}.jar"));
+        for name in mods {
+            from_modrinth(&client, name, loader.as_str(), &instance.mc_version, &jar(name)).await;
+        }
+        let session = Session {
+            username: "GeodeTester".into(),
+            uuid: offline_uuid("GeodeTester"),
+            access_token: "0".into(),
+            user_type: "legacy",
+        };
+        let mut plan =
+            geode_lib::launch::build_plan(&paths, &Config::default(), &instance, &installed, &session)
+                .unwrap();
+        geode_lib::launch::shield(&paths, &instance, &mut plan).await.unwrap();
+        std::fs::create_dir_all(&plan.game_dir).unwrap();
+        std::fs::write(
+            plan.game_dir.join("options.txt"),
+            format!(
+                "onboardAccessibility:false\nskipMultiplayerWarning:true\ntutorialStep:none\n{}\n",
+                std::env::var("GEODE_TEST_OPTIONS").unwrap_or_default()
+            ),
+        )
+        .unwrap();
+
+        let (heard, games) = (Arc::new(Recorder::default()), GameRegistry::default());
+        let lines = || {
+            let said = heard.events().into_iter().filter(|(topic, _)| topic == "geode://log");
+            said.map(|(_, line)| line).collect::<Vec<_>>()
+        };
+        let says = |what: &str| lines().iter().any(|line| line["message"].as_str().unwrap().contains(what));
+        let from = Instant::now();
+        geode_lib::launch::spawn(&(heard.clone() as EventSink), &paths, &instance, plan, games.clone())
+            .await
+            .unwrap_or_else(|why| panic!("start: {why}"));
+        let up = if join.is_some() { " advancements" } else { "-atlas" };
+        while !says(up) && games.is_running(&instance.id) && from.elapsed() < Duration::from_secs(300) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let took = from.elapsed();
+        // Long enough for somebody to look at it, and for it to fall over. Or
+        // for as long as somebody plays.
+        let from = Instant::now();
+        while games.is_running(&instance.id) && (plays() || from.elapsed() < Duration::from_secs(30)) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        #[cfg(windows)]
+        if boxed && games.is_running(&instance.id) {
+            // Who may do what with a file, less its name and Geode's own rights.
+            let rights = |path: PathBuf| {
+                let out = std::process::Command::new("icacls").arg(path).output().unwrap();
+                let said = String::from_utf8_lossy(&out.stdout).into_owned();
+                let ours = said.lines().filter(|line| line.contains("S-1-15-2-"));
+                ours.map(|line| line.rsplit(':').next().unwrap().to_string()).collect::<Vec<_>>()
+            };
+            let open = rights(paths.game_dir(&instance.id).join("options.txt"));
+            for name in mods {
+                println!("  {name}: {:?}, and the settings: {open:?}", rights(jar(name)));
+                assert_ne!(rights(jar(name)), open, "it could change {name}");
+            }
+        }
+        let (up, stayed) = (says(up), plays() || games.is_running(&instance.id));
+        let from = Instant::now();
+        games.stop(&instance.id);
+        while games.is_running(&instance.id) {
+            assert!(from.elapsed() < Duration::from_secs(60), "it did not stop");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        println!("== up after {took:?}, and stopped after {:?}", from.elapsed());
+        println!("  sound: {}", says("OpenAL initialized"));
+
+        let lines = lines();
+        if !up || !stayed || std::env::var_os("GEODE_TEST_SHOW").is_some() {
+            println!("== up {up}, stayed {stayed}");
+            lines.iter().for_each(|line| println!("  {} {}", line["level"], line["message"]));
+            for file in std::fs::read_dir(paths.game_dir(&instance.id)).unwrap().flatten() {
+                if file.file_name().to_string_lossy().starts_with("hs_err") {
+                    let told = std::fs::read_to_string(file.path()).unwrap_or_default();
+                    told.lines().take(110).for_each(|line| println!("  {line}"));
+                }
+            }
+        }
+        assert!(!says("Starting without a sandbox"));
+        assert!(!up || mods.iter().all(|name| says(name)), "a mod was not loaded");
+        let complaints = lines.iter().filter(|line| line["level"] == "WARN" || line["level"] == "ERROR");
+        let complaints = complaints
+            .map(|line| line["message"].as_str().unwrap().replace(|c: char| c.is_ascii_digit(), "#"))
+            .collect();
+        (complaints, up && stayed)
+    }
 }
