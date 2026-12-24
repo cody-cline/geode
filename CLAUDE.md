@@ -15,7 +15,7 @@ Knowing which of these a change belongs to is most of navigating this codebase.
 | Thing | Rust | What it is |
 |---|---|---|
 | **Instances** | `instance/`, `install/`, `launch/`, `meta/`, `auth/`, `java.rs` | A playable client: a Minecraft version, a loader, mods, worlds. Installed, then launched as a JVM. |
-| **Servers** | `server/` (16 files) | A server Geode installs, runs, and talks to over stdin. 14 kinds (`ServerKind`), backups, scheduled tasks, `server.properties`, the whitelist, ops and bans, a command probe. |
+| **Servers** | `server/` (17 files) | A server Geode installs, runs, and talks to over stdin. 14 kinds (`ServerKind`), backups, scheduled tasks, `server.properties`, the whitelist, ops and bans, a command probe. |
 | **Plans** | `plan/` | A *versionless* list of mods. You collect mods first; the resolver works out afterwards which loader and Minecraft version can run all of them. A mod can be held to one version by hand, and then only that file counts. |
 | **Shares** | `share/` (16 files), `deeplink.rs` | Three shapes: a `.geodepack` file you hand over, a server serving its pack to its own players over TLS (`geode://join`), and a pack the sharer uploaded wherever they already put files, whose `geode://pack?url=…&h=…` carries the address and the SHA-256 and nothing else (`share/packlink.rs`). Geode hosts nothing and holds no account anywhere. Carries provider content **by reference**, not by copying bytes. |
 
@@ -200,7 +200,7 @@ reads Sinytra Connector's real files for exactly this reason. The same trap in
 reverse: a server kind's mod loader is a fact about that software, not a guess
 (Banner is Fabric-based, not NeoForge — `ServerKind::mod_loader`).
 
-**`commands.rs` stays thin: validate, delegate, return.** 167 of the 168
+**`commands.rs` stays thin: validate, delegate, return.** 169 of the 170
 `#[tauri::command]` functions live there (the odd one out is
 `deeplink::take_pending_join`), and logic belongs in the module that owns it so
 the headless path can reach it too. A new command must be added in **two**
@@ -477,7 +477,7 @@ hundreds.
 ```
 config.json  accounts.json  hosts.json
 instances/<id>/         instance.json, media/, world-backups/, home/, .minecraft/
-servers/<id>/           server.json, share.json, media/, run/, backups/, probe/
+servers/<id>/           server.json, share.json, held-back.json, media/, run/, backups/, probe/
 plans/<id>.json         versionless mod lists
 versions/<id>/          merged (mc + loader) manifest and jar
 transfers/<id>/         a server arriving from another machine, not yet whole
@@ -587,8 +587,14 @@ GPU, and the instance log held no WARN or ERROR. The installer wrote
 `Software\Classes\geode`, an Apps & Features entry and both shortcuts, and
 `%APPDATA%\geode` held the instance afterwards.
 
-That is one launch, on one machine, by one person, and it is the whole of what
-anybody has done on Windows — keep saying so. macOS has still never been run at
+On 24 December the same laptop ran a portable `geoded`: a Paper 1.21.1 server
+in its container, seen there from outside, answered a ping, took a command,
+saved its world and stopped. Paper warns there that it cannot look up the
+processor and the page file, which is the sandbox and harms nothing. The app's
+own window with a sandboxed server behind it has not been tried.
+
+That is one launch and one server, on one machine, by one person, and it is the
+whole of what anybody has done on Windows — keep saying so. macOS has still never been run at
 all. Both code paths compile and the whole check suite passes on all three — it
 first did on 30 October, nine days after CI was added — but a suite passing is
 not somebody having used it, and that is the claim to make rather than implying
