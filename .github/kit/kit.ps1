@@ -54,7 +54,7 @@ function Play([string]$script, [string]$called) {
   Say ''; Say "######## $called, $([int]((Get-Date) - $began).TotalMinutes) minutes in"
   $over = $false
   & "$here\geode-test.exe" "$work\scripts\$script.txt" "$work\out\$script" 2>&1 | ForEach-Object {
-    $line = "$_"; Say $line
+    $line = "$_"; Say "$line$(if ($line -like '*THE SERVER IS UP*') { ": $(Get-Date -Format HH:mm:ss)" })"
     if ($line -match '^\[.*\] over$') { $over = $true }
     if ($line -match '^(PASS|FAIL) (\w+): (.*)$') { $short.Add("$($matches[1])  ${called}: $($matches[3])$(if ($matches[2] -eq 'F') { '  (without the sandbox, to compare)' })") }
     if ($line -match 'frames: drawn by (.*)$') { $short.Add("      ${called}: drawn by $($matches[1])") }
@@ -69,9 +69,9 @@ if ($What -eq 'play') { Play 'play' 'by hand' } else {
   $env:GEODE_TEST_SERVER_PORT = $port
   & "$here\sandbox-test.exe" 2>&1 | ForEach-Object { Say "$_" }
   $short.Add("$(if ($LASTEXITCODE -eq 0) { 'PASS' } else { 'FAIL' })  the sandbox itself: a program in it finds no way out")
-  $up = Get-Date -Format HH:mm; Play 'lan' "a server for another computer, port $port, up for five minutes from about $up"
+  Play 'lan' 'a server for another computer'
   $came = @($script:all | Where-Object { $_ -match '\]: (\w+) joined the game' } | ForEach-Object { $matches[1] } | Where-Object { $_ -notlike 'Tester*' } | Select-Object -Unique)
-  $short.Add("      the server for another computer: up from about $up to $(Get-Date -Format HH:mm), joined by $(if ($came) { $came -join ', ' } else { 'nobody' })")
+  $short.Add("      the server for another computer, port ${port}: up until $(Get-Date -Format HH:mm), joined by $(if ($came) { $came -join ', ' } else { 'nobody' })")
   # Nobody answers it, this least of all.
   $asked = @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'FirewallControlPanel|ShowNotificationDialog|FirewallUX' }).Count
   $short.Add("      a question from Windows' firewall: $(if ($asked) { 'is there, and nobody answered it' } else { 'none that this could see' })")

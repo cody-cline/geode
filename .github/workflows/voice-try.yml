@@ -255,7 +255,7 @@ jobs:
           codesign --verify --strict --verbose=2 "$app" 2>&1
   picks:
     if: contains(github.event.head_commit.message, '[picks]')
-    strategy: { fail-fast: false, matrix: { on: [windows-2022, windows-2025, macos-15-intel, macos-15] } }
+    strategy: { fail-fast: false, matrix: { on: [macos-15-intel, macos-15] } }
     runs-on: ${{ matrix.on }}
     timeout-minutes: 60
     steps:
@@ -326,8 +326,16 @@ jobs:
             src-tauri/target
           key: voicetry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: voicetry-${{ runner.os }}-${{ runner.arch }}-
+      # As main's own CI does, which fails at a warning.
+      - run: |
+          rustup update --no-self-update stable; rustup default stable; rustup component add clippy
+          mkdir -p ../dist; [ -e ../dist/index.html ] || echo '<html></html>' > ../dist/index.html
+          cargo clippy --all-targets -- -D warnings
+          cargo clippy --all-targets --no-default-features -- -D warnings
       - run: cargo test --no-default-features --lib
+        if: ${{ !cancelled() }}
       - run: cargo test --no-default-features --test sandbox -- --test-threads=1
+        if: ${{ !cancelled() }}
   xbox:
     if: contains(github.event.head_commit.message, '[xbox]')
     runs-on: windows-11-arm

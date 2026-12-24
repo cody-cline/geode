@@ -475,6 +475,20 @@ async fn this_computer_gets_in(place: &Place) {
     assert!(!geode_lib::sandbox::listens(server.id().unwrap()));
     server.kill().await.unwrap();
 
+    // So does a server with `server-ip=127.0.0.1`, and a Java leaves that
+    // address to Geode, which still lets in nobody else.
+    #[cfg(windows)]
+    {
+        let mut server = within(&place.reach("own"), "serve next to it", [port.to_string()]).spawn().unwrap();
+        assert_eq!(until(|| served("127.0.0.1")).await, "served 127.0.0.1");
+        let ours = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        ours.connect("192.0.2.1:9").unwrap();
+        let others = (ours.local_addr().unwrap().ip(), port).into();
+        std::net::TcpStream::connect_timeout(&others, Duration::from_secs(2)).unwrap_err();
+        assert!(!geode_lib::sandbox::listens(server.id().unwrap()));
+        server.kill().await.unwrap();
+    }
+
     // The other way is open on Linux and on a Mac, and Windows keeps it shut.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -663,6 +677,8 @@ fn inside(args: &[OsString]) {
             serve(("0.0.0.0", port))
         }
         "serve here" => serve(("127.0.0.1", at_port(&args[1]))),
+        #[cfg(windows)]
+        "serve next to it" => serve(("127.0.0.2", at_port(&args[1]))),
         // And whether a port is one of its own, before that.
         #[cfg(windows)]
         "own ports" => {
@@ -876,7 +892,11 @@ async fn a_minecraft_server(place: &Place, kind: ServerKind) {
     server.save(&paths).await.unwrap();
     let run = paths.server_run(&server.id);
     let properties = "motd=boxed in\nlevel-type=minecraft\\:flat\nonline-mode=false\nwhite-list=false\ndifficulty=peaceful";
-    std::fs::write(run.join("server.properties"), format!("server-port={}\n{properties}\n", port())).unwrap();
+    let set = |more: &str| {
+        let all = format!("server-port={}\n{properties}\n{more}", port());
+        std::fs::write(run.join("server.properties"), all).unwrap();
+    };
+    set("");
     // One that keeps its settings, and libraries it downloads, in `plugins/`.
     // It wants a newer Java than the oldest of them run on.
     let plugin = kind == ServerKind::Paper && server.java_major.is_some_and(|java| java > 8);
@@ -894,9 +914,10 @@ async fn a_minecraft_server(place: &Place, kind: ServerKind) {
 
     it_starts_and_stops(&client, place, &paths, &server, planted).await;
     assert!(run.join("world/level.dat").is_file(), "it saved no world");
-    // And again, with all it unpacked the first time, and without what somebody
-    // put there meanwhile.
+    // And again, with all it unpacked the first time, without what somebody put
+    // there meanwhile, and only for this computer.
     assert!(run.join(planted).is_file());
+    set("server-ip=127.0.0.1\n");
     it_starts_and_stops(&client, place, &paths, &server, planted).await;
     assert!(software() == before, "the server's own jar has changed");
     assert!(!plugin || run.join("plugins/LuckPerms/config.yml").is_file());

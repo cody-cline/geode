@@ -37,6 +37,11 @@ harness = false
 
 # TEMPORARY
 [[test]]
+name = "pick_try"
+harness = false
+required-features = ["desktop"]
+
+[[test]]
 name = "voice_try"
 harness = false
 
@@ -54,6 +59,8 @@ desktop = [
     "dep:tauri-plugin-deep-link",
     "dep:tauri-plugin-single-instance",
     "dep:tauri-plugin-updater",
+    "dep:rfd",
+    "dep:objc2-app-kit",
 ]
 
 [build-dependencies]
@@ -161,6 +168,16 @@ getrandom = "0.3.4"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# What `tauri-plugin-dialog` shows its windows with, and what that is made of.
+# On a Mac the plugin cannot show one that belongs to none of ours. See `pick` in
+# `desktop.rs`.
+[target.'cfg(target_os = "macos")'.dependencies]
+rfd = { version = "0.16", default-features = false, optional = true }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "NSRunningApplication",
+    "NSWorkspace",
+], optional = true }
+
 # What `0o600` is on Windows: the DACL `auth/store/winacl.rs` puts on
 # `accounts.json`, `hosts.json`, `config.json`, a server's share password and
 # the sharing key, because Windows has no mode to ask for. Already in the
@@ -187,6 +204,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_StationsAndDesktops",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
@@ -203,8 +221,8 @@ windows = { version = "0.57", features = [
 mock-igd = "0.3"
 # Paused time, so a two-minute wait is tested without taking two minutes.
 tokio = { version = "1", features = ["test-util"] }
+tauri = { version = "2", features = ["test"] }
 
-# Moving the mouse, as somebody at a game would.
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_Graphics_Gdi"] }
 

@@ -1,7 +1,7 @@
 # A server in its sandbox, for somebody on another computer to join.
 prop motd=Geode test: join now
 server vanilla 1.21.1 25590
+echo THE SERVER IS UP on port 25590, for five minutes from now
 sleep 300
 count server joined the game
-count server players on other computers
 stopserver

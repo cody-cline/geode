@@ -43,14 +43,22 @@ In it:   test.cmd    all of it by itself, with nobody there
    While it runs the details are in there already, and the top comes at the end.
    So a file without line 1 like that is a test that was broken off.
 
-4. The firewall
-   Windows asks about "OpenJDK Platform binary" when a server or a game opens a
-   port. Nobody has to answer: everything here is on the same PC, and the test
-   goes on with the question standing there. Only the owner answers it. Cancel
-   changes nothing for the test. The test changes no rule.
-   The port is 25590: the owner's own rule lets everybody in on 25565-25575.
-   To see that another computer gets in, somebody has to say Allow, and can then
-   join at the laptop's address and port 25590 while play.cmd is running.
+4. Joining from another PC
+   The last thing test.cmd does is a server for Minecraft 1.21.1 on port 25590,
+   up for five minutes. It comes about @LAN@ minutes after the start, and
+   result.txt has this line, with the time, when it can be joined:
+     THE SERVER IS UP on port 25590, for five minutes from now
+   Join at the laptop's address, with any name: it does not ask who somebody is,
+   and it is empty and new. Who came is among the lines at the top of result.txt.
+   Nobody getting in is no FAIL there. It is what a firewall does that nobody has
+   said yes to, and those lines tell whether Windows asked.
+   Another port: "set GEODE_TEST_SERVER_PORT=25571" before starting test.cmd.
+   Everything in it then uses that one.
+
+   Windows may ask, in the last quarter of an hour, whether "OpenJDK Platform
+   binary" and "sandbox-test.exe" may be reached from other computers. Nobody
+   answers, and the test does not either: it goes on with the question standing
+   there. The test changes no rule.
 
 5. By hand, if the owner ever wants to: play.cmd
    Minecraft 1.21.1 opens by itself in two or three minutes, in the sandbox, with
@@ -66,10 +74,10 @@ In it:   test.cmd    all of it by itself, with nobody there
 What is left behind
    Both delete their folder "work" at the end, and result.txt or play.txt says
    whether it and the sandboxes are gone. Then delete the folder GeodeTest\voice.
-   Left over are the windows from 2., an entry in the browser's history, and in
-   Windows' list of firewall rules one line for each time the question was
-   answered, about a Java that is gone. That line does nothing, and only the owner
-   takes it out.
+   Left over are the windows from 2., which somebody closes, an entry in the
+   browser's history, and Windows' question from 4., if it asked. Cancel closes
+   that. Windows then notes down a rule about a Java that is gone, which does
+   nothing, and only the owner takes it out.
    To see for yourself that no sandbox is left:
      Get-ChildItem "$env:LOCALAPPDATA\Packages" -Filter geode.*
      Get-Item HKCU:\Software\Geode\Sandboxes

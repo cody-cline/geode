@@ -11,6 +11,8 @@ for all in open: many: save: open:shown save:shown open:hidden save:hidden; do
   "$exe" $how "/tmp/try/her files" > /tmp/try/$how.txt 2>&1 & p=$!
   sleep 3; open -a TextEdit "/tmp/try/her files/two.txt"; sleep 4; echo "in front before: $(front)"
   sleep 8; echo "in front after: $(front)"; screencapture -x /tmp/try/shots/$name-0.png
+  # With Geode's own window there the keyboard stays with the game until somebody clicks.
+  [ "$PICK_WINDOW" = shown ] && { keys "click at {$([ $how = save ] && echo 510, 156 || echo 584, 102)}"; sleep 1; echo "in front after a click: $(front)"; }
   [ $how = save ] || { keys 'keystroke "one"'; sleep 1; }
   [ $how = many ] && keys 'keystroke "a" using command down'
   sleep 1; keys 'key code 36'; sleep 4; screencapture -x /tmp/try/shots/$name-1.png

@@ -108,6 +108,9 @@ public final class Probe {
     /** The word in the agent's argument that asks for {@link Contained}. */
     private static final String CONTAINED = "contained";
 
+    /** And the one beside it that asks for {@link Nearby}. */
+    private static final String SERVING = "serving";
+
     /** The word in the agent's argument that asks for {@link Playing}. */
     private static final String PLAYING = "playing";
 
@@ -134,6 +137,14 @@ public final class Probe {
                 } catch (Throwable t) {
                     moan("could not teach Java about its sandbox", t);
                 }
+            }
+        }
+        if (asked.contains(SERVING) && hookOnBootstrap(inst)) {
+            inst.addTransformer(new Nearby(), true);
+            try {
+                inst.retransformClasses(Class.forName(Nearby.NET.replace('/', '.')));
+            } catch (Throwable t) {
+                moan("could not let this computer in", t);
             }
         }
         if (asked.contains(PLAYING) && hookOnBootstrap(inst)) {
@@ -169,8 +180,8 @@ public final class Probe {
                 if ("debug".equals(part.trim())) {
                     debug = true;
                 } else if (!part.trim().isEmpty() && !SHIELD.equals(part.trim())
-                        && !CONTAINED.equals(part.trim()) && !PLAYING.equals(part.trim())
-                        && !UNHEARD.equals(part.trim())) {
+                        && !CONTAINED.equals(part.trim()) && !SERVING.equals(part.trim())
+                        && !PLAYING.equals(part.trim()) && !UNHEARD.equals(part.trim())) {
                     path = part.trim();
                 }
             }
@@ -426,9 +437,60 @@ public final class Probe {
     }
 
     /**
+     * Has a server that is only for this computer listen at the address next to
+     * the usual one: see {@link Outside#bound}.
+     *
+     * <p>This is where every way Java has of opening a port comes through. In
+     * Java 8 two do not, which is what RCON and voice chat use there, and those
+     * stay out of reach.
+     */
+    private static final class Nearby implements ClassFileTransformer {
+        static final String NET = "sun/nio/ch/Net";
+        private static final String ADDRESS = "Ljava/net/InetAddress;";
+
+        public byte[] transform(ClassLoader loader, String name, Class<?> beingRedefined,
+                                ProtectionDomain domain, byte[] bytes) {
+            if (!NET.equals(name)) {
+                return null;
+            }
+            try {
+                ClassReader reader = new ClassReader(bytes);
+                ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
+                reader.accept(new ClassVisitor(Opcodes.ASM9, writer) {
+                    @Override
+                    public MethodVisitor visitMethod(int access, final String name, final String descriptor,
+                                                     String signature, String[] exceptions) {
+                        return new MethodVisitor(Opcodes.ASM9,
+                                super.visitMethod(access, name, descriptor, signature, exceptions)) {
+                            @Override
+                            public void visitCode() {
+                                super.visitCode();
+                                if (!"bind".equals(name) || !descriptor.equals("(Ljava/net/ProtocolFamily;"
+                                        + "Ljava/io/FileDescriptor;" + ADDRESS + "I)V")) {
+                                    return;
+                                }
+                                super.visitVarInsn(Opcodes.ALOAD, 2);
+                                super.visitVarInsn(Opcodes.ILOAD, 3);
+                                super.visitMethodInsn(Opcodes.INVOKESTATIC, "geode/probe/Outside", "bound",
+                                        "(" + ADDRESS + "I)" + ADDRESS, false);
+                                super.visitVarInsn(Opcodes.ASTORE, 2);
+                            }
+                        };
+                    }
+                }, 0);
+                return writer.toByteArray();
+            } catch (Throwable t) {
+                moan("could not let this computer in", t);
+                return null;
+            }
+        }
+    }
+
+    /**
      * Sends what a game in the sandbox wants of the rest of the computer to
      * {@link Outside}: every way Minecraft has had to open a page or a folder,
-     * and on Windows connecting to a server.
+     * the windows that mods have to pick a file in, and on Windows connecting to
+     * a server.
      *
      * <p>None of these classes is Mojang's, so they have the same names in
      * every version. What each does is replaced or put first with no branch in
@@ -447,6 +509,8 @@ public final class Probe {
                         || name.equals("java/awt/Desktop")
                         || name.equals("sun/awt/windows/WClipboard")
                         || name.equals("org/lwjgl/sdl/SDLMisc")
+                        || name.equals("org/lwjgl/sdl/SDLDialog")
+                        || name.equals("org/lwjgl/util/tinyfd/TinyFileDialogs")
                         || name.equals("org/lwjgl/opengl/WindowsDisplay")
                         || name.equals("io/netty/channel/socket/nio/NioSocketChannel"))
                         ? sentOutside(bytes) : null;
@@ -645,8 +709,11 @@ public final class Probe {
         SENDS.put("connect(" + ADDRESS + ")Ljava/nio/channels/DatagramChannel;", 1);
     }
 
+    /** What shows a window to pick files in, of the two libraries that have one. */
+    private static final String PICKS = "(tinyfd_|SDL_Show)\\w*(File|Folder)Dialog\\w*";
+
     private static byte[] sentOutside(byte[] bytes) {
-        ClassReader reader = new ClassReader(bytes);
+        final ClassReader reader = new ClassReader(bytes);
         ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
         reader.accept(new ClassVisitor(Opcodes.ASM9, writer) {
             @Override
@@ -662,6 +729,39 @@ public final class Probe {
                     mv.visitVarInsn(Opcodes.ALOAD, answers ? 0 : 1);
                     outside(mv, "open", "(L" + argument + ";)" + (answers ? "Z" : "V"));
                     mv.visitInsn(answers ? Opcodes.IRETURN : Opcodes.RETURN);
+                    mv.visitMaxs(0, 0);
+                    mv.visitEnd();
+                    return null;
+                }
+                if (name.matches(PICKS)) {
+                    Type[] takes = Type.getArgumentTypes(descriptor);
+                    String object = "java/lang/Object";
+                    mv.visitCode();
+                    mv.visitLdcInsn(Type.getObjectType(reader.getClassName()));
+                    mv.visitLdcInsn(name);
+                    mv.visitIntInsn(Opcodes.BIPUSH, takes.length);
+                    mv.visitTypeInsn(Opcodes.ANEWARRAY, object);
+                    int at = 0;
+                    for (int i = 0; i < takes.length; i++) {
+                        mv.visitInsn(Opcodes.DUP);
+                        mv.visitIntInsn(Opcodes.BIPUSH, i);
+                        mv.visitVarInsn(takes[i].getOpcode(Opcodes.ILOAD), at);
+                        at += takes[i].getSize();
+                        String box = takes[i] == Type.LONG_TYPE ? "java/lang/Long"
+                                : takes[i] == Type.INT_TYPE ? "java/lang/Integer"
+                                : takes[i] == Type.BOOLEAN_TYPE ? "java/lang/Boolean" : null;
+                        if (box != null) {
+                            mv.visitMethodInsn(Opcodes.INVOKESTATIC, box, "valueOf",
+                                    "(" + takes[i] + ")L" + box + ";", false);
+                        }
+                        mv.visitInsn(Opcodes.AASTORE);
+                    }
+                    outside(mv, "picked", "(Ljava/lang/Class;Ljava/lang/String;[L" + object
+                            + ";)Ljava/lang/String;");
+                    if (descriptor.endsWith("V")) {
+                        mv.visitInsn(Opcodes.POP);
+                    }
+                    mv.visitInsn(descriptor.endsWith("V") ? Opcodes.RETURN : Opcodes.ARETURN);
                     mv.visitMaxs(0, 0);
                     mv.visitEnd();
                     return null;
