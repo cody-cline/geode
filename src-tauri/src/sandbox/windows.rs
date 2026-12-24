@@ -81,6 +81,7 @@ use crate::error::{Context, Error, Result};
 /// what the helper hands a port to, for one direction and for the other.
 const HELPER: &str = "--geode-sandbox";
 const RELAY: &str = "--geode-sandbox-relay";
+const RELAY_HERE: &str = "--geode-sandbox-relay-here";
 const RELAY_DATAGRAMS: &str = "--geode-sandbox-relay-datagrams";
 const WAY_OUT: &str = "--geode-sandbox-way-out";
 
@@ -220,7 +221,9 @@ pub fn helper() {
     let mut args = std::env::args_os().skip(1);
     match args.next() {
         Some(what) if what == HELPER => {}
-        Some(what) if what == RELAY => relay(args),
+        // By an address of this computer that nothing outside has open.
+        Some(what) if what == RELAY => relay(args, "127.0.0.2"),
+        Some(what) if what == RELAY_HERE => relay(args, "127.0.0.1"),
         Some(what) if what == RELAY_DATAGRAMS => {
             let (outside, port) = handed(args);
             let _ = datagrams::relay(outside.into(), port);
@@ -515,16 +518,25 @@ fn doors(order: &Order, container: PSID, job: &OwnedHandle, open: &mut Vec<(Talk
             continue;
         }
         // Not when the program said nobody else may have the port, which Java
-        // does unless it is told not to. One that is open for this computer
-        // alone has the usual address for itself, and a browser that is sent to
-        // `localhost` tries the other one first.
-        let at = (if at == At::Everywhere { "127.0.0.1" } else { "::1" }, port);
-        let (role, socket) = match talk {
-            Talk::Connections => (RELAY, TcpListener::bind(at).map(OwnedSocket::from)),
-            Talk::Datagrams => (RELAY_DATAGRAMS, UdpSocket::bind(at).map(OwnedSocket::from)),
+        // does unless it is told not to. `localhost` is two addresses, and a
+        // game with a newer Forge tries only the first one Windows names, as a
+        // browser may. What is open for this computer alone has the usual one
+        // for itself.
+        let (role, addresses): (_, &[_]) = match (talk, at) {
+            (Talk::Connections, At::Everywhere) => (RELAY, &["127.0.0.1", "::1"]),
+            (Talk::Connections, At::ThisComputer) => (RELAY_HERE, &["::1"]),
+            (Talk::Datagrams, _) => (RELAY_DATAGRAMS, &["127.0.0.1", "::1"]),
         };
-        let Ok(socket) = socket else { continue };
-        if hand_over(order, container, job, role, &socket, port).is_ok() {
+        let mut opened = false;
+        for &at in addresses {
+            let socket = match talk {
+                Talk::Connections => TcpListener::bind((at, port)).map(OwnedSocket::from),
+                Talk::Datagrams => UdpSocket::bind((at, port)).map(OwnedSocket::from),
+            };
+            let Ok(socket) = socket else { continue };
+            opened |= hand_over(order, container, job, role, &socket, port).is_ok();
+        }
+        if opened {
             open.push((talk, port));
         }
     }
@@ -694,13 +706,9 @@ fn is_in(job: &OwnedHandle, program: u32) -> bool {
 
 /// Pass on what comes in at a port that was opened outside to the program that
 /// has the same one open in here, until the job ends.
-fn relay(args: impl Iterator<Item = OsString>) -> ! {
+fn relay(args: impl Iterator<Item = OsString>, at: &'static str) -> ! {
     let (listener, port) = handed(args);
     let listener = TcpListener::from(listener);
-    // For one that is open everywhere by an address of this computer that
-    // nothing outside has open. See `doors` for the other kind.
-    let everywhere = listener.local_addr().is_ok_and(|at| at.is_ipv4());
-    let at = if everywhere { "127.0.0.2" } else { "127.0.0.1" };
     for outside in listener.incoming().flatten() {
         std::thread::spawn(move || pass_both(outside, TcpStream::connect((at, port))?));
     }

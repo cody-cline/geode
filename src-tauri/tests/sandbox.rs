@@ -435,6 +435,17 @@ async fn this_computer_gets_in(place: &Place) {
             assert_eq!(answer, format!("served {word}"));
         }
     }
+    // By the other address `localhost` has as well.
+    #[cfg(windows)]
+    {
+        let mut said = String::new();
+        let mut stream = std::net::TcpStream::connect(("::1", port)).unwrap();
+        stream.read_to_string(&mut said).unwrap();
+        assert_eq!(said, "served 127.0.0.1");
+        let player = std::net::UdpSocket::bind("[::1]:0").unwrap();
+        let to = (std::net::Ipv6Addr::LOCALHOST, port).into();
+        assert_eq!(until(|| ask(&player, to, "three").ok()).await, "served three");
+    }
     #[cfg(windows)]
     if place.is_for_a_game() {
         assert!(geode_lib::sandbox::listens(server.id().unwrap()));
