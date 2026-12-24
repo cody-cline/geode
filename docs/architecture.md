@@ -188,7 +188,7 @@ library with no webview in its dependency tree at all.
   off until somebody turns it on for an instance, because nobody has played for
   long in one: `SANDBOXED_UNLESS_SAID` in `instance/mod.rs` is the line to
   change. The game gets the same folders, and the jars in `mods/` only to read.
-  Eight things are arranged differently:
+  Nine things are arranged differently:
   - *Skins* are downloaded into the middle of the assets, which every instance
     reads. So a game is told of an assets folder of its own, with links to the
     shared ones and a real `skins` in it.
@@ -230,6 +230,10 @@ library with no webview in its dependency tree at all.
     `launch/picture.rs` puts it there. That is Java's own way of copying. A mod
     with a library of its own, such as Screencopy, leaves an empty clipboard,
     and so does one that copies a file.
+  - *Filling the screen* begins in Minecraft up to 1.12.2 with setting the screen
+    to the size it already has. Windows refuses a container even that, and the
+    game ended over it, so the agent has it go on (`nSwitchDisplayMode` in
+    `Probe.java`).
 
   Neither takes a wrapper command: the launch is refused rather than started
   without it.
