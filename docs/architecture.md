@@ -227,6 +227,9 @@ library with no webview in its dependency tree at all.
     a PlayStation controller shows as an Xbox one, its middle button is not
     there, and its directional pad does nothing while two ways are pressed. What
     Minecraft 1.12.2 and older had for controllers, LWJGL 2's own, finds none.
+    And an older Windows can keep them all from a container: Server 2022 does,
+    and 2025 and Windows 11 do not. Nobody has tried Windows 10, which is older
+    still.
   - *The microphone* is given to a game on both unless `allow_microphone` is
     `false`. macOS asks the player as well, about Geode, because Geode is what
     started the game: `Info.plist` says what for and `Entitlements.plist` lets it
