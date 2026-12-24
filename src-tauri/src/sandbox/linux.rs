@@ -63,6 +63,15 @@ pub async fn unavailable() -> Option<&'static str> {
     Some(if in_a_container() {
         "Geode is running in a container, and those do not allow it. The container still \
          keeps its servers away from the rest of this computer, but not from each other."
+    } else if std::fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+        .is_ok_and(|on| on.trim() == "1")
+    {
+        // Ubuntu, which has the rule that allows this and does not put it in
+        // place itself before 25.04.
+        "Ubuntu does not let programs make one until you allow it. Run this in a terminal and \
+         start the server again: sudo apt install apparmor-profiles && sudo install -m 644 \
+         /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/ && sudo \
+         apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict"
     } else {
         "This system does not let programs make one. Allow unprivileged user namespaces for \
          bubblewrap (bwrap)."
