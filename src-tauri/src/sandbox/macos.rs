@@ -10,7 +10,7 @@
 //! (`packages/modrinth-sandbox` in modrinth/code, MIT or Apache-2.0).
 
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use tokio::process::Command;
 
@@ -196,6 +196,13 @@ pub async fn unavailable() -> Option<&'static str> {
     }
 }
 
+/// The folder for temporary files that a program with this reach has.
+pub fn temporary(reach: &Reach) -> PathBuf {
+    let own = std::env::temp_dir().join(reach.name());
+    let _ = std::fs::create_dir_all(&own);
+    own
+}
+
 pub fn command(program: &Path, reach: &Reach) -> Command {
     let mut command = Command::new(SANDBOX_EXEC);
     let mut rules = RULES.to_string();
@@ -233,9 +240,12 @@ pub fn command(program: &Path, reach: &Reach) -> Command {
     // so this gets one of its own inside it. Java and the system's libraries
     // take no notice of `TMPDIR`; they ask the system, which reads the other.
     let name = reach.name();
-    let temporary = std::env::temp_dir().join(&name);
-    let _ = std::fs::create_dir_all(&temporary);
+    let temporary = temporary(reach);
     allow(WRITE, &temporary);
+    // Only Geode can listen there, and does: see `launch/discord.rs`.
+    if reach.plays {
+        allow("network-outbound", &temporary);
+    }
     // Beside that folder is the one for caches, which by that same name is where
     // a game's graphics are kept once they have been worked out.
     let cache = std::env::temp_dir().with_file_name("C").join(&name);

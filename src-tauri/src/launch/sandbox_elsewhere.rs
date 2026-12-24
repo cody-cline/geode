@@ -84,6 +84,19 @@ pub async fn command(
             reach = reach.told(name, value);
         }
     }
+    let mut beside = Beside::new();
+    #[cfg(target_os = "macos")]
+    let discord = super::discord::Listener::at(&crate::sandbox::temporary(&reach).join("discord-ipc-0"));
+    #[cfg(windows)]
+    let discord = crate::sandbox::who(&reach)
+        .and_then(|game| Ok(super::discord::Listener::open(&game)?));
+    if let Ok(discord) = discord {
+        #[cfg(windows)]
+        {
+            reach = reach.told("GEODE_DISCORD", &discord.start);
+        }
+        beside.spawn(super::discord::stand_in(discord));
+    }
     reach = reach.told("GEODE_OPEN", &asks);
     if cfg!(unix) {
         reach = reach.told("HOME", &home);
@@ -110,7 +123,6 @@ pub async fn command(
             false => command.arg(arg),
         };
     }
-    let mut beside = Beside::new();
     beside.spawn(open_what_it_asks(asks, plan.game_dir.clone(), paths.opened(), open, say));
     Ok((command, beside))
 }

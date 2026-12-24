@@ -8,6 +8,7 @@ import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
 import java.lang.reflect.Method;
 import java.net.DatagramSocket;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -141,6 +142,9 @@ public final class Probe {
             }
             if (File.separatorChar == '\\') {
                 inst.addTransformer(new Padded(), false);
+                if (System.getenv("GEODE_DISCORD") != null) {
+                    inst.addTransformer(new Named(), false);
+                }
             }
             inst.addTransformer(new Playing(), true);
             try {
@@ -450,6 +454,45 @@ public final class Probe {
                 moan("could not send " + name + " outside", t);
                 return null;
             }
+        }
+    }
+
+    /**
+     * Has mods look for Discord by the name that Geode answers to for this game,
+     * which is in <code>GEODE_DISCORD</code> and as long as Discord's own, so
+     * that a class stays what it is in everything else.
+     *
+     * <p>Every mod brings what it does this with under a name of its own, so it
+     * is looked for in all of them.
+     */
+    private static final class Named implements ClassFileTransformer {
+        private static final byte[] DISCORDS = "discord-ipc-".getBytes(StandardCharsets.UTF_8);
+        /** How far on it can be at least, by the byte where it would end. */
+        private static final int[] STEP = new int[256];
+        private final byte[] ours = System.getenv("GEODE_DISCORD").getBytes(StandardCharsets.UTF_8);
+
+        static {
+            Arrays.fill(STEP, DISCORDS.length);
+            for (int i = 0; i < DISCORDS.length - 1; i++) {
+                STEP[DISCORDS[i]] = DISCORDS.length - 1 - i;
+            }
+        }
+
+        public byte[] transform(ClassLoader loader, String name, Class<?> beingRedefined,
+                                ProtectionDomain domain, byte[] bytes) {
+            byte[] renamed = null;
+            int last = DISCORDS.length - 1;
+            for (int at = 0; loader != null && at + last < bytes.length; at += STEP[bytes[at + last] & 0xff]) {
+                int same = 0;
+                while (same <= last && bytes[at + same] == DISCORDS[same]) {
+                    same++;
+                }
+                if (same > last) {
+                    renamed = renamed == null ? bytes.clone() : renamed;
+                    System.arraycopy(ours, 0, renamed, at, ours.length);
+                }
+            }
+            return renamed;
         }
     }
 

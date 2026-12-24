@@ -133,7 +133,7 @@ library with no webview in its dependency tree at all.
   `sandbox/`). It can change its own `.minecraft`, except for the jars that are in
   `mods/` when it starts, and a home folder of its own,
   `instances/<id>/home`; it can read what every instance is started from; and
-  it has the graphics card, the controllers, the sound and the screen. Four
+  it has the graphics card, the controllers, the sound and the screen. Five
   things are arranged differently from the obvious way, each because the
   obvious way was a way out:
   - *Sound* goes through `launch/sound.rs`, never straight to the sound server.
@@ -157,6 +157,12 @@ library with no webview in its dependency tree at all.
     the dots (`launch/screenshot.rs`), in `cache/opened/`, where no game
     reaches. One at a time, twenty in ten minutes, and what is asked for too
     soon is dropped.
+  - *Discord* does not hear from a game, because it also tells whoever asks who
+    is signed in, and passes invitations on. A mod that shows what is being
+    played talks to `launch/discord.rs`, and Geode shows it: two lines, a time,
+    and the pictures that the mod's application has at Discord. Each is written
+    anew. Link buttons, invitations to join and pictures from other sites are
+    left out, and the mod hears of a made-up player. Nothing of it is logged.
   - *An instance's variables and wrapper command* apply inside only, because an
     imported pack can bring both. Which sockets and folders are given is
     decided from Geode's own environment.
@@ -187,12 +193,18 @@ library with no webview in its dependency tree at all.
   off until somebody turns it on for an instance, because nobody has played for
   long in one: `SANDBOXED_UNLESS_SAID` in `instance/mod.rs` is the line to
   change. The game gets the same folders, and the jars in `mods/` only to read.
-  Nine things are arranged differently:
+  Ten things are arranged differently:
   - *Skins* are downloaded into the middle of the assets, which every instance
     reads. So a game is told of an assets folder of its own, with links to the
     shared ones and a real `skins` in it.
   - *Opening a page or a folder* goes to Geode through a file that the agent
     writes (`Outside` in `agent/`), under the same rules as on Linux.
+  - *Discord* has the same stand-in as on Linux. On a Mac it listens in the
+    game's folder for temporary files. On Windows mods stop at the first of
+    Discord's names, which is Discord, so the agent has them look for a name of
+    this game's own, which only its container may open (`Named` in `agent/`). A
+    mod with a library of its own for this, as some before 1.13 have, looks past
+    that and shows nothing there.
   - *A server on this computer* is out of reach on Windows, where a container
     and what is around it cannot connect to each other. The agent sends such a
     connection to a helper that can: `way_out` in `sandbox/windows.rs`. That is

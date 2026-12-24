@@ -835,6 +835,28 @@ fn profile(name: &str) -> Result<PSID> {
     Ok(sid)
 }
 
+/// Who a program with this reach is to Windows, in the words that Windows has
+/// for it, whether or not it runs yet.
+pub fn who(reach: &Reach) -> Result<String> {
+    let name = wide(reach.name());
+    let (mut sid, mut text) = (null_mut(), null_mut());
+    // SAFETY: a string that ends in a NUL, and two answers that are given back
+    // to Windows, the second once it has been read.
+    unsafe {
+        let known = DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &mut sid);
+        if known < 0 {
+            return Err(io::Error::from_raw_os_error(known & 0xffff).into());
+        }
+        let done = yes(ConvertSidToStringSidW(sid, &mut text));
+        FreeSid(sid);
+        done?;
+        let length = (0..).take_while(|&at| *text.add(at) != 0).count();
+        let who = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
+        LocalFree(text.cast());
+        Ok(who)
+    }
+}
+
 /// Whether a container can be let into `path`, or is already.
 pub fn could_let_in(path: &Path) -> bool {
     let Ok(real) = std::fs::canonicalize(path) else { return false };
