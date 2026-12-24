@@ -82,8 +82,9 @@ Modrinth sells hosted servers rather than installing one on your machine.
 
 Linux — AppImage, `.deb` and `.rpm` on the [releases page](https://github.com/cody-cline/geode/releases).
 
-Windows and macOS installers are built by CI and their tests pass there, but
-nobody has launched Geode on either. See [docs/releasing.md](docs/releasing.md).
+Windows and macOS installers are built by CI and their tests pass there. Geode
+has been installed and played on one Windows laptop, once, and never on a Mac.
+See [docs/releasing.md](docs/releasing.md).
 
 ## Build
 
