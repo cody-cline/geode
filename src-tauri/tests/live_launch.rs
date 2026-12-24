@@ -94,6 +94,7 @@ fn never_rendered(log: &[String]) -> Result<&str, String> {
 struct Playing {
     games: GameRegistry,
     id: String,
+    #[cfg_attr(windows, allow(dead_code))]
     pid: u32,
     since: Instant,
     /// Everything it has said, and Geode about it.
