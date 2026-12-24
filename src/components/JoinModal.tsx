@@ -482,10 +482,14 @@ export default function JoinModal({
 
           {preview.existing && <StatusNote line={existingLine(preview.existing)} />}
 
-          <p className="hint" style={{ marginTop: 0 }}>
-            Importing makes a new instance and downloads this server&apos;s mods,
-            which run as code when you play. Join servers you trust.
-          </p>
+          <StatusNote
+            line={{
+              tone: "warn",
+              title: "Do not import this unless you trust whoever runs the server",
+              detail:
+                "Its mods are programs, and they can do anything on this computer that you can. Whoever runs it can add or change mods later, and Geode installs those when you press Play.",
+            }}
+          />
         </>
       )}
     </Modal>

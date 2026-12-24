@@ -223,11 +223,14 @@ export default function PackLinkModal({
               />
             )}
 
-          <p className="hint" style={{ marginTop: 0 }}>
-            Importing makes a new instance and downloads the mods this pack
-            names, which run as code when you play. Import packs from people
-            you trust.
-          </p>
+          <StatusNote
+            line={{
+              tone: "warn",
+              title: "Do not import this unless you trust whoever sent it",
+              detail:
+                "Its mods are programs, and they can do anything on this computer that you can.",
+            }}
+          />
         </>
       )}
     </Modal>
