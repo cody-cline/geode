@@ -6,6 +6,7 @@ pub mod modpack;
 pub mod multiplayer;
 /// The byte-level NBT walk `servers.dat` and `level.dat` share.
 pub mod nbt;
+pub mod pack_reader;
 pub mod pack_update;
 pub mod prism;
 pub mod replan;

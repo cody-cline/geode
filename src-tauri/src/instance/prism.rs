@@ -84,7 +84,7 @@ const INDEXED: [(ContentKind, &[&str]); 3] = [
 ];
 
 /// A Prism instance as its own two files describe it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PrismInstance {
     pub name: String,
     pub notes: String,

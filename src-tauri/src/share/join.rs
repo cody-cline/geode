@@ -493,7 +493,7 @@ fn refusal(status: reqwest::StatusCode, body: &[u8]) -> Error {
 /// What a server said, as a line of copy: its first line, trimmed, and no more
 /// of it than a sentence. `None` for a field with nothing in it, which is a
 /// server saying nothing rather than a server saying "".
-pub(super) fn one_line_of(said: &str) -> Option<String> {
+pub(crate) fn one_line_of(said: &str) -> Option<String> {
     let line: String = said.lines().next()?.trim().chars().take(MAX_SAID).collect();
     (!line.is_empty()).then_some(line)
 }

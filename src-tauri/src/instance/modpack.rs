@@ -34,7 +34,7 @@ use crate::paths::Paths;
 
 use super::content::{ContentKind, ContentRecord};
 use super::export::Selection;
-use super::{prism, Instance};
+use super::{pack_reader, prism, Instance};
 
 // ---------------------------------------------------------------------------
 // modrinth.index.json
@@ -155,9 +155,9 @@ fn loader_from_dependencies(deps: &HashMap<String, String>) -> (String, Loader, 
 // CurseForge manifest.json
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct CfManifest {
+pub(super) struct CfManifest {
     /// What this manifest is. Optional here only so that a manifest without it
     /// parses far enough to be refused by name — see [`check_is_modpack`].
     #[serde(default)]
@@ -221,7 +221,7 @@ fn default_overrides() -> String {
     "overrides".into()
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CfMinecraft {
     version: String,
@@ -229,14 +229,14 @@ struct CfMinecraft {
     mod_loaders: Vec<CfModLoader>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct CfModLoader {
     id: String,
     #[serde(default)]
     primary: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CfManifestFile {
     #[serde(rename = "projectID")]
@@ -370,7 +370,8 @@ pub struct PackPreview {
     pub needs_curseforge_key: bool,
 }
 
-enum PackKind {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) enum PackKind {
     Modrinth(MrIndex),
     CurseForge(CfManifest),
     /// A Prism / MultiMC instance, as a zip or as the folder itself. Not a
@@ -482,8 +483,14 @@ fn read_pack(archive: &Path) -> Result<PackKind> {
             });
     }
 
-    let mut zip = open_pack(archive)?;
+    pack_reader::contents(archive)?.pack()
+}
 
+/// [`read_pack`] as the process that opens packs does it.
+pub(super) fn pack_in(
+    zip: &mut zip::ZipArchive<std::fs::File>,
+    archive: &Path,
+) -> Result<PackKind> {
     if let Ok(entry) = zip.by_name("modrinth.index.json") {
         let raw = read_json_entry(entry, "modrinth.index.json")?;
         let index: MrIndex =
@@ -523,7 +530,7 @@ fn read_pack(archive: &Path) -> Result<PackKind> {
     // Prism's own order, so a zip that satisfies two is read the way Prism
     // would read it: the two pack manifests are matched at the exact root and
     // win, and `instance.cfg` is matched at any depth.
-    if let Some(instance) = prism::from_zip(&mut zip, archive)? {
+    if let Some(instance) = prism::from_zip(zip, archive)? {
         return Ok(PackKind::Prism(Box::new(instance)));
     }
 
@@ -573,8 +580,9 @@ pub(crate) fn carried_files(archive: &Path) -> Result<Vec<String>> {
         // up to a newer published version of itself.
         PackKind::Prism(_) => Vec::new(),
     };
-    Ok(open_pack(archive)?
-        .file_names()
+    Ok(pack_reader::contents(archive)?
+        .names
+        .iter()
         .map(|name| name.replace('\\', "/"))
         .filter(|name| !name.ends_with('/'))
         .filter_map(|name| trees.iter().find_map(|tree| inside(tree, &name).map(str::to_string)))
@@ -1385,6 +1393,9 @@ impl Overrides {
 /// `overrides` answers [`Landing::Offer`] for, which for every pack but a
 /// server's is none of them.
 ///
+/// The archive is read by another process, which is told which files to hand
+/// over and never where any of them goes: see [`pack_reader`].
+///
 /// Stops at the next entry when the run is cancelled. If it does not finish —
 /// cancelled, or refused for unpacking past its budget — it unlinks the files
 /// it brought into being and only those, so a file the player already had
@@ -1409,7 +1420,7 @@ async fn extract_trees(
         let archive_bytes = std::fs::metadata(&archive)?.len();
         let budget = overrides_budget(archive_bytes);
         let mut unpacked: u64 = 0;
-        let mut zip = open_pack(&archive)?;
+        let contents = pack_reader::contents(&archive)?;
         // What this run brought into being, to take back if it does not finish.
         // A file that was already there and was overwritten stays overwritten:
         // the pack's copy is the one that was asked for, and an update extracts
@@ -1419,13 +1430,12 @@ async fn extract_trees(
         // Not unlinked either: there is nothing of this run's to take back.
         let mut not_written: Vec<NotWritten> = Vec::new();
 
-        let mut unpack = |not_written: &mut Vec<NotWritten>| -> Result<()> {
-            for i in 0..zip.len() {
-                progress.check_cancelled()?;
-                let mut entry = zip.by_index(i)?;
-                if entry.is_dir() {
-                    continue;
-                }
+        // Which files this run writes, and where, by their place in the pack.
+        let wanted: Vec<(usize, String, PathBuf)> = contents
+            .names
+            .iter()
+            .enumerate()
+            .filter_map(|(nth, name)| {
                 // Separators normalised before the name is matched or joined,
                 // the way `worlds::extract` does it. An archiver on Windows
                 // writes its entries with backslashes, and on Linux
@@ -1434,17 +1444,17 @@ async fn extract_trees(
                 // file with that literal name — which is to say a pack built
                 // that way had its overrides silently dropped or flattened
                 // rather than installed.
-                let name = entry.name().replace('\\', "/");
-                let Some((rel, under)) = trees
+                let name = name.replace('\\', "/");
+                if name.ends_with('/') {
+                    return None;
+                }
+                let (rel, under) = trees
                     .iter()
-                    .find_map(|(prefix, under)| inside(prefix, &name).map(|rel| (rel, under)))
-                else {
-                    continue;
-                };
+                    .find_map(|(prefix, under)| inside(prefix, &name).map(|rel| (rel, under)))?;
 
                 let rel_path = Path::new(rel);
                 if !crate::paths::is_safe_relative(rel_path) {
-                    continue;
+                    return None;
                 }
                 // Asked about where the file lands rather than about its path
                 // inside the tree, which are the same thing for a pack's own
@@ -1452,10 +1462,27 @@ async fn extract_trees(
                 // nothing about which world it belongs to, and `datapacks/`
                 // inside one is not the instance's own.
                 let under_dest = under.join(rel_path);
-                let dest = dest_dir.join(&under_dest);
+                // Nor asked for when the player keeps their own: a world can
+                // be gigabytes to unpack for nothing.
+                let present = dest_dir.join(&under_dest).exists();
+                (overrides.landing(&under_dest, present) != Landing::Keep)
+                    .then(|| (nth, rel.to_string(), under_dest))
+            })
+            .collect();
+        let places = wanted.iter().map(|(nth, ..)| *nth).collect();
+        let mut files = pack_reader::files(&archive, places, &progress)?;
+
+        let mut unpack = |not_written: &mut Vec<NotWritten>| -> Result<()> {
+            for (_, rel, under_dest) in &wanted {
+                progress.check_cancelled()?;
+                let dest = dest_dir.join(under_dest);
                 let fresh = !dest.exists();
-                let landing = overrides.landing(&under_dest, !fresh);
+                let landing = overrides.landing(under_dest, !fresh);
                 if landing == Landing::Keep {
+                    // Which it was not above, so the pack has this file twice
+                    // and the first has just been written. Handed over all the
+                    // same, and let go.
+                    files.whole(budget, &mut std::io::sink())?;
                     continue;
                 }
                 // Both the folder and the file: a player who made the folder
@@ -1474,6 +1501,7 @@ async fn extract_trees(
                                  there: {e}"
                             ),
                         });
+                        files.whole(budget, &mut std::io::sink())?;
                         continue;
                     }
                     Err(e) => return Err(e.into()),
@@ -1481,10 +1509,10 @@ async fn extract_trees(
                 if fresh {
                     created.push(dest.clone());
                 }
-                // Counted on the bytes as they inflate. The entry's header states a
+                // Counted on the bytes as they arrive. The entry's header states a
                 // size too, and a crafted zip can understate it.
                 let left = budget - unpacked;
-                let copied = std::io::copy(&mut (&mut entry).take(left + 1), &mut out)?;
+                let copied = files.copy(left, &mut out)?;
                 if copied > left {
                     return Err(Error::msg(format!(
                         "this pack unpacks to more than {} MB from a {} MB file, which no real \
@@ -1495,7 +1523,7 @@ async fn extract_trees(
                 }
                 unpacked += copied;
             }
-            Ok(())
+            files.finish()
         };
 
         let outcome = unpack(&mut not_written);
@@ -1602,23 +1630,18 @@ async fn unpack_world(
     overrides: &Overrides,
     progress: &Progress,
 ) -> Result<Vec<String>> {
-    let names = {
+    let contents = {
         let archive = archive.to_path_buf();
-        tokio::task::spawn_blocking(move || -> Result<Vec<String>> {
-            let mut zip = open_pack(&archive)?;
-            Ok((0..zip.len())
-                .filter_map(|i| zip.by_index(i).ok().map(|e| e.name().to_string()))
-                .collect())
-        })
-        .await
-        .map_err(|e| Error::msg(format!("reading a world panicked: {e}")))??
+        tokio::task::spawn_blocking(move || pack_reader::contents(&archive))
+            .await
+            .map_err(|e| Error::msg(format!("reading a world panicked: {e}")))??
     };
 
     let named_after_the_file = archive
         .file_stem()
         .map(|stem| stem.to_string_lossy().to_string())
         .unwrap_or_default();
-    let worlds = worlds_in(&names, &named_after_the_file);
+    let worlds = worlds_in(&contents.names, &named_after_the_file);
     if worlds.is_empty() {
         return Ok(Vec::new());
     }

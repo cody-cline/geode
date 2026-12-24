@@ -312,6 +312,8 @@ async fn arclight_offers_the_loader_its_mods_are_built_for() {
 #[tokio::test]
 #[ignore = "hits the network"]
 async fn a_published_pack_names_the_servers_that_can_host_it() {
+    // Packs are opened by `geoded`, because this program is a test.
+    geode_lib::share::answers::start_as(env!("CARGO_BIN_EXE_geoded"));
     let client = net::client();
     let paths = geode_lib::paths::Paths {
         root: std::env::temp_dir().join(format!("geode-pack-kinds-{}", std::process::id())),

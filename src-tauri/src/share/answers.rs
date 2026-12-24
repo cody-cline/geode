@@ -273,20 +273,23 @@ struct Launched {
     gate: Arc<super::host::Gate>,
 }
 
-/// What starts as the pack host, when it is not this program itself.
+/// What starts as one of Geode's parts, when it is not this program itself.
 static PROGRAM: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
-/// Start `program` as the pack host from now on. For a test, which is not one
-/// of Geode's programs and so cannot be started again as one.
+/// Start `program` as the pack host, and to open packs, from now on. For a test,
+/// which is not one of Geode's programs and so cannot be started again as one.
 pub fn start_as(program: impl Into<PathBuf>) {
     let _ = PROGRAM.set(program.into());
 }
 
-/// Start this program again as the pack host, sandboxed where that can be done.
+/// This program, to be started again as one of its parts that strangers have a
+/// hand in: with only `reach` and no network, where a sandbox can be made, and
+/// why not where it cannot.
 #[cfg(not(test))]
-async fn launch(packs: &Path, port: u16, _: Limits) -> Result<Launched> {
-    use crate::sandbox::{self, Reach};
-    use tokio::io::AsyncReadExt;
+pub(crate) async fn again(
+    reach: crate::sandbox::Reach,
+) -> Result<(tokio::process::Command, Option<&'static str>)> {
+    use crate::sandbox;
     use tokio::process::Command;
 
     let program = match PROGRAM.get() {
@@ -297,12 +300,28 @@ async fn launch(packs: &Path, port: u16, _: Limits) -> Result<Launched> {
     let mut command = if unsandboxed.is_some() {
         Command::new(&program)
     } else {
-        let reach = Reach::default().read(needed_to_run(&program)).read(packs);
-        // See below: it is handed the one thing it needs from the network.
+        let reach = reach.read(needed_to_run(&program));
         #[cfg(target_os = "linux")]
         let reach = reach.option(["--unshare-net"]);
         sandbox::command(&program, &reach)
     };
+    // Not Geode's environment, which can hold anything. Only what finds the
+    // program's own libraries, and Windows' networking.
+    command.env_clear();
+    for name in ["PATH", "LD_LIBRARY_PATH", "SystemRoot"] {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    Ok((command, unsandboxed))
+}
+
+/// Start this program again as the pack host, sandboxed where that can be done.
+#[cfg(not(test))]
+async fn launch(packs: &Path, port: u16, _: Limits) -> Result<Launched> {
+    use tokio::io::AsyncReadExt;
+
+    let (mut command, unsandboxed) = again(crate::sandbox::Reach::default().read(packs)).await?;
     // Linux lets a port that is already open be handed over, and a process that
     // has that needs no other way to the network: not to the internet, not to
     // the rest of the house, and not to whatever else listens on this computer.
@@ -325,14 +344,6 @@ async fn launch(packs: &Path, port: u16, _: Limits) -> Result<Launched> {
     #[cfg(not(target_os = "linux"))]
     let listen = Listen::Port(port);
     command.arg(super::host::MODE).arg(packs);
-    // Not Geode's environment, which can hold anything. Only what finds the
-    // program's own libraries, and Windows' networking.
-    command.env_clear();
-    for name in ["PATH", "LD_LIBRARY_PATH", "SystemRoot"] {
-        if let Some(value) = std::env::var_os(name) {
-            command.env(name, value);
-        }
-    }
     let mut child = command
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())

@@ -205,6 +205,8 @@ async fn a_native_verdict_is_backed_by_a_real_file() {
 #[tokio::test]
 #[ignore = "hits the network"]
 async fn reads_a_published_pack_into_a_versionless_mod_list() {
+    // Packs are opened by `geoded`, because this program is a test.
+    geode_lib::share::answers::start_as(env!("CARGO_BIN_EXE_geoded"));
     let client = net::client();
     let paths = scratch_paths("pack");
     paths.ensure_all().await.expect("scratch dirs");

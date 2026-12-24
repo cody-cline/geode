@@ -717,6 +717,8 @@ fn projects_answer(held: &[Held], body: &str) -> Vec<u8> {
 
 /// A throwaway data directory and an instance to import into.
 fn importing(tag: &str) -> (Paths, Instance, PathBuf) {
+    // Packs are opened by `geoded`, because this program is a test.
+    geode_lib::share::answers::start_as(env!("CARGO_BIN_EXE_geoded"));
     let root = std::env::temp_dir().join(format!("geode-cfimport-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("scratch");

@@ -399,7 +399,11 @@ pub fn read_manifest(archive: &Path) -> Result<Option<Manifest>> {
     if archive.is_dir() {
         return Ok(None);
     }
-    let mut zip = instance::modpack::open_pack(archive)?;
+    instance::pack_reader::contents(archive)?.manifest()
+}
+
+/// [`read_manifest`] as the process that opens packs does it.
+pub(crate) fn manifest_in(zip: &mut zip::ZipArchive<std::fs::File>) -> Result<Option<Manifest>> {
     let Ok(entry) = zip.by_name(Manifest::PATH) else {
         return Ok(None);
     };
@@ -2019,7 +2023,7 @@ async fn apply_pack(
     progress: &Progress,
 ) -> Result<Vec<String>> {
     apply(manifest, instance);
-    extract_media(paths, instance, archive, manifest).await?;
+    extract_media(paths, instance, archive, manifest, progress).await?;
     add_to_the_multiplayer_list(paths, instance, manifest).await;
     let missing = resolve_references(
         client,
@@ -2133,6 +2137,7 @@ async fn extract_media(
     instance: &mut Instance,
     archive: &Path,
     manifest: &Manifest,
+    progress: &Progress,
 ) -> Result<()> {
     let wanted: Vec<(String, bool)> = [(manifest.icon.as_ref(), true), (manifest.banner.as_ref(), false)]
         .into_iter()
@@ -2147,12 +2152,12 @@ async fn extract_media(
 
     let archive = archive.to_path_buf();
     let media_dir = media.clone();
+    let progress = progress.clone();
     let written = tokio::task::spawn_blocking(move || -> Result<Vec<(String, bool)>> {
-        use std::io::Read;
-        let mut zip = instance::modpack::open_pack(&archive)?;
+        let contents = instance::pack_reader::contents(&archive)?;
         let mut out = Vec::new();
         for (entry, is_icon) in wanted {
-            let Ok(mut source) = zip.by_name(&entry) else {
+            let Some(nth) = contents.names.iter().position(|name| *name == entry) else {
                 continue;
             };
             // The name on disk is ours, never the pack's. Taking the entry's
@@ -2175,10 +2180,12 @@ async fn extract_media(
             // bytes rather than the header, which a crafted zip can understate.
             const MAX_BYTES: u64 = 8 * 1024 * 1024;
             let mut dest = std::fs::File::create(media_dir.join(&name))?;
-            let copied = std::io::copy(&mut (&mut source).take(MAX_BYTES + 1), &mut dest)?;
-            if copied > MAX_BYTES {
+            let mut source = instance::pack_reader::files(&archive, vec![nth], &progress)?;
+            let copied = source.copy(MAX_BYTES, &mut dest);
+            if !copied.as_ref().is_ok_and(|copied| *copied <= MAX_BYTES) {
                 drop(dest);
                 let _ = std::fs::remove_file(media_dir.join(&name));
+                copied?;
                 continue;
             }
             out.push((name, is_icon));

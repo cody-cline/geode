@@ -95,6 +95,8 @@ struct Scratch {
 
 impl Scratch {
     fn new(tag: &str) -> Self {
+        // Packs are opened by `geoded`, because this program is a test.
+        geode_lib::share::answers::start_as(env!("CARGO_BIN_EXE_geoded"));
         let root =
             std::env::temp_dir().join(format!("geode-live-hostile-{tag}-{}", uuid::Uuid::new_v4()));
         let real = Paths::new().root;
@@ -1639,12 +1641,11 @@ async fn a_pack_may_list_a_hundred_and_twenty_thousand_files_and_still_be_opened
 /// the refusal names no file.
 ///
 /// `zip` is compiled with `deflate` and nothing else, so Stored and Deflate are
-/// the only methods openable here. `extract_trees` does `zip.by_index(i)?`
-/// *before* it asks whether the entry is a directory and before it asks whether
-/// the entry belongs to any tree it writes — so an entry that would never have
-/// been written at all takes the import down, with the `zip` crate's own static
-/// string, which names no entry and gives a person nothing to act on. A repack
-/// through an archiver with zstd turned on is enough to cause it.
+/// the only methods openable here. `instance/pack_reader.rs` does
+/// `zip.by_index(nth)?` for every entry, wanted or not — so an entry that would
+/// never have been written at all takes the import down, with the `zip` crate's
+/// own static string, which names no entry and gives a person nothing to act on.
+/// A repack through an archiver with zstd turned on is enough to cause it.
 ///
 /// Three things are asserted, and the second and third are the finding: the
 /// import fails; the message does not name the entry that caused it; and the
@@ -1705,21 +1706,17 @@ async fn one_entry_in_a_compression_this_build_cannot_open_fails_the_whole_pack(
 
     let said = refusal.to_string();
     println!("the whole message a person sees: {said}");
-    // That it is *this* failure, identified by the error's own variant rather
-    // than by its wording. `zip` is depended on as
+    // That it is *this* failure. `zip` is depended on as
     // `default-features = false, features = ["deflate"]` (Cargo.toml), so
     // method 93 is one this build was not compiled to open and it says so with
-    // `UnsupportedArchive`. Matching the variant keeps an upstream release
-    // that rewords that string from failing this test for a reason that has
-    // nothing to do with Geode — while the assertion below, which is the
-    // finding, still reads the wording a person is actually shown.
-    assert!(
-        matches!(
-            &refusal,
-            geode_lib::error::Error::Zip(zip::result::ZipError::UnsupportedArchive(_))
-        ),
-        "the failure is not the one this test is about: {said}"
-    );
+    // `UnsupportedArchive`. Only its words come back from the process that
+    // opened the pack, so they are compared with the words the same entry gets
+    // here: an upstream release that rewords them then does not fail this test
+    // for a reason that has nothing to do with Geode.
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(&archive).unwrap()).unwrap();
+    let why = zip.by_name("a-note-for-the-reader.txt").err().expect("it cannot be opened");
+    assert!(matches!(why, zip::result::ZipError::UnsupportedArchive(_)), "{why}");
+    assert_eq!(said, geode_lib::error::Error::from(why).to_string());
     // THE FINDING. When the extraction learns to skip an entry outside every
     // tree before opening it, this import succeeds and both assertions below
     // should be rewritten — the honest override should land, and an entry
