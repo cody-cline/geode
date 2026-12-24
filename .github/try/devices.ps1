@@ -1,5 +1,5 @@
 # Temporary: a sound card and two controllers that are not there, and who sees them.
-param([string]$Only = '')
+param([string]$Only = '', [switch]$Every)
 $ErrorActionPreference = 'Continue'
 . "$PSScriptRoot\native.ps1"
 $arm = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'Arm64'
@@ -49,7 +49,9 @@ if ((Get-FileHash C:\vigem\client.zip).Hash -ne 'FF460031B33E0882CD1166FE2D072D0
 Expand-Archive C:\vigem\client.zip C:\vigem\client
 # The client has no library for ARM, where the others are run as well.
 $shell = if ($arm) { 'C:\Windows\SysWOW64\WindowsPowerShell\v1.0\powershell.exe' } else { 'pwsh' }
-$pads = Start-Process $shell -ArgumentList '-ExecutionPolicy', 'Bypass', '-File', "$PSScriptRoot\pads.ps1", "-Only", "$(if ($Only) { $Only } else { 'both' })" -PassThru -NoNewWindow -RedirectStandardOutput C:\vigem\pads.txt -RedirectStandardError C:\vigem\pads.err
+$how = @('-ExecutionPolicy', 'Bypass', '-File', "$PSScriptRoot\pads.ps1", '-Only', $(if ($Only) { $Only } elseif ($Every) { 'dualshock' } else { 'both' }))
+if ($Every) { $how += '-Every' }
+$pads = Start-Process $shell -ArgumentList $how -PassThru -NoNewWindow -RedirectStandardOutput C:\vigem\pads.txt -RedirectStandardError C:\vigem\pads.err
 Start-Sleep 40
 Get-Content C:\vigem\pads.txt, C:\vigem\pads.err
 Get-PnpDevice -PresentOnly | Where-Object { $_.FriendlyName -match 'ViGEm|Xbox|Wireless|game|HID|Virtual' -or $_.InstanceId -match 'VID_045E|VID_054C' -or $_.Status -ne 'OK' } | Format-Table Status, Problem, Class, FriendlyName, InstanceId -AutoSize | Out-String -Width 220
@@ -85,6 +87,33 @@ if ($Only) {
       Get-Service *gip*, *gameinput* | Format-Table Name, Status, StartType | Out-String
     }
   }
+  Stop-Process -Id $pads.Id, $tone.Id, $click.Id -Force -ErrorAction SilentlyContinue
+  exit 0
+}
+if ($Every) {
+  $versions = @{}
+  foreach ($v in '3.1.6', '3.2.2', '3.3.1', '3.3.3', '3.4.3') {
+    $at = "$lib\$v"; mkdir $at | Out-Null
+    foreach ($one in 'lwjgl', 'lwjgl-glfw') { foreach ($kind in '', '-natives-windows') { Invoke-WebRequest "https://repo1.maven.org/maven2/org/lwjgl/$one/$v/$one-$v$kind.jar" -OutFile "$at\$one$kind.jar" } }
+    if ($v -eq '3.1.6') { & C:\try\jdk\bin\javac.exe -cp "$at\*" -d $lib ..\.github\try\Reads.java }
+  }
+  function Read-It($how, $v) {
+    "---- $how LWJGL $v"
+    $jars = "$lib;" + ((Get-ChildItem "$lib\$v" -Filter *.jar).FullName -join ';')
+    Set-Content C:\try\lib\args.txt "-cp `"$($jars -replace '\\', '/')`" Reads 75"
+    & $exe $how - $java $lib C:\try\own '@C:\try\lib\args.txt' 2>&1 | ForEach-Object { "$_" } | Select-String -NotMatch 'Sharing is only|^\s+at |WARNING'
+  }
+  Read-It free 3.3.3
+  foreach ($v in '3.3.3', '3.1.6', '3.2.2', '3.3.1', '3.4.3') { Read-It boxed $v }
+  Read-It free 3.3.3
+  "==== LWJGL 2"
+  $at = "$lib\2"; mkdir $at | Out-Null
+  foreach ($jar in 'org/lwjgl/lwjgl/lwjgl/2.9.4-nightly-20150209/lwjgl-2.9.4-nightly-20150209.jar', 'org/lwjgl/lwjgl/lwjgl_util/2.9.4-nightly-20150209/lwjgl_util-2.9.4-nightly-20150209.jar', 'net/java/jinput/jinput/2.0.5/jinput-2.0.5.jar', 'net/java/jutils/jutils/1.0.0/jutils-1.0.0.jar') { Invoke-WebRequest "https://libraries.minecraft.net/$jar" -OutFile "$at\$(Split-Path $jar -Leaf)" }
+  foreach ($jar in 'org/lwjgl/lwjgl/lwjgl-platform/2.9.4-nightly-20150209/lwjgl-platform-2.9.4-nightly-20150209-natives-windows.jar', 'net/java/jinput/jinput-platform/2.0.5/jinput-platform-2.0.5-natives-windows.jar') { Invoke-WebRequest "https://libraries.minecraft.net/$jar" -OutFile C:\try\n.zip; Expand-Archive C:\try\n.zip "$at\natives" -Force }
+  & C:\try\jdk\bin\javac.exe -cp "$at\*" -d $lib ..\.github\try\Old.java
+  $jars = "$lib;" + ((Get-ChildItem $at -Filter *.jar).FullName -join ';')
+  Set-Content C:\try\lib\args.txt "-cp `"$($jars -replace '\\', '/')`" `"-Djava.library.path=$("$at\natives" -replace '\\', '/')`" Old"
+  foreach ($how in 'free', 'boxed') { "---- $how"; & $exe $how - $java $lib C:\try\own '@C:\try\lib\args.txt' 2>&1 | ForEach-Object { "$_" } }
   Stop-Process -Id $pads.Id, $tone.Id, $click.Id -Force -ErrorAction SilentlyContinue
   exit 0
 }

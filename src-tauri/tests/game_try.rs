@@ -67,6 +67,7 @@ struct Next {
     files: Vec<(String, String)>,
     env: Vec<(String, String)>,
     args: Vec<String>,
+    java: Vec<String>,
     mic: Option<bool>,
     join: Option<String>,
     wrapper: Option<String>,
@@ -108,6 +109,7 @@ async fn main() {
                 next.env.push((name.into(), value.into()));
             }
             "arg" => next.args.push(rest.into()),
+            "java" => next.java.push(rest.into()),
             "mic" => next.mic = Some(rest != "off"),
             "join" => next.join = Some(rest.into()),
             "wrapper" => next.wrapper = Some(rest.into()),
@@ -120,7 +122,7 @@ async fn main() {
                 server::install::install_jar(&client, &paths, &mut server, &Progress::silent("try")).await.unwrap();
                 server::accept_eula(&paths, &mut server).await.unwrap();
                 server.settings.auto_restart = false;
-                server.settings.memory_mb = 1536;
+                server.settings.memory_mb = next.memory.unwrap_or(1536);
                 server.save(&paths).await.unwrap();
                 let run = paths.server_run(&server.id);
                 let props = [
@@ -171,6 +173,7 @@ async fn main() {
                 instance.overrides.quick_play_server = next.join;
                 instance.overrides.wrapper_command = next.wrapper;
                 instance.overrides.memory_mb = next.memory;
+                instance.overrides.java_args = (!next.java.is_empty()).then(|| next.java.join(" "));
                 instance.overrides.env = next.env.into_iter().collect();
                 instance.save(&paths).await.unwrap();
                 let game_dir = paths.game_dir(&instance.id);
@@ -537,7 +540,7 @@ mod hands {
     }
     pub fn key(name: &str, down: Option<bool>) {
         let code = match name {
-            "esc" => 53, "enter" => 36, "tab" => 48, "space" => 49, "w" => 13, "t" => 17, "e" => 14,
+            "esc" => 53, "enter" => 36, "tab" => 48, "space" => 49, "w" => 13, "t" => 17, "e" => 14, "u" => 32,
             "f2" => 120, "f3" => 99, "f11" => 103, "f5" => 96, "f1" => 122,
             other => panic!("{other}"),
         };

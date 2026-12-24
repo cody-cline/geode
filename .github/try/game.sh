@@ -1,0 +1,17 @@
+#!/bin/bash
+# Temporary: the real game on a Mac by the scripts named, with a sound card that is not there.
+export GEODE_HOME=/tmp/try/geode; mkdir -p /tmp/try/lib /tmp/try/shots $GEODE_HOME /tmp/try/out
+arch=$([ "$(uname -m)" = arm64 ] && echo -arm64)
+jdk=$([ -n "$arch" ] && echo "$JAVA_HOME_21_arm64" || echo "$JAVA_HOME_21_X64")
+for one in lwjgl lwjgl-openal lwjgl-glfw lwjgl-sdl; do curl -sfL -o "/tmp/try/lib/$one.jar" "https://repo1.maven.org/maven2/org/lwjgl/$one/3.4.3/$one-3.4.3.jar"; done
+"$jdk/bin/javac" -cp "/tmp/try/lib/*" -d /tmp/try/lib ../.github/try/Try.java
+"$jdk/bin/java" -Dplay="Background Music" -cp "/tmp/try/lib:$(ls /tmp/try/lib/*.jar | tr '\n' ':')" Try tone > /tmp/try/tone.txt 2>&1 &
+tone=$!
+( while true; do screencapture -x "/tmp/try/shots/$(date +%H%M%S).png"; sleep 6; done ) & shots=$!
+exe=$(find target/debug -type f -perm +111 -name 'game_try-*' | grep -v '\.' | head -1)
+for one in "$@"; do
+  echo "######## $one $(date +%H:%M:%S)"
+  "$exe" ../.github/try/scripts/$one.txt /tmp/try/out/$one 2>&1
+done
+kill $tone $shots
+exit 0

@@ -17,6 +17,7 @@ public class Try {
                     case "javax": javax(); break;
                     case "glfw": glfw(); break;
                     case "sdl": sdl(); break;
+                    case "av": av(); break;
                     case "hid": hid(); break;
                     case "xinput": xinput(); break;
                     default: System.out.println("what is " + what);
@@ -104,6 +105,19 @@ public class Try {
         }
         System.out.println("openal: RESULT samples " + got + " peak " + peak);
         ALC11.alcCaptureCloseDevice(d);
+    }
+
+    /** What macOS says of the microphone, the way Simple Voice Chat asks: 0 nobody was asked, 1 may not, 2 no, 3 yes. */
+    static void av() throws Exception {
+        org.lwjgl.system.macosx.MacOSXLibrary.create("/System/Library/Frameworks/AVFoundation.framework/AVFoundation");
+        long send = org.lwjgl.system.macosx.ObjCRuntime.getLibrary().getFunctionAddress("objc_msgSend");
+        long text = org.lwjgl.system.JNI.invokePPPP(org.lwjgl.system.macosx.ObjCRuntime.objc_getClass("NSString"),
+                org.lwjgl.system.macosx.ObjCRuntime.sel_getUid("stringWithUTF8String:"), org.lwjgl.system.MemoryUtil.memAddress(org.lwjgl.system.MemoryUtil.memUTF8("soun")), send);
+        for (int i = 0; i < 3; i++) {
+            System.out.println("av: RESULT " + org.lwjgl.system.JNI.invokePPPP(org.lwjgl.system.macosx.ObjCRuntime.objc_getClass("AVCaptureDevice"),
+                    org.lwjgl.system.macosx.ObjCRuntime.sel_getUid("authorizationStatusForMediaType:"), text, send));
+            Thread.sleep(300);
+        }
     }
 
     static void javax() throws Exception {

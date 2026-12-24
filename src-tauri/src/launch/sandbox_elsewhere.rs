@@ -75,6 +75,16 @@ pub async fn command(
     for (name, value) in &instance.overrides.env {
         reach = reach.told(name, value);
     }
+    // Of the ways SDL has to find a controller on Windows, only the newest works
+    // in a container, and it is off unless somebody asks. The older one would
+    // take some of them for itself and then not hear from them.
+    #[cfg(windows)]
+    for (name, value) in [("SDL_JOYSTICK_WGI", "1"), ("SDL_XINPUT_ENABLED", "0")] {
+        let set = |theirs: &String| theirs.eq_ignore_ascii_case(name);
+        if std::env::var_os(name).is_none() && !instance.overrides.env.keys().any(set) {
+            reach = reach.told(name, value);
+        }
+    }
     reach = reach.told("GEODE_OPEN", &asks);
     if cfg!(unix) {
         reach = reach.told("HOME", &home);

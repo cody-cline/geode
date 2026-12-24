@@ -29,7 +29,7 @@ function Hear($how, $java) {
   $say = Start-Job { param($tag, $nat) docker run --rm -v C:\try:C:\try "mcr.microsoft.com/windows/nanoserver:$tag" C:\try\jdk\bin\java.exe -cp C:\try\lib Lan say 45 $nat 2>&1 } -ArgumentList $tag, $nat
   Start-Sleep 12
   "  $how hears:"
-  & $exe $how - $java C:\try\lib C:\try\own -cp C:\try\lib Lan hear 12 2>&1 | ForEach-Object { "  $_" } | Select-String 'HEARD|rror|xception'
+  & $exe $how - $java C:\try\lib C:\try\own -cp C:\try\lib Lan hear 12 2>&1 | ForEach-Object { "  $_" } | Select-String 'HEARD|joined|rror|xception'
   Receive-Job $say -Wait | ForEach-Object { "  $_" }
 }
 $java = 'C:\try\jdk\bin\java.exe'

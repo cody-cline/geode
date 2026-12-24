@@ -26,12 +26,12 @@ try() { # how rules what...
 }
 mic="(allow device-microphone)"
 ask='(allow mach-lookup (global-name "com.apple.tccd") (global-name "com.apple.tccd.system"))'
-try free "" javax openal
-try boxed "" javax openal
-try boxed "$mic" javax openal
-try boxed "$mic$ask" javax openal
-try boxed "(deny device-microphone)" javax openal
-try boxed "$ask(deny device-microphone)" javax openal
+try free "" av javax openal
+try boxed "$mic" av javax openal av
+try boxed "$mic$ask" av javax openal av
+try boxed "$mic"'(allow mach-lookup (global-name "com.apple.tccd"))' av
+try boxed "$mic"'(allow mach-lookup (global-name "com.apple.tccd.system"))' av
+try boxed "" av javax openal
 
 # As macOS sees it when Geode started the game: the one that is asked about is
 # the app, by what its bundle says.
@@ -52,17 +52,23 @@ P
   echo "==== the app $1"
   local from; from=$(date '+%Y-%m-%d %H:%M:%S')
   rm -f /tmp/try/$1.txt
-  open -W -n --stdout /tmp/try/$1.txt --stderr /tmp/try/$1.txt --env "GEODE_TRY_RULES=$mic$ask" "$app" --args boxed - "$jdk/bin/java" $lib /tmp/try/own-$1 -XstartOnFirstThread -Dhear="Background Music" -cp "$cp" Try javax openal &
-  local pid=$!; ( sleep 25; kill $pid 2>/dev/null ) & 
-  sleep 12; screencapture -x /tmp/try/$1.png; wait $pid
+  open -W -n --stdout /tmp/try/$1.txt --stderr /tmp/try/$1.txt --env "GEODE_TRY_RULES=$mic$ask" "$app" --args boxed - "$jdk/bin/java" $lib /tmp/try/own-$1 -XstartOnFirstThread -Dhear="Background Music" -cp "$cp" Try av javax openal av &
+  local pid=$!; ( sleep 40; kill $pid 2>/dev/null ) & 
+  sleep 9; screencapture -x /tmp/try/$1.png
+  # As the player would: the question is a window of UserNotificationCenter's.
+  osascript -e 'tell application "System Events" to tell process "UserNotificationCenter" to get {name of windows, name of buttons of window 1, value of static texts of window 1}' 2>&1
+  osascript -e 'tell application "System Events" to tell process "UserNotificationCenter" to click button "Allow" of window 1' 2>&1
+  sleep 1; screencapture -x /tmp/try/$1-after.png; wait $pid
   grep -v "Sharing is only\|^\s*at \|mixer" /tmp/try/$1.txt
   pkill -f "/tmp/try/own-$1" 
   log show --start "$from" --style compact --info --predicate 'process == "tccd" and eventMessage contains "icrophone"' | grep -v "REQUEST_MSG\|FORWARD\|check-by-audit" | grep "^20" | cut -c1-700 | sort -u -k 5 | head -14
 }
 usage='<key>NSMicrophoneUsageDescription</key><string>So that others hear you.</string>'
 right='<key>com.apple.security.device.audio-input</key><true/>'
-bundle nothing "" ""
-bundle words "$usage" ""
 bundle both "$usage" "$right"
+echo "==== and the next time it is started"
+bundle_again() { open -W -n --stdout /tmp/try/again.txt --stderr /tmp/try/again.txt --env "GEODE_TRY_RULES=$1" /tmp/try/both.app --args boxed - "$jdk/bin/java" $lib /tmp/try/own-again -XstartOnFirstThread -Dhear="Background Music" -cp "$cp" Try av javax openal & local pid=$!; ( sleep 30; kill $pid 2>/dev/null ) & sleep 14; screencapture -x /tmp/try/again.png; wait $pid; grep "RESULT\|FAILED" /tmp/try/again.txt; }
+echo "-- with tccd"; bundle_again "$mic$ask"
+echo "-- without"; bundle_again "$mic"
 kill $tone
 exit 0

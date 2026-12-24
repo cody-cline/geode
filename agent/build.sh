@@ -83,7 +83,9 @@ mkdir -p "$work/stage"
 cp -r "$work/classes/geode" "$work/stage/"
 # Only the nested copy of the hooks may exist, so there is exactly one of each
 # in the JVM and it is the bootstrap one.
-rm -f "$work/stage/geode/probe/Hook.class" "$work/stage/geode/probe/Outside.class"
+(cd "$here/hook" && find geode -name '*.java' | sed 's/\.java$//') | while read -r one; do
+  rm -f "$work/stage/$one.class" "$work/stage/$one"\$*.class
+done
 (cd "$work/stage" && unzip -oq "$work/asm.jar" && rm -rf META-INF)
 
 # Fabric Loader refuses to start when it finds a second ASM on the class path,
