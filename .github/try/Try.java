@@ -8,6 +8,7 @@ import org.lwjgl.sdl.*;
 /** Temporary: what a mod does with a microphone and a controller. */
 public class Try {
     public static void main(String[] args) throws Exception {
+        if (Boolean.getBoolean("window")) window();
         for (String what : args) {
             try {
                 switch (what) {
@@ -28,9 +29,41 @@ public class Try {
         System.exit(0);
     }
 
+    static long window;
+
+    /** Some of Windows tells only the program in front what a controller does. */
+    static void window() throws Exception {
+        GLFW.glfwInit();
+        GLFW.glfwWindowHint(GLFW.GLFW_CLIENT_API, GLFW.GLFW_NO_API);
+        window = GLFW.glfwCreateWindow(640, 480, "try", 0, 0);
+        GLFW.glfwSetWindowPos(window, 100, 100);
+        GLFW.glfwShowWindow(window);
+        GLFW.glfwFocusWindow(window);
+        System.out.println("window: up");
+        for (int i = 0; i < 50 && !(i > 20 && focused()); i++) rest();
+        System.out.println("window: in front " + focused());
+    }
+
+    static boolean focused() {
+        return window != 0 && GLFW.glfwGetWindowAttrib(window, GLFW.GLFW_FOCUSED) != 0;
+    }
+
+    static void rest() throws Exception {
+        if (window != 0) GLFW.glfwPollEvents();
+        Thread.sleep(100);
+    }
+
+    static Mixer.Info mixer(String name, boolean plays) {
+        for (Mixer.Info m : AudioSystem.getMixerInfo()) {
+            Mixer one = AudioSystem.getMixer(m);
+            if (m.getName().equals(name) && (plays ? one.getSourceLineInfo() : one.getTargetLineInfo()).length > 0) return m;
+        }
+        return null;
+    }
+
     static void tone() throws Exception {
         AudioFormat f = new AudioFormat(48000, 16, 2, true, false);
-        SourceDataLine line = AudioSystem.getSourceDataLine(f);
+        SourceDataLine line = AudioSystem.getSourceDataLine(f, mixer(System.getProperty("play"), true));
         line.open(f);
         line.start();
         System.out.println("tone: playing");
@@ -48,7 +81,7 @@ public class Try {
     static void openal() throws Exception {
         System.out.println("openal: devices " + ALUtil.getStringList(0, ALC11.ALC_CAPTURE_DEVICE_SPECIFIER)
                 + ", default " + ALC10.alcGetString(0, ALC11.ALC_CAPTURE_DEFAULT_DEVICE_SPECIFIER));
-        long d = ALC11.alcCaptureOpenDevice((ByteBuffer) null, 48000, EXTFloat32.AL_FORMAT_MONO_FLOAT32, 960);
+        long d = ALC11.alcCaptureOpenDevice(System.getProperty("hear"), 48000, EXTFloat32.AL_FORMAT_MONO_FLOAT32, 960);
         if (d == 0) {
             System.out.println("openal: RESULT could not open, error " + ALC10.alcGetError(0));
             return;
@@ -77,7 +110,7 @@ public class Try {
             System.out.println("javax: mixer " + m.getName() + ", inputs " + AudioSystem.getMixer(m).getTargetLineInfo().length);
         }
         AudioFormat f = new AudioFormat(48000, 16, 1, true, false);
-        TargetDataLine line = AudioSystem.getTargetDataLine(f);
+        TargetDataLine line = AudioSystem.getTargetDataLine(f, mixer(System.getProperty("hear"), false));
         line.open(f);
         line.start();
         byte[] b = new byte[1920];
@@ -100,11 +133,12 @@ public class Try {
         GLFW.glfwSetErrorCallback(GLFWErrorCallback.createPrint(System.out));
         System.out.println("glfw: init " + GLFW.glfwInit() + " " + GLFW.glfwGetVersionString());
         // It looks for them once it has been asked, and hears of new ones by its events.
-        for (int i = 0; i < 20; i++) {
+        for (int i = 0; i < 30; i++) {
             GLFW.glfwPollEvents();
             GLFW.glfwJoystickPresent(0);
             Thread.sleep(100);
         }
+        System.out.println("glfw: in front " + focused());
         int found = 0;
         for (int id = 0; id < 16; id++) {
             if (!GLFW.glfwJoystickPresent(id)) continue;
@@ -136,8 +170,9 @@ public class Try {
                 int id = ids.get(n);
                 if (!pads.containsKey(id)) pads.put(id, SDLJoystick.SDL_OpenJoystick(id));
             }
-            Thread.sleep(100);
+            rest();
         }
+        System.out.println("sdl: in front " + focused());
         for (Map.Entry<Integer, Long> e : pads.entrySet()) {
             int id = e.getKey();
             long j = e.getValue();
@@ -151,7 +186,7 @@ public class Try {
                 for (int i = 0; i < SDLJoystick.SDL_GetNumJoystickButtons(j); i++) if (SDLJoystick.SDL_GetJoystickButton(j, i)) s.append(' ').append(i);
                 s.append(" axes");
                 for (int i = 0; i < SDLJoystick.SDL_GetNumJoystickAxes(j); i++) s.append(' ').append(SDLJoystick.SDL_GetJoystickAxis(j, i));
-                s.append(" rumble ").append(SDLJoystick.SDL_RumbleJoystick(j, (short) 1000, (short) 1000, 100));
+                s.append(" type " + SDLGamepad.SDL_GetGamepadTypeForID(id)).append(" rumble ").append(SDLJoystick.SDL_RumbleJoystick(j, (short) 1000, (short) 1000, 100));
             }
             System.out.println(s);
         }

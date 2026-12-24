@@ -22,7 +22,8 @@ $exe = 'C:\try\voice_try.exe'
 icacls C:\try /grant "${env:USERNAME}:(OI)(CI)F" /T /Q | Out-Null
 function Try-It($how, $caps, $what) {
   "---- $how caps $caps"
-  & $exe $how $caps $java $lib C:\try\own '-cp' $cp $(if ($extra) { $extra } else { '-Dnone=1' }) Try @what 2>&1 | ForEach-Object { "$_" } | Select-String -NotMatch 'mixer|Sharing is only|^\s+at '
+  Set-Content C:\try\lib\args.txt "-cp `"$($cp -replace '\\', '/')`" $extra Try $($what -join ' ')"
+  & $exe $how $caps $java $lib C:\try\own '@C:\try\lib\args.txt' 2>&1 | ForEach-Object { "$_" } | Select-String -NotMatch 'mixer|Sharing is only|^\s+at '
 }
 # The same by somebody with no rights over this computer.
 $plain = 0
@@ -30,7 +31,8 @@ function Try-Plain($how, $caps, $what) {
   "---- $how caps $caps, no administrator"
   $script:plain++
   $out = "C:\try\plain$plain.txt"
-  Set-Content "C:\try\plain$plain.cmd" "@echo off`r`nwhoami /groups | findstr /c:`"Mandatory Label`" /c:`"BUILTIN\Administrators`" > $out`r`n$exe $how $caps $java $lib C:\try\plainown -cp $cp $extra Try $($what -join ' ') >> $out 2>&1"
+  Set-Content "C:\try\plain$plain.cmd" "@echo off`r`nwhoami /groups | findstr /c:`"Mandatory Label`" /c:`"BUILTIN\Administrators`" > $out`r`n$exe $how $caps $java $lib C:\try\plainown @C:\try\lib\args.txt >> $out 2>&1"
+  Set-Content C:\try\lib\args.txt "-cp `"$($cp -replace '\\', '/')`" $extra Try $($what -join ' ')"
   [N]::Plain("cmd.exe /c C:\try\plain$plain.cmd", 90000)
   Get-Content $out | Select-String -NotMatch 'mixer|Sharing is only|^\s+at '
 }
@@ -56,45 +58,31 @@ $tone = Start-Process $java -ArgumentList '-cp', $cp, 'Try', 'tone' -PassThru -N
 Start-Sleep 3
 Get-Content C:\try\tone.txt, C:\try\tone.err
 
-$extra = ''
+$extra = '-Dwindow=true'
 "==== who may open what"
 $hidgame = @()
 foreach ($kind in '{4d1e55b2-f16f-11cf-88cb-001111000030}', '{ec87f1e3-c13b-4100-b5f7-8b84d54260cb}') {
   foreach ($path in [N]::Paths($kind)) { "$path"; "    $([N]::Who($path))"; if ($path -match '05c4|028e') { $hidgame += $path } }
 }
-$extra = "-Dpaths=$($hidgame -join ';')"
-$see = @('glfw', 'sdl', 'hid')
-$hid = 'S-1-15-3-1293833650-298840431-285264776-805306385'
-$hidname = 'S-1-15-3-1024-1046399399-2930200366-2987218432-2534044392-2246125859-3426736648-2380978411-3024971649'
-$gameinput = 'S-1-15-3-1024-1828551933-416747153-221681872-936600194-1425571674-2906894549-3838206237-1413186407'
-Try-It free - $see
-Try-It boxed - $see
-Try-It boxed $hid $see
-Try-It boxed $hidname $see
-Try-It boxed $gameinput $see
-Try-Plain free - $see
-Try-Plain boxed - $see
-Try-Plain boxed "$hid,$hidname,$gameinput" $see
-
-$hear = @('openal', 'javax')
-$store = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone'
-Try-It free - $hear
-Try-It boxed - $hear
-Try-Plain free - $hear
-Try-Plain boxed - $hear
-Get-ChildItem -Recurse $store | ForEach-Object { "$($_.Name) $($_.GetValueNames() | ForEach-Object { "$_=" + $_ })"; (Get-ItemProperty $_.PSPath).Value }
-$own = "$store\NonPackaged\C:#try#jdk#bin#java.exe"
-"==== this Java denied, by the list Windows keeps"
-New-ItemProperty $own -Name Value -Value Deny -Force | Out-Null
-Try-It boxed - $hear
-Try-It free - $hear
-Remove-ItemProperty $own -Name Value
-"==== programs that are no apps denied"
-New-ItemProperty "$store\NonPackaged" -Name Value -Value Deny -Force | Out-Null
-Try-It boxed - $hear
-Try-It free - $hear
-$device = 'S-1-15-3-787448254-1207972858-3558633622-1059886964'
-Try-It boxed $device $hear
-New-ItemProperty "$store\NonPackaged" -Name Value -Value Allow -Force | Out-Null
-Stop-Process -Id $pads.Id, $tone.Id -Force -ErrorAction SilentlyContinue
+# Clicks on the window of whoever is being tried, as a player does.
+$click = Start-Process pwsh -ArgumentList '-Command', '. D:\a\geode\geode\.github\try\click.ps1' -PassThru -WindowStyle Hidden
+Try-It free - @('glfw', 'glfw', 'sdl')
+Try-It boxed - @('glfw', 'glfw', 'sdl')
+foreach ($hint in 'WGI', 'GAMEINPUT', 'RAWINPUT') {
+  "==== with SDL told to use $hint"
+  Set-Item "env:SDL_JOYSTICK_$hint" 1
+  Try-It free - @(, 'sdl')
+  Try-It boxed - @(, 'sdl')
+  Remove-Item "env:SDL_JOYSTICK_$hint"
+}
+"==== without XInput, told to use WGI"
+$env:SDL_XINPUT_ENABLED = '0'; $env:SDL_JOYSTICK_WGI = '1'; $env:SDL_JOYSTICK_RAWINPUT = '0'; $env:SDL_JOYSTICK_HIDAPI = '0'; $env:SDL_JOYSTICK_DIRECTINPUT = '0'
+Try-It free - @(, 'sdl')
+Try-It boxed - @(, 'sdl')
+Remove-Item env:SDL_XINPUT_ENABLED, env:SDL_JOYSTICK_WGI, env:SDL_JOYSTICK_RAWINPUT, env:SDL_JOYSTICK_HIDAPI, env:SDL_JOYSTICK_DIRECTINPUT
+Try-Plain boxed - @('glfw', 'sdl')
+$extra = ''
+Try-Plain free - @('openal', 'javax')
+Try-Plain boxed - @('openal', 'javax')
+Stop-Process -Id $pads.Id, $tone.Id, $click.Id -Force -ErrorAction SilentlyContinue
 exit 0

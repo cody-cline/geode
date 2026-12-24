@@ -10,10 +10,10 @@ public static class N {
     IntPtr h = CreateFileW(path, 0x20000, 7, IntPtr.Zero, 3, 0, IntPtr.Zero);
     if (h == new IntPtr(-1)) return "cannot open: " + Marshal.GetLastWin32Error();
     IntPtr sd, s; int len;
-    int e = GetSecurityInfo(h, 1, 0x1F, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out sd);
+    int e = GetSecurityInfo(h, 1, 0x17, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out sd);
     CloseHandle(h);
     if (e != 0) return "cannot read: " + e;
-    ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, 1, 0x1F, out s, out len);
+    ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, 1, 0x17, out s, out len);
     return Marshal.PtrToStringUni(s);
   }
   [DllImport("cfgmgr32", CharSet=CharSet.Unicode)] static extern int CM_Get_Device_Interface_List_SizeW(out int len, ref Guid g, string id, int flags);
@@ -25,6 +25,10 @@ public static class N {
     if (CM_Get_Device_Interface_ListW(ref g, null, buf, len, 0) != 0) return new string[0];
     return new string(buf).Split(new[]{'\0'}, StringSplitOptions.RemoveEmptyEntries);
   }
+  [DllImport("user32")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32")] public static extern void mouse_event(int what, int x, int y, int d, IntPtr e);
+  [DllImport("user32", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowW(string c, string n);
+  [DllImport("user32")] public static extern IntPtr GetForegroundWindow();
   [DllImport("advapi32", SetLastError=true)] static extern bool SaferCreateLevel(int scope, int level, int flags, out IntPtr h, IntPtr r);
   [DllImport("advapi32", SetLastError=true)] static extern bool SaferComputeTokenFromLevel(IntPtr level, IntPtr token, out IntPtr made, int flags, IntPtr r);
   [DllImport("advapi32", CharSet=CharSet.Unicode)] static extern bool ConvertStringSidToSidW(string s, out IntPtr sid);

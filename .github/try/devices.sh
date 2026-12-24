@@ -15,25 +15,54 @@ system_profiler SPAudioDataType
 for db in "/Library/Application Support/com.apple.TCC/TCC.db" "$HOME/Library/Application Support/com.apple.TCC/TCC.db"; do
   echo "== $db"; sudo sqlite3 "$db" "select service,client,client_type,auth_value from access where service like '%icrophone%'"
 done
-"$jdk/bin/java" -cp "$cp" Try tone > /tmp/try/tone.txt 2>&1 &
+"$jdk/bin/java" -Dplay="Background Music" -cp "$cp" Try tone > /tmp/try/tone.txt 2>&1 &
 tone=$!
 sleep 4; cat /tmp/try/tone.txt
 try() { # how rules what...
   local how=$1 rules=$2; shift 2
   echo "---- $how rules $rules"
-  GEODE_TRY_RULES="$rules" "$exe" $how - "$jdk/bin/java" $lib /tmp/try/own -XstartOnFirstThread -cp "$cp" Try "$@" 2>&1 | grep -v "Sharing is only\|^\s*at " &
+  GEODE_TRY_RULES="$rules" "$exe" $how - "$jdk/bin/java" $lib /tmp/try/own -XstartOnFirstThread -Dhear="Background Music" -cp "$cp" Try "$@" 2>&1 | grep -v "Sharing is only\|^\s*at \|mixer" &
   local pid=$!; ( sleep 60; kill $pid 2>/dev/null ) & wait $pid
 }
-from=$(date '+%Y-%m-%d %H:%M:%S')
+mic="(allow device-microphone)"
+ask='(allow mach-lookup (global-name "com.apple.tccd") (global-name "com.apple.tccd.system"))'
 try free "" javax openal
 try boxed "" javax openal
-try boxed "(allow device-microphone)" javax openal
-try boxed "(allow device-microphone)(allow mach-lookup (global-name \"com.apple.tccd\") (global-name \"com.apple.tccd.system\"))" javax openal
-try free "" glfw sdl
-try boxed "" glfw sdl
+try boxed "$mic" javax openal
+try boxed "$mic$ask" javax openal
+try boxed "(deny device-microphone)" javax openal
+try boxed "$ask(deny device-microphone)" javax openal
+
+# As macOS sees it when Geode started the game: the one that is asked about is
+# the app, by what its bundle says.
+bundle() { # name plist-extra entitlements
+  local app="/tmp/try/$1.app"; rm -rf "$app"; mkdir -p "$app/Contents/MacOS"
+  cp "$exe" "$app/Contents/MacOS/geode"
+  cat > "$app/Contents/Info.plist" <<P
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>try.$1</string><key>CFBundleName</key><string>$1</string>
+<key>CFBundleExecutable</key><string>geode</string><key>CFBundlePackageType</key><string>APPL</string>$2</dict></plist>
+P
+  if [ -n "$3" ]; then
+    echo "<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\"><dict>$3</dict></plist>" > /tmp/try/ent.plist
+    codesign -f -s - --options runtime --entitlements /tmp/try/ent.plist "$app" 2>&1
+  else
+    codesign -f -s - --options runtime "$app" 2>&1
+  fi
+  echo "==== the app $1"
+  local from; from=$(date '+%Y-%m-%d %H:%M:%S')
+  rm -f /tmp/try/$1.txt
+  open -W -n --stdout /tmp/try/$1.txt --stderr /tmp/try/$1.txt --env "GEODE_TRY_RULES=$mic$ask" "$app" --args boxed - "$jdk/bin/java" $lib /tmp/try/own-$1 -XstartOnFirstThread -Dhear="Background Music" -cp "$cp" Try javax openal &
+  local pid=$!; ( sleep 25; kill $pid 2>/dev/null ) & 
+  sleep 12; screencapture -x /tmp/try/$1.png; wait $pid
+  grep -v "Sharing is only\|^\s*at \|mixer" /tmp/try/$1.txt
+  pkill -f "/tmp/try/own-$1" 
+  log show --start "$from" --style compact --info --predicate 'process == "tccd" and eventMessage contains "icrophone"' | grep -v "REQUEST_MSG\|FORWARD\|check-by-audit" | grep "^20" | cut -c1-700 | sort -u -k 5 | head -14
+}
+usage='<key>NSMicrophoneUsageDescription</key><string>So that others hear you.</string>'
+right='<key>com.apple.security.device.audio-input</key><true/>'
+bundle nothing "" ""
+bundle words "$usage" ""
+bundle both "$usage" "$right"
 kill $tone
-echo "==== refused by the sandbox"
-log show --start "$from" --style compact --predicate 'sender == "Sandbox"' | grep 'java(' | sed 's/.*Sandbox: //' | sort | uniq -c | sort -rn | head -60
-echo "==== asked of the one who decides"
-log show --start "$from" --style compact --info --predicate 'process == "tccd" and (eventMessage contains "icrophone" or eventMessage contains "AUTHREQ")' | cut -c1-400 | head -60
 exit 0
