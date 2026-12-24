@@ -1,0 +1,18 @@
+run Get-NetFirewallProfile | Format-Table Name, Enabled, DefaultInboundAction; Get-Content C:\Windows\System32\drivers\etc\hosts | Select-String -NotMatch '^#'; ping -n 1 localhost
+prop difficulty=0
+prop server-ip=127.0.0.1
+server vanilla 1.21.1 25590
+run netstat -ano | Select-String 25590; $c = New-Object Net.Sockets.TcpClient; try { $c.Connect('127.0.0.1', 25590); "connected $($c.Connected)" } catch { "$_" }; $c = New-Object Net.Sockets.TcpClient; try { $c.Connect('localhost', 25590); "localhost: connected $($c.Connected) $($c.Client.RemoteEndPoint)" } catch { "$_" }
+option guiScale:2
+join localhost:25590
+game A vanilla 1.21.1 boxed
+wait server 90 TesterA joined the game
+run netstat -ano | Select-String 25590; Get-Content "$env:OUT\A.log" -Tail 12; Get-Content "$env:OUT\server.log" -Tail 12
+stop A
+option guiScale:2
+join 127.0.0.1:25590
+game B vanilla 1.21.1 free
+wait server 90 TesterB joined the game
+run netstat -ano | Select-String 25590; Get-Content "$env:OUT\B.log" -Tail 12
+stop B
+stopserver

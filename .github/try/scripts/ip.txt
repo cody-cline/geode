@@ -1,0 +1,11 @@
+prop difficulty=0
+prop server-ip=127.0.0.1
+server vanilla 1.21.1 25590
+run ss -ltnp | grep java; cat $GEODE_HOME/servers/*/run/server.properties | grep "server-\|online"
+option guiScale:2
+join localhost:25590
+game A vanilla 1.21.1 boxed
+wait server 60 TesterA joined the game
+run tail -5 $OUT/A.log
+stop A
+stopserver
