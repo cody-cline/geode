@@ -2,7 +2,7 @@ server fabric 1.21.1 25590 fabric-api
 echo Controlify, without a sandbox
 option guiScale:2
 join localhost:25590
-game CF fabric 1.21.1 free controlify fabric-api
+game CF fabric 1.21.1 free controlify yacl fabric-api
 wait CF 300 advancements
 sleep 15
 front
@@ -17,7 +17,7 @@ stop CF
 echo Controlify, boxed
 option guiScale:2
 join localhost:25590
-game CB fabric 1.21.1 boxed controlify fabric-api
+game CB fabric 1.21.1 boxed controlify yacl fabric-api
 wait CB 300 advancements
 sleep 15
 front
@@ -30,10 +30,11 @@ count CB ontroller
 bad CB
 stop CB
 echo Controlify, boxed and SDL told
-env SDL_JOYSTICK_WGI=1 SDL_XINPUT_ENABLED=0
+env SDL_JOYSTICK_WGI=1
+env SDL_XINPUT_ENABLED=0
 option guiScale:2
 join localhost:25590
-game CW fabric 1.21.1 boxed controlify fabric-api
+game CW fabric 1.21.1 boxed controlify yacl fabric-api
 wait CW 300 advancements
 sleep 15
 front

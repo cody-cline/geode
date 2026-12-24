@@ -1,0 +1,7 @@
+option guiScale:2
+game K fabric 1.21.1 boxed controlify yacl fabric-api
+wait K 200 OpenAL initialized
+sleep 12
+count K ontrolify
+bad K
+stop K
