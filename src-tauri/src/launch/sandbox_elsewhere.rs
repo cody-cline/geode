@@ -84,6 +84,15 @@ pub async fn command(
             reach = reach.told(name, value);
         }
     }
+    let mut beside = Beside::new();
+    #[cfg(target_os = "macos")]
+    let discord = super::discord::Listener::at(&crate::sandbox::temporary(&reach).join("discord-ipc-0"));
+    #[cfg(windows)]
+    let discord = crate::sandbox::who(&reach)
+        .and_then(|game| Ok(super::discord::Listener::open(&game)?));
+    if let Ok(discord) = discord {
+        beside.spawn(super::discord::stand_in(discord));
+    }
     reach = reach.told("GEODE_OPEN", &asks);
     if cfg!(unix) {
         reach = reach.told("HOME", &home);
@@ -110,7 +119,6 @@ pub async fn command(
             false => command.arg(arg),
         };
     }
-    let mut beside = Beside::new();
     beside.spawn(open_what_it_asks(asks, plan.game_dir.clone(), paths.opened(), open, say));
     Ok((command, beside))
 }
@@ -260,6 +268,39 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&asks).unwrap(), "", "{asked}");
         }
         beside.abort();
+    }
+
+    /// On a Mac the switch is all that decides whether a game can ask macOS for
+    /// the microphone, and a server cannot whatever is asked for.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn only_a_game_with_its_microphone_on_can_ask_macos_about_it() {
+        let scratch = Scratch::new("game-microphone");
+        let paths = &scratch.paths;
+        let asks = |command: &Command| {
+            let rules = format!("{:?}", command.as_std());
+            let (hears, asks) = (rules.contains("device-microphone"), rules.contains("com.apple.tccd"));
+            assert_eq!(hears, asks, "{rules}");
+            asks
+        };
+        let java = PathBuf::from("/usr/bin/true");
+        for (switch, may) in [(None, true), (Some(true), true), (Some(false), false)] {
+            let mut instance = Instance::new(
+                "own".into(),
+                "1.21.1".into(),
+                crate::meta::Loader::Vanilla,
+                String::new(),
+            );
+            instance.overrides.allow_microphone = switch;
+            let game_dir = paths.game_dir(&instance.id);
+            std::fs::create_dir_all(&game_dir).unwrap();
+            let plan = LaunchPlan { java: java.clone(), args: Vec::new(), game_dir };
+            let (command, _beside) = command(paths, &instance, &plan, |_, _| {}).await.unwrap();
+            assert_eq!(asks(&command), may, "{switch:?}");
+        }
+        for server in [Reach::default(), Reach::default().records()] {
+            assert!(!asks(&crate::sandbox::java(paths, &java, Some(server)).await.unwrap()));
+        }
     }
 
     /// The links are there on the first launch and the next, and lead to where

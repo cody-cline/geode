@@ -405,9 +405,11 @@ mod system;
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]
 mod system;
+#[cfg(target_os = "macos")]
+pub use system::temporary;
 
 #[cfg(windows)]
 #[path = "windows.rs"]
 mod system;
 #[cfg(windows)]
-pub use system::listens;
+pub use system::{listens, who};

@@ -1,0 +1,41 @@
+prop difficulty=0
+server vanilla 1.21.1 25590
+join localhost:25590
+game P vanilla 1.21.1 boxed
+wait server 200 TesterP joined the game
+sleep 2
+stop P
+sleep 1
+join localhost:25590
+java -javaagent:/home/codyc/.cache/geode-agents/voice-tmp/home/tools/geode-probe.jar=playing
+game Q vanilla 1.21.1 boxed
+wait server 200 TesterQ joined the game
+sleep 2
+stop Q
+sleep 1
+join localhost:25590
+game P vanilla 1.21.1 boxed
+wait server 200 TesterP joined the game
+sleep 2
+stop P
+sleep 1
+join localhost:25590
+java -javaagent:/home/codyc/.cache/geode-agents/voice-tmp/home/tools/geode-probe.jar=playing
+game Q vanilla 1.21.1 boxed
+wait server 200 TesterQ joined the game
+sleep 2
+stop Q
+sleep 1
+join localhost:25590
+game P vanilla 1.21.1 boxed
+wait server 200 TesterP joined the game
+sleep 2
+stop P
+sleep 1
+join localhost:25590
+java -javaagent:/home/codyc/.cache/geode-agents/voice-tmp/home/tools/geode-probe.jar=playing
+game Q vanilla 1.21.1 boxed
+wait server 200 TesterQ joined the game
+sleep 2
+stop Q
+sleep 1

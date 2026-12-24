@@ -1,0 +1,32 @@
+server vanilla 1.21.1 25590
+option guiScale:2
+join localhost:25590
+game A fabric 1.21.1 boxed srdp fabric-api architectury-api cloth-config
+wait server 300 TesterA joined the game
+sleep 10
+run "$([IO.Directory]::GetFiles('\\.\pipe\') -match 'discord')"; (Start-Process pwsh -WindowStyle Hidden -PassThru -ArgumentList '-File', 'C:\try\scripts\discord.ps1', "$env:OUT\discord.txt").Id | Set-Content "$env:OUT\pid"
+sleep 25
+option guiScale:2
+join localhost:25590
+game B fabric 1.21.1 boxed craftpresence fabric-api nT86WUER
+wait server 300 TesterB joined the game
+sleep 20
+run "$([IO.Directory]::GetFiles('\\.\pipe\') -match 'discord')"; Add-Content "$env:OUT\discord.txt" "$(Get-Date -Format HH:mm:ss) CLOSED"; Stop-Process -Id (Get-Content "$env:OUT\pid"); Start-Sleep 3; (Start-Process pwsh -WindowStyle Hidden -PassThru -ArgumentList '-File', 'C:\try\scripts\discord.ps1', "$env:OUT\discord.txt").Id | Set-Content "$env:OUT\pid"
+sleep 25
+bad A
+bad B
+count A [Dd]iscord|Player|RPC
+count B [Dd]iscord|Player|RPC
+stop A
+run Add-Content "$env:OUT\discord.txt" "$(Get-Date -Format HH:mm:ss) A IS OVER, AND NOW ONE WITHOUT A SANDBOX"
+option guiScale:2
+join localhost:25590
+game F fabric 1.21.1 free craftpresence fabric-api nT86WUER
+wait server 300 TesterF joined the game
+sleep 20
+stop B
+stop F
+sleep 2
+run Get-Content "$env:OUT\discord.txt"
+run Stop-Process -Id (Get-Content "$env:OUT\pid"); "$([IO.Directory]::GetFiles('\\.\pipe\') -match 'discord')"
+stopserver

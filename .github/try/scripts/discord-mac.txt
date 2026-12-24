@@ -1,0 +1,26 @@
+server vanilla 1.21.1 25590
+option guiScale:2
+join localhost:25590
+game A fabric 1.21.1 boxed srdp fabric-api architectury-api cloth-config
+wait server 400 TesterA joined the game
+sleep 10
+run echo "$TMPDIR"; ls -la $TMPDIR/geode.*/discord-ipc-0; nohup python3 -I $HERE/discord.py $OUT/discord.txt >/dev/null 2>&1 & echo $! > $OUT/pid
+sleep 25
+stop A
+run echo "$(date +%X) A IS OVER" >> $OUT/discord.txt
+option guiScale:2
+join localhost:25590
+game B fabric 1.21.1 boxed craftpresence fabric-api nT86WUER
+wait server 400 TesterB joined the game
+sleep 30
+bad B
+stop B
+option guiScale:2
+join localhost:25590
+game F fabric 1.21.1 free craftpresence fabric-api nT86WUER
+wait server 400 TesterF joined the game
+sleep 30
+stop F
+sleep 2
+run cut -c1-900 $OUT/discord.txt; ls $TMPDIR/geode.*/; kill $(cat $OUT/pid)
+stopserver

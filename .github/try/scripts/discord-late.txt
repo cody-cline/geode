@@ -1,0 +1,32 @@
+server vanilla 1.21.1 25590
+option guiScale:2
+join localhost:25590
+game A fabric 1.21.1 boxed srdp fabric-api architectury-api cloth-config
+wait server 90 TesterA joined the game
+sleep 10
+run ls -la $XDG_RUNTIME_DIR | grep -c geode- ; (setsid python3 -I ~codyc/.cache/geode-agents/voice/.github/try/scripts/discord.py $OUT/discord.txt >/dev/null 2>&1 & echo $! > $OUT/pid)
+sleep 15
+option guiScale:2
+join localhost:25590
+game B fabric 1.21.1 boxed craftpresence fabric-api nT86WUER
+wait server 90 TesterB joined the game
+sleep 20
+run echo "$(date +%X) CLOSED" >> $OUT/discord.txt; kill $(cat $OUT/pid); sleep 3; (setsid python3 -I ~codyc/.cache/geode-agents/voice/.github/try/scripts/discord.py $OUT/discord.txt >/dev/null 2>&1 & echo $! > $OUT/pid)
+sleep 20
+bad A
+bad B
+count A [Dd]iscord|Player|RPC
+count B [Dd]iscord|Player|RPC
+stop A
+run echo "$(date +%X) A IS OVER" >> $OUT/discord.txt
+option guiScale:2
+join localhost:25590
+game C fabric 1.21.1 boxed simple-discord-rpc fabric-api Nn8Wasaq
+wait server 90 TesterC joined the game
+sleep 25
+stop B
+stop C
+sleep 2
+run cut -c1-700 $OUT/discord.txt
+run ls $XDG_RUNTIME_DIR; kill $(cat $OUT/pid)
+stopserver

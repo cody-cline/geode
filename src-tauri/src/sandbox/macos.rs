@@ -10,7 +10,7 @@
 //! (`packages/modrinth-sandbox` in modrinth/code, MIT or Apache-2.0).
 
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use tokio::process::Command;
 
@@ -118,8 +118,16 @@ const PLAYS: &str = r#"
   (global-name "com.apple.audioanalyticsd"))
 "#;
 
-/// The microphone, which in here is silent without it.
-const RECORDS: &str = "(allow device-microphone)\n";
+/// The microphone, which in here is silent without it, and the service that
+/// knows whether the player allowed it. Voice chat mods ask that one first, and
+/// tell the player that it is forbidden when nobody answers.
+///
+/// The same service is asked about everything else that macOS asks people. In
+/// here it brings up the question about the microphone and no other, and nothing
+/// that somebody has allowed can be changed.
+const RECORDS: &str = r#"(allow device-microphone)
+(allow mach-lookup (global-name "com.apple.tccd"))
+"#;
 
 /// See [`super::answer_for_itself`]. Both of these are Apple's own and in no
 /// header, and browsers and debuggers have called them since 10.14. A macOS
@@ -188,6 +196,13 @@ pub async fn unavailable() -> Option<&'static str> {
     }
 }
 
+/// The folder for temporary files that a program with this reach has.
+pub fn temporary(reach: &Reach) -> PathBuf {
+    let own = std::env::temp_dir().join(reach.name());
+    let _ = std::fs::create_dir_all(&own);
+    own
+}
+
 pub fn command(program: &Path, reach: &Reach) -> Command {
     let mut command = Command::new(SANDBOX_EXEC);
     let mut rules = RULES.to_string();
@@ -196,7 +211,7 @@ pub fn command(program: &Path, reach: &Reach) -> Command {
         // TEMPORARY
         rules.push_str(&std::env::var("GEODE_TRY_RULES").unwrap_or_default());
     }
-    if reach.records {
+    if reach.plays && reach.records {
         rules.push_str(RECORDS);
     }
     let mut names = (0..).map(|nth| format!("P{nth}"));
@@ -227,9 +242,12 @@ pub fn command(program: &Path, reach: &Reach) -> Command {
     // so this gets one of its own inside it. Java and the system's libraries
     // take no notice of `TMPDIR`; they ask the system, which reads the other.
     let name = reach.name();
-    let temporary = std::env::temp_dir().join(&name);
-    let _ = std::fs::create_dir_all(&temporary);
+    let temporary = temporary(reach);
     allow(WRITE, &temporary);
+    // Only Geode can listen there, and does: see `launch/discord.rs`.
+    if reach.plays {
+        allow("network-outbound", &temporary);
+    }
     // Beside that folder is the one for caches, which by that same name is where
     // a game's graphics are kept once they have been worked out.
     let cache = std::env::temp_dir().with_file_name("C").join(&name);

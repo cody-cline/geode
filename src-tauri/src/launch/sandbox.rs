@@ -184,9 +184,12 @@ pub async fn command(
             .option(["--perms", "0700", "--tmpfs"])
             .option([runtime])
             .option(["--perms", "1777", "--dir", "/tmp/.X11-unix"]);
-        // Where Discord listens for what is being played.
-        for name in ["discord-ipc-0", "app/com.discordapp.Discord/discord-ipc-0"] {
-            reach = socket(reach, &runtime.join(name));
+        // Where a mod looks for Discord.
+        let own = runtime.join(format!("geode-{}", uuid::Uuid::new_v4().simple()));
+        if let Ok(listener) = super::discord::Listener::at(&own) {
+            let inside = runtime.join("discord-ipc-0");
+            reach = reach.option([OsStr::new("--ro-bind-try"), own.as_os_str(), inside.as_os_str()]);
+            beside.spawn(super::discord::stand_in(listener));
         }
         if let Some(screen) = env("WAYLAND_DISPLAY") {
             reach = socket(reach, &runtime.join(screen));
