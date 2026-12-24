@@ -62,6 +62,24 @@ is refused, and Geode will not start an old server or game it could not put the
 agent in front of. It needs no hook on the bootstrap loader and no thread, so
 with only `shield` asked for the agent does nothing else.
 
+## In the sandbox on Windows
+
+The word `contained` is for a Java that runs in Geode's sandbox on Windows,
+which may open its own folders and nothing above them. Java looks at the drive
+itself (`C:\`) to say what a path is really called, how long a name on it may be
+and whether it can be written to. All three are refused in there, and a server
+stops before it has read its settings. So Java's own classes are changed to
+answer without looking: `toRealPath` gives the path it was asked about, a link in
+it included, a name may be 255 long, and the drive is an NTFS one that can be
+written to. Three more are not about the name of a file. The room left on the
+drive is asked of the folder the server runs in. The list of groups the user is
+in, which Paper reads to warn an administrator and Windows does not give in
+there, is an empty one. And a file copied with its attributes leaves out who may
+open it, so the copy is as open as the folder it is in.
+
+A class that is not as expected is left as it was, and what it is for then fails
+the way it did. The Rust side is `contained_arg` in `server/probe.rs`.
+
 ## Before Brigadier
 
 Brigadier arrived in Minecraft 1.13, and proxies in the BungeeCord line never

@@ -91,7 +91,7 @@ rm -f "$work/stage/geode/probe/Hook.class"
 python3 "$here/shade.py" "$work/stage"
 
 cp "$work/geode-probe-hook.jar" "$work/stage/"
-printf 'Manifest-Version: 1.0\nPremain-Class: geode.probe.Probe\nCan-Retransform-Classes: false\n' \
+printf 'Manifest-Version: 1.0\nPremain-Class: geode.probe.Probe\nCan-Retransform-Classes: true\n' \
   > "$work/manifest.mf"
 (cd "$work/stage" && jar cfm "$out" "$work/manifest.mf" .)
 

@@ -98,6 +98,9 @@ public final class Probe {
     /** The word in the agent's argument that asks for {@link Shield}. */
     private static final String SHIELD = "shield";
 
+    /** The word in the agent's argument that asks for {@link Contained}. */
+    private static final String CONTAINED = "contained";
+
     private static boolean debug;
     private static Path out;
 
@@ -106,8 +109,19 @@ public final class Probe {
     public static void premain(String args, Instrumentation inst) {
         // Outside the catch below, and first: a probe that cannot start costs a
         // command list, and a shield that cannot start has to cost the start.
-        if (args != null && Arrays.asList(args.split(",")).contains(SHIELD)) {
+        List<String> asked = Arrays.asList(args == null ? new String[0] : args.split(","));
+        if (asked.contains(SHIELD)) {
             inst.addTransformer(new Shield(), false);
+        }
+        if (asked.contains(CONTAINED)) {
+            inst.addTransformer(new Contained(), true);
+            for (String name : Contained.CLASSES) {
+                try {
+                    inst.retransformClasses(Class.forName(name.replace('/', '.')));
+                } catch (Throwable t) {
+                    moan("could not teach Java about its sandbox", t);
+                }
+            }
         }
         try {
             start(args, inst);
@@ -124,7 +138,8 @@ public final class Probe {
             for (String part : args.split(",")) {
                 if ("debug".equals(part.trim())) {
                     debug = true;
-                } else if (!part.trim().isEmpty() && !SHIELD.equals(part.trim())) {
+                } else if (!part.trim().isEmpty() && !SHIELD.equals(part.trim())
+                        && !CONTAINED.equals(part.trim())) {
                     path = part.trim();
                 }
             }
@@ -209,6 +224,130 @@ public final class Probe {
             }
         }, 0);
         return writer.toByteArray();
+    }
+
+    /**
+     * Teaches a Java in Geode's sandbox on Windows to do without the drive.
+     *
+     * In there a program may open its own folders and not the ones around them,
+     * and Java wants to look at the drive itself for three things: what a path
+     * is really called, how long a name on it may be, and whether it can be
+     * written to. Refused, it cannot make a temporary file or open a jar as a
+     * folder, and no server gets as far as reading its settings. So it is told
+     * the answers, which are the same for every drive a sandbox can be on, and
+     * a path is called what it was asked for by. The room left is asked of the
+     * folder it was started in. And Paper wants to know whether it is run as an
+     * administrator, from a list Windows does not give it in there: it is in no
+     * group. A copy of a file may be opened by whoever may open the folder it is
+     * in, because Java cannot ask in there who might open the first one.
+     *
+     * <p>These are Java's own classes, and have been the same in the parts that
+     * matter from Java 8 to 26. One that is not is left as it was.
+     */
+    private static final class Contained implements ClassFileTransformer {
+        static final String[] CLASSES = {
+            "sun/nio/fs/WindowsLinkSupport",
+            "sun/nio/fs/WindowsNativeDispatcher",
+            "sun/nio/fs/WindowsNativeDispatcher$VolumeInformation",
+            "sun/nio/fs/WindowsFileCopy",
+            "java/io/WinNTFileSystem",
+            "com/sun/security/auth/module/NTSystem",
+        };
+
+        public byte[] transform(ClassLoader loader, String name, Class<?> beingRedefined,
+                                ProtectionDomain domain, byte[] bytes) {
+            try {
+                return Arrays.asList(CLASSES).contains(name) ? withoutTheDrive(bytes) : null;
+            } catch (Throwable t) {
+                moan("could not teach Java about its sandbox", t);
+                return null;
+            }
+        }
+    }
+
+    private static byte[] withoutTheDrive(byte[] bytes) {
+        ClassReader reader = new ClassReader(bytes);
+        ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
+        reader.accept(new ClassVisitor(Opcodes.ASM9, writer) {
+            @Override
+            public MethodVisitor visitMethod(int access, String name, String descriptor,
+                                             String signature, String[] exceptions) {
+                MethodVisitor mv = super.visitMethod(access, name, descriptor, signature, exceptions);
+                if ("getRealPath".equals(name)) {
+                    // Whether it is there, and then its own name.
+                    String path = "sun/nio/fs/WindowsPath";
+                    mv.visitCode();
+                    mv.visitVarInsn(Opcodes.ALOAD, 0);
+                    mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, path, "getFileSystem",
+                            "()Lsun/nio/fs/WindowsFileSystem;", false);
+                    mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "sun/nio/fs/WindowsFileSystem",
+                            "provider", "()Ljava/nio/file/spi/FileSystemProvider;", false);
+                    mv.visitVarInsn(Opcodes.ALOAD, 0);
+                    mv.visitInsn(Opcodes.ICONST_0);
+                    mv.visitTypeInsn(Opcodes.ANEWARRAY, "java/nio/file/AccessMode");
+                    mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/nio/file/spi/FileSystemProvider",
+                            "checkAccess", "(Ljava/nio/file/Path;[Ljava/nio/file/AccessMode;)V", false);
+                    mv.visitVarInsn(Opcodes.ALOAD, 0);
+                    mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, path, "toAbsolutePath",
+                            "()L" + path + ";", false);
+                    mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, path, "normalize",
+                            "()Ljava/nio/file/Path;", false);
+                    mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Object", "toString",
+                            "()Ljava/lang/String;", false);
+                } else if ("getGroupIDs".equals(name)) {
+                    mv.visitCode();
+                    mv.visitInsn(Opcodes.ICONST_0);
+                    mv.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/String");
+                } else if ("copySecurityAttributes".equals(name)) {
+                    mv.visitCode();
+                    mv.visitInsn(Opcodes.RETURN);
+                    mv.visitMaxs(0, 0);
+                    mv.visitEnd();
+                    return null;
+                } else if ("volumeName".equals(name)) {
+                    mv.visitCode();
+                    mv.visitLdcInsn("");
+                } else if ("fileSystemName".equals(name)) {
+                    mv.visitCode();
+                    mv.visitLdcInsn("NTFS");
+                } else {
+                    return withoutAsking(name, mv);
+                }
+                mv.visitInsn(Opcodes.ARETURN);
+                mv.visitMaxs(0, 0);
+                mv.visitEnd();
+                return null;
+            }
+        }, 0);
+        return writer.toByteArray();
+    }
+
+    /** The same method, with no call to the two that open the drive. */
+    private static MethodVisitor withoutAsking(final String method, MethodVisitor mv) {
+        return new MethodVisitor(Opcodes.ASM9, mv) {
+            @Override
+            public void visitCode() {
+                super.visitCode();
+                if (method.startsWith("GetDiskFreeSpace") && !method.endsWith("0")) {
+                    super.visitLdcInsn(".");
+                    super.visitVarInsn(Opcodes.ASTORE, 0);
+                }
+            }
+
+            @Override
+            public void visitMethodInsn(int opcode, String owner, String name, String descriptor,
+                                        boolean isInterface) {
+                if ("GetVolumeInformation0".equals(name)) {
+                    super.visitInsn(Opcodes.POP);
+                    super.visitInsn(Opcodes.POP2);
+                } else if ("getNameMax0".equals(name)) {
+                    super.visitInsn(Opcodes.POP2);
+                    super.visitIntInsn(Opcodes.SIPUSH, 255);
+                } else {
+                    super.visitMethodInsn(opcode, owner, name, descriptor, isInterface);
+                }
+            }
+        };
     }
 
     /** Put {@link Hook} where every class loader can see it, and prove it. */
