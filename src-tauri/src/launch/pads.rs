@@ -10,6 +10,7 @@
 //! and triggers are. Nothing else goes either way.
 
 use std::io::Result;
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use windows::Gaming::Input::{Gamepad, GamepadButtons, GamepadReading, GamepadVibration, RawGameController};
@@ -18,6 +19,10 @@ use super::discord::Listener;
 
 /// As many as Windows itself has had for games since the first Xbox controller.
 const SLOTS: usize = 4;
+
+/// How long Windows has to say what kind a controller is, which it can be a
+/// moment late with. A mod that hears one thing and then another loses it.
+const SAYS_WITHIN: Duration = Duration::from_secs(1);
 
 /// What the buttons are called here, and the bits that the agent knows them by,
 /// which are those of XInput.
@@ -56,38 +61,47 @@ async fn answer(mut game: impl AsyncRead + AsyncWrite + Unpin) -> Result<()> {
     }
 }
 
-/// The controllers, each with its place for as long as it is there, and how it
-/// was last told to shake.
+/// The controllers, each with its place for as long as it is there.
 #[derive(Default)]
-struct Plugged([Option<(Gamepad, [u8; 4])>; SLOTS]);
+struct Plugged([Option<One>; SLOTS]);
+
+struct One {
+    pad: Gamepad,
+    since: Instant,
+    /// Its maker's number and its own.
+    kind: Option<(u16, u16)>,
+    /// How it was last told to shake.
+    shakes: [u8; 4],
+}
 
 impl Plugged {
     fn turn(&mut self, shakes: &[u8]) -> Vec<u8> {
         let there: Vec<Gamepad> = Gamepad::Gamepads().map(|all| all.into_iter().collect()).unwrap_or_default();
         for slot in &mut self.0 {
-            *slot = slot.take().filter(|(pad, _)| there.contains(pad));
+            *slot = slot.take().filter(|one| there.contains(&one.pad));
         }
         for pad in there {
-            let known = self.0.iter().flatten().any(|(one, _)| *one == pad);
+            let known = self.0.iter().flatten().any(|one| one.pad == pad);
             if let (false, Some(free)) = (known, self.0.iter_mut().find(|slot| slot.is_none())) {
-                *free = Some((pad, [0; 4]));
+                *free = Some(One { pad, since: Instant::now(), kind: None, shakes: [0; 4] });
             }
         }
         for (slot, wanted) in self.0.iter_mut().zip(shakes.chunks_exact(4)) {
-            if let Some((pad, last)) = slot.as_mut().filter(|(_, last)| last != wanted) {
-                last.copy_from_slice(wanted);
-                shake(pad, last);
+            if let Some(one) = slot.as_mut().filter(|one| one.shakes != wanted) {
+                one.shakes.copy_from_slice(wanted);
+                shake(&one.pad, &one.shakes);
             }
         }
-        self.0.iter().flat_map(|slot| slot.as_ref().map_or([0; 16], |(pad, _)| heard(pad).unwrap_or_default())).collect()
+        let heard = |slot: &mut Option<One>| slot.as_mut().and_then(One::heard).unwrap_or_default();
+        self.0.iter_mut().flat_map(heard).collect()
     }
 }
 
 /// A game that is over does not say that it is to stop.
 impl Drop for Plugged {
     fn drop(&mut self) {
-        for (pad, _) in self.0.iter().flatten().filter(|(_, last)| *last != [0; 4]) {
-            shake(pad, &[0; 4]);
+        for one in self.0.iter().flatten().filter(|one| one.shakes != [0; 4]) {
+            shake(&one.pad, &[0; 4]);
         }
     }
 }
@@ -103,13 +117,19 @@ fn shake(pad: &Gamepad, how: &[u8; 4]) {
     let _ = pad.SetVibration(how);
 }
 
-fn heard(pad: &Gamepad) -> Result<[u8; 16]> {
-    // By this a mod shows the right pictures of its buttons. When Windows does
-    // not say it is an Xbox one.
-    let kind = RawGameController::FromGameController(pad)
-        .and_then(|raw| Ok((raw.HardwareVendorId()?, raw.HardwareProductId()?)))
-        .unwrap_or((0x045e, 0x02ff));
-    Ok(told(kind, &pad.GetCurrentReading()?))
+impl One {
+    fn heard(&mut self) -> Option<[u8; 16]> {
+        // By this a mod shows the right pictures of its buttons.
+        self.kind = self.kind.or_else(|| {
+            let raw = RawGameController::FromGameController(&self.pad).ok()?;
+            Some((raw.HardwareVendorId().ok()?, raw.HardwareProductId().ok()?))
+        });
+        if self.since.elapsed() > SAYS_WITHIN {
+            // An Xbox one, then.
+            self.kind.get_or_insert((0x045e, 0x02ff));
+        }
+        Some(told(self.kind?, &self.pad.GetCurrentReading().ok()?))
+    }
 }
 
 /// One controller as the agent reads it: its maker's number and its own, and

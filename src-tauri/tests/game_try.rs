@@ -661,6 +661,7 @@ async fn a_mod(client: &reqwest::Client, beside: &Path, one: &str, loader: &str,
 /// Drags files onto the middle of `rect`, by a program that has them in a window.
 fn dragged(rect: &str, mut by: std::process::Command, files: &[String]) -> String {
     let n: Vec<i32> = rect.split(|c: char| !c.is_ascii_digit() && c != '-').filter_map(|it| it.parse().ok()).collect();
+    if n.len() < 4 { return format!("nowhere to drop it: {rect}"); }
     let at = if cfg!(target_os = "linux") { [n[1], n[2], n[4], n[5]] } else { [n[0], n[1], n[2], n[3]] };
     let done = by.args([at[0] + at[2] / 2, at[1] + at[3] / 2].map(|it| it.to_string())).args(files).output().unwrap();
     format!("{at:?} {}", String::from_utf8_lossy(&[done.stdout, done.stderr].concat()).trim().replace('\n', " / "))

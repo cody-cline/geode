@@ -1,0 +1,14 @@
+echo 1.21.1 free
+option guiScale:2
+game F vanilla 1.21.1 free
+wait F 60 textures/atlas/gui.png-atlas
+run screencapture -x "$OUT/F.png"
+run P=$(pgrep -f "Djava.library.path" | tail -1); ps -o pid,command -p $P | cut -c1-200; "$JAVA_HOME_21_arm64/bin/jstack" $P | grep -A25 '"main"'; sample $P 2 2>/dev/null | grep -A40 "Call graph" | head -60
+stop F
+echo 1.21.1 boxed
+option guiScale:2
+game A vanilla 1.21.1 boxed
+wait A 60 textures/atlas/gui.png-atlas
+run screencapture -x "$OUT/A.png"
+run P=$(pgrep -f "Djava.library.path" | tail -1); ps -o pid,command -p $P | cut -c1-200; "$JAVA_HOME_21_arm64/bin/jstack" $P | grep -A25 '"main"'; sample $P 2 2>/dev/null | grep -A40 "Call graph" | head -60
+stop A
