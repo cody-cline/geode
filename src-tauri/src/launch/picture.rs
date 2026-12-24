@@ -87,6 +87,7 @@ mod tests {
     #[tokio::test]
     async fn a_picture_is_read_once_it_is_all_there() {
         let scratch = crate::paths::Scratch::new("game-picture");
+        std::fs::create_dir_all(&scratch.paths.root).unwrap();
         let asks = scratch.paths.root.join("asks");
         // Three dots are nine bytes, and three more to fill up the row.
         let line = "image 3x2";
