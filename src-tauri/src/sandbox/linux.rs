@@ -87,19 +87,13 @@ pub fn command(program: &Path, reach: &Reach) -> Command {
 }
 
 fn build(program: &Path, reach: &Reach, flags: &[&str]) -> Command {
-    let mut command = Command::new(if reach.outlives_geode { "/bin/sh" } else { "bwrap" });
-    if reach.outlives_geode {
-        // Bubblewrap dies with whatever started it, and this is not Geode.
-        command.args(["-c", "bwrap \"$@\"; exit $?", "sh"]);
-    }
+    let mut command = Command::new("bwrap");
     command.args(flags).args([
         "--unshare-user",
         "--unshare-ipc",
         "--unshare-pid",
         "--unshare-uts",
         "--unshare-cgroup-try",
-        // Killing this is killing everything inside.
-        "--die-with-parent",
         "--cap-drop",
         "ALL",
         "--ro-bind",
@@ -137,7 +131,7 @@ fn build(program: &Path, reach: &Reach, flags: &[&str]) -> Command {
     if reach.outlives_geode {
         command.args(["--dev-bind", "/dev/null", "/dev/tty"]);
     } else {
-        command.arg("--new-session");
+        command.args(["--new-session", "--die-with-parent"]);
     }
     // The second is where Java looks before it will use huge pages.
     for path in ["/nix/store", "/sys/kernel/mm/transparent_hugepage"] {
@@ -230,9 +224,9 @@ fn shut_behind() -> std::io::Result<()> {
     Ok(())
 }
 
-/// Hold back what asks a program to stop, so the shell and bubblewrap are
-/// still there while what is inside is stopping. Java lets them through to
-/// itself again as it starts.
+/// Hold back what asks a program to stop, so bubblewrap is still there while
+/// what is inside is stopping. Java lets them through to itself again as it
+/// starts.
 fn wait_for_what_is_inside() -> std::io::Result<()> {
     // SAFETY: plain system calls on a set that outlives them.
     unsafe {
@@ -469,8 +463,8 @@ mod tests {
         child.wait().await.unwrap();
         assert!(!held(), "it is said to be over and is not");
 
-        // The signal reaches the two in between as well as what is inside,
-        // which here takes no notice of it and has something left to do.
+        // The signal reaches bubblewrap as well as what is inside, which here
+        // has something left to do.
         let mut child = start("echo ready; sleep 1; echo x > saved; exit 7");
         ready(&mut child).await;
         // SAFETY: only sends a signal, to a process that was just started.
