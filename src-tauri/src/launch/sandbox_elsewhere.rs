@@ -12,11 +12,9 @@ use std::time::Duration;
 use tokio::process::Command;
 use tokio::task::JoinSet;
 
-use super::boxed::{BETWEEN_ASKS, UNPACKS};
-use super::files::Outside;
+use super::boxed::{to_open, Asked, BETWEEN_ASKS, UNPACKS};
 use super::{split_words, LaunchPlan};
 use crate::error::{Context, Error, Result};
-use crate::events::EventSink;
 use crate::instance::content::ContentKind;
 use crate::instance::Instance;
 use crate::paths::Paths;
@@ -32,7 +30,6 @@ pub async fn command(
     paths: &Paths,
     instance: &Instance,
     plan: &LaunchPlan,
-    window: &EventSink,
     say: impl Fn(String, &str) + Clone + Send + Sync + 'static,
 ) -> Result<(Command, Beside)> {
     // It would have to be let in there with the game, and nobody can say what
@@ -51,7 +48,6 @@ pub async fn command(
     let own_assets = assets(paths, &paths.instance(&instance.id).join("assets")).await?;
     let asks = paths.instance(&instance.id).join("asks");
     tokio::fs::write(&asks, "").await?;
-    let outside = Outside::new(paths, &instance.id, &plan.game_dir, window)?;
     let may_record = instance.overrides.may_record();
     let asked = if may_record { "playing" } else { "playing,unheard" };
     let (agent, playing) = crate::server::probe::boxed_arg(paths, asked).await?;
@@ -62,7 +58,6 @@ pub async fn command(
         .write(own_assets.join("skins"))
         .write(&asks)
         .read(&own_assets)
-        .read(outside.picked())
         .read(paths.libraries())
         .read(paths.versions())
         .read(paths.assets())
@@ -128,7 +123,7 @@ pub async fn command(
             false => command.arg(arg),
         };
     }
-    beside.spawn(open_what_it_asks(asks, outside, open, say));
+    beside.spawn(open_what_it_asks(asks, plan.game_dir.clone(), paths.opened(), open, say));
     Ok((command, beside))
 }
 
@@ -181,10 +176,12 @@ async fn link_folder(to: &Path, at: &Path) -> std::io::Result<()> {
 /// Hand what a game writes to `asks` to `open`, for as long as it asks.
 async fn open_what_it_asks(
     asks: PathBuf,
-    mut outside: Outside,
+    game_dir: PathBuf,
+    copies: PathBuf,
     open: impl Fn(OsString),
-    say: impl Fn(String, &str) + Clone + Send + 'static,
+    say: impl Fn(String, &str),
 ) {
+    let mut before = Asked::default();
     loop {
         tokio::time::sleep(Duration::from_millis(250)).await;
         // Something else in its place is nothing this has any business with.
@@ -205,8 +202,10 @@ async fn open_what_it_asks(
             continue;
         }
         let _ = tokio::fs::write(&asks, "").await;
-        if let Some(what) = outside.answer(line, &say).await {
-            open(what);
+        if before.one_more(&say) {
+            if let Some(what) = to_open(line, &game_dir, &copies).await {
+                open(what);
+            }
         }
         tokio::time::sleep(BETWEEN_ASKS).await;
     }
@@ -246,10 +245,6 @@ mod tests {
     use super::*;
     use crate::paths::Scratch;
 
-    fn nobody() -> EventSink {
-        std::sync::Arc::new(crate::events::Recorder::default())
-    }
-
     /// Through the file a game has, with something else in the place of what
     /// opens it.
     #[tokio::test]
@@ -260,8 +255,8 @@ mod tests {
         let asks = scratch.paths.instance("own").join("asks");
         std::fs::write(&asks, "").unwrap();
         let (opened, mut seen) = tokio::sync::mpsc::unbounded_channel();
-        let outside = Outside::new(&scratch.paths, "own", &game_dir, &nobody()).unwrap();
-        let beside = tokio::spawn(open_what_it_asks(asks.clone(), outside, move |what| {
+        let copies = scratch.paths.opened();
+        let beside = tokio::spawn(open_what_it_asks(asks.clone(), game_dir.clone(), copies, move |what| {
             opened.send(what).unwrap();
         }, |_, _| {}));
 
@@ -304,7 +299,7 @@ mod tests {
             let game_dir = paths.game_dir(&instance.id);
             std::fs::create_dir_all(&game_dir).unwrap();
             let plan = LaunchPlan { java: java.clone(), args: Vec::new(), game_dir };
-            let (command, _beside) = command(paths, &instance, &plan, &nobody(), |_, _| {}).await.unwrap();
+            let (command, _beside) = command(paths, &instance, &plan, |_, _| {}).await.unwrap();
             assert_eq!(asks(&command), may, "{switch:?}");
         }
         for server in [Reach::default(), Reach::default().records()] {
