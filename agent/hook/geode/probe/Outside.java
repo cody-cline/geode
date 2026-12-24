@@ -104,14 +104,34 @@ public final class Outside {
         }
     }
 
-    /** Where to connect to instead, when this is an address of this computer. */
+    /**
+     * Where to connect to instead, when this is an address of this computer.
+     * What is open in this game itself is reached without going outside.
+     */
     public static SocketAddress reached(SocketAddress asked) {
         try {
-            return System.getenv("GEODE_LOCALHOST") != null && asked instanceof InetSocketAddress
-                    && isHere(((InetSocketAddress) asked).getAddress())
-                    ? through(1, (InetSocketAddress) asked) : asked;
+            if (System.getenv("GEODE_LOCALHOST") == null || !(asked instanceof InetSocketAddress)
+                    || !isHere(((InetSocketAddress) asked).getAddress())) {
+                return asked;
+            }
+            int port = ((InetSocketAddress) asked).getPort();
+            int where = ask(through(3, (InetSocketAddress) asked));
+            return where == 1 ? new InetSocketAddress("127.0.0.2", port)
+                    : where == 2 ? asked : through(1, (InetSocketAddress) asked);
         } catch (Throwable t) {
             return asked;
+        }
+    }
+
+    /** What is answered at once at this address, or -1. */
+    private static int ask(SocketAddress at) throws Exception {
+        Socket ask = new Socket();
+        try {
+            ask.connect(at, 2000);
+            ask.setSoTimeout(2000);
+            return ask.getInputStream().read();
+        } finally {
+            ask.close();
         }
     }
 
@@ -156,20 +176,14 @@ public final class Outside {
                 return way;
             }
             InetAddress to = ((InetSocketAddress) asked).getAddress();
-            if (!to.isLoopbackAddress() && !to.isSiteLocalAddress()) {
+            if (System.getenv("GEODE_LOCALHOST") == null
+                    || !to.isLoopbackAddress() && !to.isSiteLocalAddress()) {
                 return asked;
             }
             way = asked;
             if (((InetSocketAddress) asked).getPort() < 49152 && isHere(to)) {
                 way = through(2, (InetSocketAddress) asked);
-                Socket ask = new Socket();
-                try {
-                    ask.connect(way, 2000);
-                    ask.setSoTimeout(2000);
-                    ask.getInputStream().read();
-                } finally {
-                    ask.close();
-                }
+                ask(way);
                 ASKED.put(way, asked);
                 WAYS.put(way, way);
             }

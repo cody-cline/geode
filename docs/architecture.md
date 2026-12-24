@@ -197,7 +197,8 @@ library with no webview in its dependency tree at all.
     TCP through netty, as the game does it, and UDP the way Java does it, which
     is what voice chat mods talk (`sandbox/datagrams.rs`). UDP to a port from
     49152 up is left alone: that is the voice chat of a world open in the same
-    game, so on one computer nobody hears the other player in one of those.
+    game, so on one computer nobody hears the other player in one of those. What
+    a mod has open in the game itself is connected to in there.
   - *The mouse* cannot be held by a program in a container on Windows, and a
     game is lent it: `lend_the_mouse` there.
   - *Controllers* are there on Windows only for a program that asks in a newer

@@ -441,6 +441,22 @@ async fn this_computer_gets_in(place: &Place) {
     }
     server.kill().await.unwrap();
 
+    // A mod that sends somebody to a browser has the answer come back to a port
+    // that is only for this computer.
+    let mut server = within(&place.reach("own"), "serve here", [port.to_string()]).spawn().unwrap();
+    let answer = until(|| {
+        let mut said = String::new();
+        let mut stream = std::net::TcpStream::connect(("localhost", port)).ok()?;
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        stream.read_to_string(&mut said).ok().filter(|_| !said.is_empty())?;
+        Some(said)
+    })
+    .await;
+    assert_eq!(answer, "served 127.0.0.1");
+    #[cfg(windows)]
+    assert!(!geode_lib::sandbox::listens(server.id().unwrap()));
+    server.kill().await.unwrap();
+
     // The other way is open on Linux and on a Mac, and Windows keeps it shut.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -503,6 +519,8 @@ async fn what_only_a_game_gets(place: &Place) {
         let went = attempt(&reach, "join", [port.to_string()]).await;
         assert_eq!(went.unwrap(), "from outside, from outside");
     }
+    #[cfg(windows)]
+    assert_eq!(attempt(&reach, "own ports", [port.to_string()]).await.unwrap(), "120");
     let port = port_for_datagrams();
     std::thread::spawn(move || send_back(port, "from outside"));
     for word in ["one", "two"] {
@@ -591,13 +609,22 @@ fn inside(args: &[OsString]) {
         "serve" => {
             let port = at_port(&args[1]);
             std::thread::spawn(move || send_back(port, "served"));
-            let listener = std::net::TcpListener::bind(("0.0.0.0", port)).unwrap();
-            for stream in listener.incoming() {
-                let mut stream = stream.unwrap();
-                let from = stream.peer_addr().unwrap();
-                write!(stream, "served {}", from.ip()).unwrap();
-            }
-            Ok(String::new())
+            serve(("0.0.0.0", port))
+        }
+        "serve here" => serve(("127.0.0.1", at_port(&args[1]))),
+        // And whether a port is one of its own, before that.
+        #[cfg(windows)]
+        "own ports" => {
+            let through: u16 = std::env::var("GEODE_LOCALHOST").unwrap().parse().unwrap();
+            let asked = |port: u16| {
+                let at = ([127, 3, (port >> 8) as u8, port as u8], through);
+                let mut said = [9];
+                std::net::TcpStream::connect(std::net::SocketAddr::from(at))?.read_exact(&mut said)?;
+                Ok(said[0].to_string())
+            };
+            let own = ["0.0.0.0:0", "127.0.0.1:0"].map(|at| std::net::TcpListener::bind(at).unwrap());
+            let own = own.iter().map(|own| own.local_addr().unwrap().port());
+            own.chain([at_port(&args[1])]).map(asked).collect::<std::io::Result<String>>()
         }
         "connect" => std::net::TcpStream::connect(("127.0.0.1", at_port(&args[1])))
             .map(|_| String::new()),
@@ -666,6 +693,15 @@ fn inside(args: &[OsString]) {
         Ok(said) => println!("did it: {said}"),
         Err(why) => println!("refused: {why}"),
     }
+}
+
+fn serve(at: (&str, u16)) -> std::io::Result<String> {
+    for stream in std::net::TcpListener::bind(at)?.incoming() {
+        let mut stream = stream?;
+        let from = stream.peer_addr()?;
+        write!(stream, "served {}", from.ip())?;
+    }
+    Ok(String::new())
 }
 
 fn at_port(arg: &OsString) -> u16 {
