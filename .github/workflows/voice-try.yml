@@ -238,7 +238,8 @@ jobs:
         run: ..\.github\try\devices.ps1 -Only xbox
   mac:
     if: contains(github.event.head_commit.message, '[mac]')
-    runs-on: macos-15
+    strategy: { fail-fast: false, matrix: { on: [macos-15, macos-15-intel] } }
+    runs-on: ${{ matrix.on }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -258,10 +259,11 @@ jobs:
         continue-on-error: true
       - run: ../.github/try/devices.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: mac-shots, path: '/tmp/try/*.png', retention-days: 3 }
+        with: { name: 'mac-shots-${{ matrix.on }}', path: '/tmp/try/*.png', retention-days: 3 }
   perms:
     if: contains(github.event.head_commit.message, '[perms]')
-    runs-on: macos-15
+    strategy: { fail-fast: false, matrix: { on: [macos-15, macos-15-intel] } }
+    runs-on: ${{ matrix.on }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -278,9 +280,15 @@ jobs:
       - run: ../.github/try/perms.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
-        with: { name: perm-shots, path: '/tmp/try/*.png', retention-days: 3 }
+        with: { name: 'perm-shots-${{ matrix.on }}', path: '/tmp/try/*.png', retention-days: 3 }
   macgame:
     if: contains(github.event.head_commit.message, '[macgame]')
+    strategy:
+      fail-fast: false
+      matrix:
+        rules:
+          - '(deny hid-control)'
+          - '(deny mach-lookup (global-name "com.apple.iohideventsystem"))(deny iokit-open-user-client (iokit-user-client-class "IOHIDParamUserClient"))'
     runs-on: macos-15
     timeout-minutes: 90
     steps:
@@ -297,11 +305,13 @@ jobs:
       - run: cargo test --no-default-features --test game_try --no-run
       - uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925
         continue-on-error: true
-      - run: ../.github/try/game.sh play-mac voice-mac
+      - run: ../.github/try/game.sh play-mac-keys
+        env:
+          GEODE_TRY_RULES: ${{ matrix.rules }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: macgame
+          name: macgame-${{ strategy.job-index }}
           path: |
             /tmp/try/out
             /tmp/try/shots

@@ -1,0 +1,10 @@
+server vanilla 26.4.1 25590
+option guiScale:2
+join localhost:25590
+game A vanilla 26.4.1 boxed 
+wait server 300 joined the game
+sleep 12
+play A 26.4.1
+bad A
+stop A
+stopserver
