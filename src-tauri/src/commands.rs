@@ -4416,7 +4416,8 @@ pub async fn launch_instance(
         }
     };
 
-    let plan = crate::launch::build_plan(&state.paths, &config, &inst, &installed, &session)?;
+    let mut plan = crate::launch::build_plan(&state.paths, &config, &inst, &installed, &session)?;
+    crate::launch::shield(&state.paths, &inst, &mut plan).await?;
     let pid = crate::launch::spawn(
         &crate::desktop::sink(app.clone()),
         &state.paths,

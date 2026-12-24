@@ -44,6 +44,24 @@ so on a plugin-free server `register` never fires on it; and Arclight subclasses
 `CommandDispatcher` and overrides `register` without calling `super`, so the
 woven body never runs there at all.
 
+## Log4Shell
+
+The same agent closes Log4Shell (CVE-2021-44228) when its argument holds the
+word `shield`, which Geode passes for every server and every game older than
+Minecraft 1.18.1, and for proxies. Log4j expands `${jndi:ldap://...}` inside the
+text it logs, and Minecraft logs chat, so one line from a stranger ran their
+code. Every way in goes through one class, `JndiLookup`, and its `lookup` is
+rewritten to answer nothing as the class loads.
+
+Mojang's own fix is a log configuration for each era. It is not used here
+because it replaces the one Forge and some mods bring, and because it does
+nothing for a copy of log4j that a mod carries.
+
+It is the one part of this agent that **fails shut**. A class it cannot rewrite
+is refused, and Geode will not start an old server or game it could not put the
+agent in front of. It needs no hook on the bootstrap loader and no thread, so
+with only `shield` asked for the agent does nothing else.
+
 ## Before Brigadier
 
 Brigadier arrived in Minecraft 1.13, and proxies in the BungeeCord line never

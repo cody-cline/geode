@@ -11,6 +11,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.ProtectionDomain;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
@@ -88,12 +89,26 @@ public final class Probe {
     /** A stop on pathological trees. EssentialsX plus vanilla is a few thousand. */
     private static final int MAX_NODES = 250_000;
 
+    /**
+     * The class Log4Shell goes through, by the end of its name so that a copy
+     * a mod carries under a package of its own is found as well.
+     */
+    private static final String JNDI_LOOKUP = "/core/lookup/JndiLookup";
+
+    /** The word in the agent's argument that asks for {@link Shield}. */
+    private static final String SHIELD = "shield";
+
     private static boolean debug;
     private static Path out;
 
     private Probe() {}
 
     public static void premain(String args, Instrumentation inst) {
+        // Outside the catch below, and first: a probe that cannot start costs a
+        // command list, and a shield that cannot start has to cost the start.
+        if (args != null && Arrays.asList(args.split(",")).contains(SHIELD)) {
+            inst.addTransformer(new Shield(), false);
+        }
         try {
             start(args, inst);
         } catch (Throwable t) {
@@ -109,13 +124,14 @@ public final class Probe {
             for (String part : args.split(",")) {
                 if ("debug".equals(part.trim())) {
                     debug = true;
-                } else if (!part.trim().isEmpty()) {
+                } else if (!part.trim().isEmpty() && !SHIELD.equals(part.trim())) {
                     path = part.trim();
                 }
             }
         }
         if (path == null) {
-            moan("no output path given", null);
+            // Nothing to write a tree to: a client, or a server whose owner
+            // turned the command probe off. Only the shield was wanted.
             return;
         }
         out = new File(path).toPath();
@@ -138,6 +154,61 @@ public final class Probe {
         dumper.setDaemon(true); // must never be the reason a JVM stays up
         dumper.setPriority(Thread.MIN_PRIORITY);
         dumper.start();
+    }
+
+    /**
+     * Closes Log4Shell (CVE-2021-44228) for whatever is about to run.
+     *
+     * Log4j before 2.16 expands <code>${jndi:ldap://...}</code> inside the text
+     * it is logging, and Minecraft logs chat. So anybody who could join a
+     * server between 1.7 and 1.18 could have it, and every player's game that
+     * showed the line, fetch and run code of theirs.
+     *
+     * <p>Every way in is one class, whose <code>lookup</code> is made to answer
+     * nothing. Mojang's own fix is a log configuration for each era of the
+     * game, which is not used here because it replaces the one Forge and some
+     * mods bring, and does nothing for a copy of log4j that is not the game's.
+     *
+     * <p>Unlike everything else in this file it fails shut. A class that could
+     * not be rewritten is refused, because leaving it as it was is the hole.
+     */
+    private static final class Shield implements ClassFileTransformer {
+        public byte[] transform(ClassLoader loader, String name, Class<?> beingRedefined,
+                                ProtectionDomain domain, byte[] bytes) {
+            if (name == null || !name.endsWith(JNDI_LOOKUP)) {
+                return null;
+            }
+            try {
+                return withoutLookups(bytes);
+            } catch (Throwable t) {
+                moan("could not close the JNDI lookup, so it is refused", t);
+                return new byte[0];
+            }
+        }
+    }
+
+    /** The same class, with every <code>lookup</code> it has returning null. */
+    private static byte[] withoutLookups(byte[] bytes) {
+        ClassReader reader = new ClassReader(bytes);
+        ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
+        reader.accept(new ClassVisitor(Opcodes.ASM9, writer) {
+            @Override
+            public MethodVisitor visitMethod(int access, String name, String descriptor,
+                                             String signature, String[] exceptions) {
+                MethodVisitor mv = super.visitMethod(access, name, descriptor, signature, exceptions);
+                if (!"lookup".equals(name) || !descriptor.endsWith(")Ljava/lang/String;")) {
+                    return mv;
+                }
+                mv.visitCode();
+                mv.visitInsn(Opcodes.ACONST_NULL);
+                mv.visitInsn(Opcodes.ARETURN);
+                mv.visitMaxs(0, 0);
+                mv.visitEnd();
+                // Nothing is handed on, so nothing of the old body is kept.
+                return null;
+            }
+        }, 0);
+        return writer.toByteArray();
     }
 
     /** Put {@link Hook} where every class loader can see it, and prove it. */

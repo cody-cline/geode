@@ -325,8 +325,9 @@ async fn installs_and_launches_minecraft() {
         user_type: "legacy",
     };
 
-    let plan =
+    let mut plan =
         geode_lib::launch::build_plan(&paths, &config, &instance, &installed, &session).unwrap();
+    geode_lib::launch::shield(&paths, &instance, &mut plan).await.unwrap();
 
     assert!(
         plan.args.iter().any(|a| a == &installed.version.main_class),

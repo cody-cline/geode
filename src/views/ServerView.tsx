@@ -29,6 +29,7 @@ import {
 } from "lucide-react";
 
 import ImageField from "../components/ImageField";
+import Log4ShellSetting from "../components/Log4ShellSetting";
 import LogFilesPanel from "../components/LogFilesPanel";
 import type { LogSource } from "../components/LogFilesPanel";
 import InstanceIcon from "../components/InstanceIcon";
@@ -53,6 +54,7 @@ import {
 } from "../lib/serverConsole";
 import { fileSize, hashHue, relativeTime } from "../lib/format";
 import { RESTORING_SAYS, serverRestoring } from "../lib/held";
+import { hasLog4Shell } from "../lib/mcversion";
 import { rovingKey } from "../lib/rovingFocus";
 import { useStore } from "../lib/store";
 import type {
@@ -1513,6 +1515,13 @@ function SettingsTab({ server }: { server: Server }) {
             </span>
           </span>
         </label>
+        {(!server.hasWorld || hasLog4Shell(server.mcVersion)) && (
+          <Log4ShellSetting
+            what="server"
+            allowed={draft.allowLog4shell}
+            onChange={(allowLog4shell) => setDraft({ ...draft, allowLog4shell })}
+          />
+        )}
       </section>
 
       <section className={styles.section}>

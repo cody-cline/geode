@@ -252,6 +252,23 @@ pub fn build_plan(
     })
 }
 
+/// Close Log4Shell in the game this plan starts, when its version has it.
+///
+/// A player is as exposed as a server is: the game logs the chat it shows, so
+/// a stranger's line on somebody else's server is enough.
+pub async fn shield(paths: &Paths, instance: &Instance, plan: &mut LaunchPlan) -> Result<()> {
+    if instance.overrides.allow_log4shell.unwrap_or(false)
+        || !crate::server::probe::has_log4shell(None, &instance.mc_version)
+    {
+        return Ok(());
+    }
+    let agent = crate::server::probe::agent_arg(paths, None, true)
+        .await
+        .ok_or_else(crate::server::probe::unshielded)?;
+    plan.args.insert(0, agent);
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Running
 // ---------------------------------------------------------------------------
@@ -537,6 +554,48 @@ pub async fn spawn(
 mod tests {
     use super::*;
     use crate::meta::piston::ArgumentValue;
+
+    /// The game logs the chat it shows, so an old one is as open to
+    /// Log4Shell as a server is.
+    #[tokio::test]
+    async fn an_old_game_starts_with_log4shell_closed() {
+        let scratch = crate::paths::Scratch::new("launch-shield");
+        let shielded = |version: &str, allow: Option<bool>| {
+            let mut instance =
+                Instance::new("Old".into(), version.into(), Loader::Forge, String::new());
+            instance.overrides.allow_log4shell = allow;
+            let paths = scratch.paths.clone();
+            async move {
+                let mut plan = LaunchPlan {
+                    java: PathBuf::from("/usr/bin/java"),
+                    args: vec!["-Xmx1M".into(), "Main".into()],
+                    game_dir: PathBuf::from("/game"),
+                };
+                shield(&paths, &instance, &mut plan).await.unwrap();
+                // Ahead of the main class, or the game is handed it instead.
+                plan.args[0].starts_with("-javaagent:") && plan.args[0].ends_with("=shield")
+            }
+        };
+        assert!(shielded("1.12.2", None).await);
+        assert!(shielded("1.18", Some(false)).await);
+        assert!(!shielded("1.12.2", Some(true)).await);
+        assert!(!shielded("1.21.1", None).await);
+    }
+
+    /// The protection failing to go on stops the launch rather than starting
+    /// it without.
+    #[tokio::test]
+    async fn an_old_game_that_cannot_be_shielded_does_not_start() {
+        let scratch = crate::paths::Scratch::new("launch-shield=no");
+        let instance = Instance::new("Old".into(), "1.12.2".into(), Loader::Vanilla, String::new());
+        let mut plan = LaunchPlan {
+            java: PathBuf::from("/usr/bin/java"),
+            args: vec!["Main".into()],
+            game_dir: PathBuf::from("/game"),
+        };
+        let refused = shield(&scratch.paths, &instance, &mut plan).await.unwrap_err();
+        assert!(refused.to_string().contains("Log4Shell"), "{refused}");
+    }
 
     /// The three things an instance can change about the command a launch
     /// spawns, read off the command itself.

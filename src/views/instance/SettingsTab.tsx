@@ -3,6 +3,7 @@ import { Copy, Loader2, PackageOpen, Route, Trash2 } from "lucide-react";
 
 import ExportModal from "../../components/ExportModal";
 import ImageField from "../../components/ImageField";
+import Log4ShellSetting from "../../components/Log4ShellSetting";
 import Modal from "../../components/Modal";
 import ReplanModal from "../../components/ReplanModal";
 import StatusNote from "../../components/StatusNote";
@@ -13,6 +14,7 @@ import {
   serverSettingsHint,
   yourSetting,
 } from "../../lib/share";
+import { hasLog4Shell } from "../../lib/mcversion";
 import { useStore } from "../../lib/store";
 import { LOADERS } from "../../lib/types";
 import type {
@@ -53,6 +55,7 @@ const OVERRIDE_SECTION: Record<keyof InstanceOverrides, string> = {
   memoryMb: "Java & performance",
   javaArgs: "Java & performance",
   javaPath: "Java & performance",
+  allowLog4shell: "Java & performance",
   width: "Window",
   height: "Window",
   fullscreen: "Window",
@@ -615,6 +618,14 @@ export default function SettingsTab({ instance }: { instance: Instance }) {
               onChange={(e) => set("javaPath", textOrNull(e.target.value))}
             />
           </div>
+
+          {hasLog4Shell(instance.mcVersion) && (
+            <Log4ShellSetting
+              what="game"
+              allowed={overrides.allowLog4shell ?? false}
+              onChange={(allowed) => set("allowLog4shell", allowed || null)}
+            />
+          )}
         </section>
 
         <section className={styles.section}>

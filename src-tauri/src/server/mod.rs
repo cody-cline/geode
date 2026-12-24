@@ -284,6 +284,11 @@ pub struct ServerSettings {
     /// Geode puts its own code inside somebody else's server process, and
     /// "don't" is a reasonable thing to want to be able to say.
     pub read_commands: bool,
+    /// Start a Minecraft that has Log4Shell without closing it.
+    ///
+    /// Only for somebody who has a reason and has read the warning: anybody
+    /// who can join can then run programs on this machine.
+    pub allow_log4shell: bool,
     /// Start this server when a headless host starts.
     ///
     /// Off by default, and asked for rather than inferred: a host that
@@ -309,6 +314,7 @@ impl Default for ServerSettings {
             keep_logs: Some(20),
             keep_backups: Some(10),
             read_commands: true,
+            allow_log4shell: false,
             start_with_host: false,
         }
     }

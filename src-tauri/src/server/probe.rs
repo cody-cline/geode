@@ -29,11 +29,15 @@
 //!   agent would stop the server booting, and no amount of care inside the
 //!   agent could help. That is why [`ensure`] verifies the jar opens as an
 //!   archive and simply declines to pass the flag if it does not.
+//!
+//! The same agent also closes Log4Shell, in servers and in the game itself,
+//! for every Minecraft version that has it. See [`has_log4shell`].
 
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::error::Error;
 use crate::paths::Paths;
 
 /// The agent, built by `agent/build.sh` and committed alongside its source.
@@ -78,24 +82,46 @@ pub fn tree_file(paths: &Paths, id: &str) -> PathBuf {
     paths.server(id).join("commands.json")
 }
 
-/// Put the agent on disk and return the `-javaagent:` argument for this server.
+/// Whether a server, or a game, of this Minecraft version has Log4Shell
+/// (CVE-2021-44228): a line of chat that makes whoever logs it run a
+/// stranger's code. 1.18.1 is the release Mojang closed it in.
 ///
-/// `None` means "start the server without it". Every failure here takes that
-/// path: a server that starts with no autocomplete is a small loss, and a
-/// server that will not start is not.
-pub async fn agent_arg(paths: &Paths, id: &str) -> Option<String> {
-    let jar = ensure(paths).await?;
-    let tree = tree_file(paths, id);
-    // `-javaagent:<jar>=<args>` and the agent splits its own argument on
-    // commas, so a path containing either character would be read as something
-    // else entirely. Rather than invent an escape nobody would ever exercise,
-    // decline and start the server without a probe.
-    let jar = jar.to_str()?;
-    let tree = tree.to_str()?;
-    if [jar, tree].iter().any(|p| p.contains(',') || p.contains('=')) {
+/// A snapshot, or a proxy's own version, is one this cannot place and so
+/// counts. The shield does nothing to a copy of log4j that does not need it,
+/// and the other mistake leaves the hole open.
+pub fn has_log4shell(kind: Option<super::ServerKind>, version: &str) -> bool {
+    kind.is_some_and(super::ServerKind::is_proxy) || super::meta::version_key(version) < (1, 18, 1)
+}
+
+/// What a start says when the shield was wanted and could not be put on.
+pub fn unshielded() -> Error {
+    Error::msg(
+        "Make sure Geode's own folder can be written to and has no \"=\" in its path. Geode \
+         could not put its Log4Shell protection in place, and without it anybody who can chat \
+         here could run programs on this computer.",
+    )
+}
+
+/// Put the agent on disk and return the `-javaagent:` argument that starts it.
+///
+/// `tree` is where it should write the command tree, and `shield` whether it
+/// should close Log4Shell. `None` means it cannot run at all. For the tree
+/// alone that is a start without one: a server with no autocomplete is a small
+/// loss, and a server that will not start is not. For the shield it is
+/// [`unshielded`], and what was starting must not.
+pub async fn agent_arg(paths: &Paths, tree: Option<&Path>, shield: bool) -> Option<String> {
+    // The agent splits its own argument on commas, so a path holding one would
+    // be read as something else entirely. Rather than invent an escape nobody
+    // would ever exercise, go without the tree.
+    let tree = tree.and_then(Path::to_str).filter(|tree| !tree.contains(','));
+    let asked: Vec<&str> = shield.then_some("shield").into_iter().chain(tree).collect();
+    if asked.is_empty() {
         return None;
     }
-    Some(format!("-javaagent:{jar}={tree}"))
+    let jar = ensure(paths).await?;
+    // `-javaagent:<jar>=<args>` is cut at the first `=`, wherever that is.
+    let jar = jar.to_str().filter(|jar| !jar.contains('='))?;
+    Some(format!("-javaagent:{jar}={}", asked.join(",")))
 }
 
 /// Drop the tree an earlier start read, for a start with no probe in it.
@@ -218,6 +244,52 @@ fn argument_names(node: &serde_json::Value) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::paths::Scratch;
+    use crate::server::ServerKind;
+
+    #[test]
+    fn every_minecraft_before_the_fix_counts_as_having_log4shell() {
+        for version in ["1.7.10", "1.12.2", "1.16.5", "1.17.1", "1.18", "1.18-pre1", "21w43a"] {
+            assert!(has_log4shell(None, version), "{version}");
+            assert!(has_log4shell(Some(ServerKind::Paper), version), "{version}");
+        }
+        for version in ["1.18.1", "1.18.2", "1.20.1", "1.21.11", "26.2"] {
+            assert!(!has_log4shell(None, version), "{version}");
+            assert!(!has_log4shell(Some(ServerKind::Paper), version), "{version}");
+        }
+        // Velocity counts its own releases, and 3.1.0 had the hole.
+        assert!(has_log4shell(Some(ServerKind::Velocity), "3.1.0"));
+    }
+
+    /// The probe is a convenience and may be dropped; the shield may not.
+    #[tokio::test]
+    async fn the_agent_is_asked_for_exactly_what_was_wanted() {
+        let scratch = Scratch::new("probe-agent-arg");
+        let tree = tree_file(&scratch.paths, "survival");
+        let jar = agent_jar(&scratch.paths);
+        let (tree_s, jar_s) = (tree.display(), jar.display());
+
+        assert_eq!(agent_arg(&scratch.paths, None, false).await, None);
+        assert_eq!(
+            agent_arg(&scratch.paths, Some(&tree), false).await.unwrap(),
+            format!("-javaagent:{jar_s}={tree_s}")
+        );
+        assert_eq!(
+            agent_arg(&scratch.paths, None, true).await.unwrap(),
+            format!("-javaagent:{jar_s}=shield")
+        );
+        assert_eq!(
+            agent_arg(&scratch.paths, Some(&tree), true).await.unwrap(),
+            format!("-javaagent:{jar_s}=shield,{tree_s}")
+        );
+        // A path the agent cannot be handed costs the tree and not the shield.
+        assert_eq!(
+            agent_arg(&scratch.paths, Some(Path::new("/a,b/commands.json")), true).await.unwrap(),
+            format!("-javaagent:{jar_s}=shield")
+        );
+        // And one the JVM would cut short costs both, which the caller refuses.
+        let odd = Paths { root: scratch.paths.root.join("a=b") };
+        assert_eq!(agent_arg(&odd, None, true).await, None);
+    }
 
     /// The agent is committed, so the thing most likely to go wrong is it being
     /// absent or truncated — which would stop servers booting rather than
@@ -333,7 +405,7 @@ mod tests {
             .unwrap();
         assert!(!opens_as_archive(&jar), "the setup should be broken");
 
-        let arg = agent_arg(&paths, "some-server").await;
+        let arg = agent_arg(&paths, Some(&tree_file(&paths, "some-server")), false).await;
 
         assert!(arg.is_some(), "a damaged jar should be repaired, not skipped");
         assert!(
@@ -356,7 +428,7 @@ mod tests {
             let scratch = Scratch::new(&format!("probe-{awkward}"));
             let paths = scratch.paths.clone();
             assert_eq!(
-                agent_arg(&paths, "server").await,
+                agent_arg(&paths, Some(&tree_file(&paths, "server")), false).await,
                 None,
                 "a path containing the delimiter should be refused: {awkward}"
             );
@@ -366,7 +438,7 @@ mod tests {
         // everything.
         let scratch = Scratch::new("probe-plain");
         let fine = scratch.paths.clone();
-        assert!(agent_arg(&fine, "server").await.is_some());
+        assert!(agent_arg(&fine, Some(&tree_file(&fine, "server")), false).await.is_some());
     }
 
     fn parse(json: &str) -> Vec<CommandNode> {
@@ -500,7 +572,10 @@ mod tests {
             let starts: Vec<_> = (0..8)
                 .map(|n| {
                     let paths = scratch.paths.clone();
-                    tokio::spawn(async move { agent_arg(&paths, &format!("server-{n}")).await })
+                    tokio::spawn(async move {
+                        let tree = tree_file(&paths, &format!("server-{n}"));
+                        agent_arg(&paths, Some(&tree), false).await
+                    })
                 })
                 .collect();
             for start in starts {

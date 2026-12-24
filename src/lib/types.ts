@@ -57,6 +57,8 @@ export interface InstanceOverrides {
    * itself was started with rather than replacing them.
    */
   env?: Record<string, string>;
+  /** Start a Minecraft that has Log4Shell without closing it. */
+  allowLog4shell?: boolean | null;
   /** A command to run the game through — `gamemoderun`, `mangohud`. */
   wrapperCommand?: string | null;
 }
@@ -293,6 +295,8 @@ export interface ServerSettings {
    * inside the server process.
    */
   readCommands: boolean;
+  /** Start a Minecraft that has Log4Shell without closing it. Off by default. */
+  allowLog4shell: boolean;
   /**
    * Whether a headless host starts this server when it starts.
    *

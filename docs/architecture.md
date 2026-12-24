@@ -225,7 +225,7 @@ belongs to.
 | `backup.rs` | A zip of the run directory, kept beside the server, never swept into the next backup. Logs and crash reports are left out. |
 | `schedule.rs` | Backups and commands on a timer. One ticker for every server, because "a thousand idle tasks would be a thousand ways to leak one". |
 | `git.rs` | Finding Git, and getting it where it is missing — only Spigot needs it, since BuildTools compiles from source. |
-| `probe.rs` | The Rust end of the command probe: verifies the agent jar opens as an archive, passes `-javaagent:`, reads the JSON tree back. See [agent/README.md](../agent/README.md). |
+| `probe.rs` | The Rust end of the command probe: verifies the agent jar opens as an archive, passes `-javaagent:`, reads the JSON tree back. Also decides which servers and games have Log4Shell and has the same agent close it. See [agent/README.md](../agent/README.md). |
 | `from_pack.rs`, `from_plan.rs` | Making a server out of a published modpack or a Geode plan. `kinds_for(loader)` lists the software that can run a given loader's mods, plain loader first, hybrids after. |
 | `logs.rs` | The server's view onto the shared log reader. |
 | `share.rs` | A server's share state in `servers/<id>/share.json`, kept out of `server.json` on purpose: long jobs load that file and work for minutes, and although they keep what changed meanwhile, a change landing between their last read and their write is still lost, which would quietly undo a replaced password. Stopping renames it to `share.stopped.json`. |

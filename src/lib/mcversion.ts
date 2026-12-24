@@ -36,3 +36,14 @@ export function savedByNewer(world: string, instance: string): boolean {
   }
   return false;
 }
+
+/**
+ * Whether this Minecraft has Log4Shell, which 1.18.1 closed.
+ *
+ * The same answer as `has_log4shell` in `server/probe.rs`, which is what
+ * decides whether a start is protected; this only decides whether the switch
+ * for it is drawn. A version that cannot be placed counts in both.
+ */
+export function hasLog4Shell(version: string): boolean {
+  return !RELEASE.test(version.trim()) || savedByNewer("1.18.1", version);
+}

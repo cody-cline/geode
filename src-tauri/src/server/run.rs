@@ -1228,15 +1228,22 @@ async fn spawn(
         )));
     }
 
-    // Best effort by design: `None` starts the server exactly as it would have
-    // started before this existed — whether that is because the user turned it
-    // off or because the agent could not be made ready.
-    let agent = if server.settings.read_commands {
-        super::probe::agent_arg(paths, &server.id).await
-    } else {
+    let tree = server
+        .settings
+        .read_commands
+        .then(|| super::probe::tree_file(paths, &server.id));
+    if tree.is_none() {
         super::probe::forget(paths, &server.id).await;
-        None
-    };
+    }
+    let shield = !server.settings.allow_log4shell
+        && super::probe::has_log4shell(Some(server.kind), &server.mc_version);
+    // Best effort for the command tree: `None` starts the server exactly as it
+    // would have started without one. Not for the shield, which is the only
+    // thing between an old server and whoever joins it.
+    let agent = super::probe::agent_arg(paths, tree.as_deref(), shield).await;
+    if shield && agent.is_none() {
+        return Err(super::probe::unshielded());
+    }
 
     // Asked a second time, here, as the last thing before the process exists.
     // `start` asks at the top, and between the two are the minutes this start

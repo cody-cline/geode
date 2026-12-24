@@ -154,7 +154,7 @@ socket unmangled) and `curseforge_fingerprints.rs` (24 that pin what a
 fingerprint lookup puts on the wire).
 All three serve themselves from a
 `TcpListener` on localhost or a scratch directory; none reaches a real API. The
-fourteen `live_*` files hold 97 tests, all but two `#[ignore]`d (`live_launch.rs`
+fifteen `live_*` files hold 100 tests, all but two `#[ignore]`d (`live_launch.rs`
 has two offline ones, for how it judges a log and stops what it started) because
 they hit real upstream APIs or stand a real server up, and they exist because the parts
 most likely to break are the ones nobody here controls.
@@ -272,6 +272,23 @@ refusal. Extracting an archive Geode did not create goes through
 `is_safe_relative`. The known exception is `tools/`: `server/probe.rs` and
 `server/git.rs` both hand-join `paths.root.join("tools")` because no accessor
 exists — add one rather than making it three.
+
+**An old Minecraft never starts with Log4Shell open.** Everything before 1.18.1
+runs a stranger's code when a chat line tells it to, in the game as well as on a
+server, and Geode's own Java agent closes that as the JVM starts
+(`has_log4shell` and `agent_arg` in `server/probe.rs`, `Shield` in the agent).
+It fails shut, unlike the command probe it shares a jar with: a start that
+cannot be protected is refused. The switch for it is folded away behind a
+warning, is per server and per instance, and is never read out of a pack.
+`tests/live_log4shell.rs` puts the attack through real old servers, with the
+protection off and then on.
+
+**A download is checked against a hash whenever its publisher has one.** A maven
+repository keeps one beside the file (`Download::hash_beside`) and GitHub's API
+names one. A file with no hash from somewhere encrypted is refused over a
+connection that is not (`unprotected` in `net.rs`). Three have none to check and
+rest on TLS alone: BuildTools, Fabric's server jar, and Purpur, which offers
+only MD5.
 
 **`src/lib/types.ts` is a hand-written mirror of the Rust serde structs.** There
 is no codegen. Change a `#[derive(Serialize)]` struct or an enum's

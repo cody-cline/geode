@@ -55,6 +55,10 @@ pub struct InstanceOverrides {
     /// where a shell is the point.
     #[serde(default)]
     pub wrapper_command: Option<String>,
+    /// Start a Minecraft that has Log4Shell without closing it. Set by hand
+    /// and never by a pack, which is why nothing that imports one names it.
+    #[serde(default)]
+    pub allow_log4shell: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

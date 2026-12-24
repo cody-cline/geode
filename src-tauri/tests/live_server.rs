@@ -452,7 +452,8 @@ async fn the_probe_reads_a_real_servers_commands_without_disturbing_it() {
     .await
     .expect("properties");
 
-    let agent = geode_lib::server::probe::agent_arg(&paths, "probe-live")
+    let tree = geode_lib::server::probe::tree_file(&paths, "probe-live");
+    let agent = geode_lib::server::probe::agent_arg(&paths, Some(&tree), false)
         .await
         .expect("the shipped agent should be usable");
 

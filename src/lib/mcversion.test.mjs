@@ -14,7 +14,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { savedByNewer } from "./mcversion.ts";
+import { hasLog4Shell, savedByNewer } from "./mcversion.ts";
 
 test("a year-based version outranks the old scheme", () => {
   // Minecraft 26.3 really is newer than 1.21.11. The first segment decides.
@@ -46,5 +46,16 @@ test("a snapshot or anything unparseable is never called newer", () => {
   for (const odd of ["26w14a", "1.21-pre2", "1.21.1-rc1", "", "fabric", "1.21.x"]) {
     assert.equal(savedByNewer(odd, "1.21.1"), false, `${odd} vs a release`);
     assert.equal(savedByNewer("1.21.1", odd), false, `a release vs ${odd}`);
+  }
+});
+
+// The switch for the protection has to be drawn wherever Geode applies it, and
+// the Rust half answers the same list in `server/probe.rs`.
+test("every Minecraft before 1.18.1 has Log4Shell, and so may one that cannot be placed", () => {
+  for (const old of ["1.7.10", "1.12.2", "1.16.5", "1.17.1", "1.18", "1.18-pre1", "21w43a"]) {
+    assert.equal(hasLog4Shell(old), true, old);
+  }
+  for (const fixed of ["1.18.1", "1.18.2", "1.20.1", "1.21.11", "26.2"]) {
+    assert.equal(hasLog4Shell(fixed), false, fixed);
   }
 });
