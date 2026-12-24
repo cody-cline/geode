@@ -117,7 +117,9 @@ impl Live {
         server.settings.memory_mb = 2048;
         server.save(&paths).await.unwrap();
 
-        let free = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        // Below the ones this computer hands out by itself, or something else
+        // can have it between two starts.
+        let free = (25881..25981).find(|port| TcpListener::bind(("127.0.0.1", *port)).is_ok()).unwrap();
         let live = Self { id: server.id, paths, registry: ServerRegistry::default() };
         std::fs::write(
             live.run().join("server.properties"),
@@ -153,7 +155,7 @@ impl Live {
 
     async fn gone(&self, console: &Console) {
         until("the end", 60, console, || !self.registry.is_running(&self.id)).await;
-        until("the end of all it started", 5, console, || working_in(&self.run()).is_empty()).await;
+        assert_eq!(working_in(&self.run()), [0; 0], "it is said to be over and is not");
     }
 
     async fn set(&self, change: impl FnOnce(&mut server::ServerSettings)) {

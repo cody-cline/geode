@@ -173,6 +173,20 @@ fn build(program: &Path, reach: &Reach, flags: &[&str]) -> Command {
     command
 }
 
+/// The first process inside, looking down from the one Geode started: the one
+/// that has a number of its own in there. Linux ends the others with it.
+pub fn first_inside(mut pid: u32) -> Option<i32> {
+    loop {
+        let children = std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).ok()?;
+        pid = children.split_whitespace().next()?.parse().ok()?;
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+        let numbers = status.lines().find_map(|line| line.strip_prefix("NSpid:"))?;
+        if numbers.split_whitespace().count() > 1 {
+            return Some(pid as i32);
+        }
+    }
+}
+
 /// Whether Linux can keep a program from the unix sockets that are in no folder.
 ///
 /// Hiding folders does not hide those. X11 listens on one, and whoever reaches
@@ -439,12 +453,9 @@ mod tests {
             lock.try_lock_shared().is_err()
         };
         assert!(held());
-        child.kill().await.unwrap();
-        let killed = std::time::Instant::now();
-        while held() {
-            assert!(killed.elapsed().as_secs() < 10, "what it started is still running");
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
+        crate::sandbox::kill(&mut child).unwrap();
+        child.wait().await.unwrap();
+        assert!(!held(), "it is said to be over and is not");
 
         // The signal reaches the two in between as well as what is inside,
         // which here takes no notice of it and has something left to do.

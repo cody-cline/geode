@@ -12,7 +12,7 @@
 
 use std::path::{Path, PathBuf};
 
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 
 use crate::error::{Error, Result};
 
@@ -106,6 +106,20 @@ pub async fn java(java: &Path, reach: Option<Reach>) -> Result<Command> {
     };
     crate::childenv::keep_only_what_java_needs(&mut command);
     Ok(command)
+}
+
+/// Kill what runs inside a sandbox, and leave what stands around it to end by
+/// itself. Then waiting for `child` is waiting for all of it, and a server that
+/// is over no longer holds its port or its world.
+pub fn kill(child: &mut Child) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    if let Some(inside) = child.id().and_then(system::first_inside) {
+        // SAFETY: a signal, to a process that is not gone before the one above
+        // it, which has not been waited for, has seen it go.
+        unsafe { libc::kill(inside, libc::SIGKILL) };
+        return Ok(());
+    }
+    child.start_kill()
 }
 
 /// Whether `dir` is a Java and not only a folder with a `bin` in it. A script
