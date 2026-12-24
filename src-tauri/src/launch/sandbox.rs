@@ -20,9 +20,11 @@ use tokio::net::unix::pipe;
 use tokio::process::Command;
 use tokio::task::JoinSet;
 
-use super::boxed::{to_open, Asked, BETWEEN_ASKS, UNPACKS};
+use super::boxed::{BETWEEN_ASKS, UNPACKS};
+use super::files::Outside;
 use super::{split_words, LaunchPlan};
 use crate::error::{Context, Error, Result};
+use crate::events::EventSink;
 use crate::instance::content::ContentKind;
 use crate::instance::Instance;
 use crate::paths::Paths;
@@ -98,6 +100,7 @@ pub async fn command(
     paths: &Paths,
     instance: &Instance,
     plan: &LaunchPlan,
+    window: &EventSink,
     say: impl Fn(String, &str) + Clone + Send + Sync + 'static,
 ) -> Result<(Command, Beside)> {
     let home = paths.instance_home(&instance.id);
@@ -245,7 +248,9 @@ pub async fn command(
     let tools = put_tools(paths).await?;
     let reading = listen(&asks)?;
     reach = set(reach.write(&asks), "GEODE_OPEN", asks.as_os_str());
-    beside.spawn(open_what_it_asks(reading, plan.game_dir.clone(), paths.opened(), open, say));
+    let outside = Outside::new(paths, &instance.id, &plan.game_dir, window)?;
+    reach = reach.read(outside.picked());
+    beside.spawn(open_what_it_asks(reading, outside, open, say));
     // Ours first: the program that opens links, and for a Minecraft that asks
     // the desktop's own library instead, what that library looks through.
     let data = env("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into());
@@ -278,15 +283,19 @@ pub async fn command(
         reach = set(reach.read(&hud), "MANGOHUD_CONFIGFILE", hud.as_os_str());
     }
 
+    // Without it a game plays, and only what it wants of the desktop is missing.
+    let agent = crate::server::probe::boxed_arg(paths, "playing").await.ok();
+
     let mut command = crate::sandbox::command(&program, &reach);
     command.args(words);
     if through_java {
         command.arg(&java);
     }
     command
+        .args(agent.map(|(_, arg)| arg))
         // Java asks the system where home is and not the environment.
         .arg(prefixed("-Duser.home=", &home))
-        .args(plan.args.iter().map(|arg| links_open(&unpacks_in_its_own(arg))))
+        .args(plan.args.iter().map(|arg| unpacks_in_its_own(arg)))
         .current_dir(&plan.game_dir)
         .env_clear()
         .envs(std::env::vars_os().filter(|(name, _)| is_told(name)));
@@ -303,16 +312,6 @@ fn unpacks_in_its_own(arg: &str) -> String {
     match UNPACKS.iter().find(|name| arg.starts_with(**name)) {
         Some(name) => format!("{name}/tmp"),
         None => arg.into(),
-    }
-}
-
-/// Minecraft before 1.13 has Java open a link, and Java 8 asks the message bus
-/// first whether there is anything that opens one. The agent answers that, and
-/// is there already in every version that old: see [`super::shield`].
-fn links_open(arg: &str) -> String {
-    match arg.starts_with("-javaagent:") && arg.ends_with("=shield") {
-        true => format!("{arg},playing"),
-        false => arg.into(),
     }
 }
 
@@ -511,20 +510,18 @@ fn listen(at: &Path) -> Result<pipe::Receiver> {
 /// Hand what a game asks for to `open`, for as long as it asks.
 async fn open_what_it_asks(
     mut asks: pipe::Receiver,
-    game_dir: PathBuf,
-    copies: PathBuf,
+    mut outside: Outside,
     open: impl Fn(OsString),
-    say: impl Fn(String, &str),
+    say: impl Fn(String, &str) + Clone + Send + 'static,
 ) {
     // As much as a pipe takes in one piece, so one ask is one read.
     let mut asked = [0; 4096];
-    let mut before = Asked::default();
     while let Ok(length) = asks.read(&mut asked).await {
         // Cut short is not what was asked for.
         let line = asked[..length].split_inclusive(|byte| *byte == b'\n').next();
         let line = line.and_then(|line| std::str::from_utf8(line).ok()?.strip_suffix('\n'));
-        if let Some(line) = line.filter(|_| before.one_more(&say)) {
-            if let Some(what) = to_open(line, &game_dir, &copies).await {
+        if let Some(line) = line {
+            if let Some(what) = outside.answer(line, &say).await {
                 open(what);
             }
         }
@@ -576,9 +573,13 @@ mod tests {
         let args = vec!["--assetsDir".into(), paths.assets().display().to_string()];
         let plan = LaunchPlan { java, args, game_dir };
         let (mut command, _beside) =
-            command(paths, &instance, &plan, |_, _| {}).await.unwrap();
+            command(paths, &instance, &plan, &nobody(), |_, _| {}).await.unwrap();
         let out = command.output().await.unwrap();
         Some(String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned())
+    }
+
+    fn nobody() -> EventSink {
+        std::sync::Arc::new(crate::events::Recorder::default())
     }
 
     fn put(path: PathBuf) -> String {
@@ -627,7 +628,7 @@ mod tests {
             assert!(!said.contains(bad), "{bad}: {said}");
         }
         let home = paths.instance_home("own");
-        assert!(said.contains(&format!("done -Duser.home={} --assetsDir", home.display())), "{said}");
+        assert!(said.contains(&format!("=playing -Duser.home={} --assetsDir", home.display())), "{said}");
         assert!(paths.game_dir("own").join("kept").exists() && home.join("kept").exists());
         assert!(!paths.assets().join("skins/kept").exists(), "it changed what every game shares");
         assert!(!said.contains("CARGO"), "{said}");
@@ -758,8 +759,8 @@ mod tests {
             pipe.unwrap().write_all(what.as_bytes()).unwrap();
         };
         let mut beside = Beside::new();
-        let copies = scratch.paths.opened();
-        beside.spawn(open_what_it_asks(listen(&at).unwrap(), scratch.paths.root.clone(), copies, move |what| {
+        let outside = Outside::new(&scratch.paths, "own", &scratch.paths.root, &nobody()).unwrap();
+        beside.spawn(open_what_it_asks(listen(&at).unwrap(), outside, move |what| {
             kept.lock().unwrap().push(what.into_string().unwrap())
         }, |_, _| {}));
         let soon = || tokio::time::sleep(std::time::Duration::from_millis(100));

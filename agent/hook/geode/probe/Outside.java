@@ -11,12 +11,17 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
 import java.lang.management.ManagementFactory;
+import java.lang.reflect.Method;
 import java.net.DatagramPacket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.NetworkInterface;
 import java.net.Socket;
 import java.net.SocketAddress;
+import java.net.URLEncoder;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -147,6 +152,161 @@ public final class Outside {
         } catch (Throwable t) {
             // Then it was not copied, as it was before.
         }
+    }
+
+    /** What the last window to pick files in was asked for under. */
+    private static long asks = System.currentTimeMillis();
+
+    /**
+     * What a mod gets instead of a window to pick files in, which it asked
+     * <code>library</code> for: tinyfd, or SDL since Minecraft 26.3. Geode shows
+     * one and says what was picked, by the names that this game has it by: see
+     * <code>launch/files.rs</code>. A folder is never picked, because all that is
+     * in it would have to be handed over.
+     */
+    public static String picked(Class<?> library, String how, Object[] told) {
+        try {
+            if (how.startsWith("SDL")) {
+                shown(library.getClassLoader(), how, told);
+                return null;
+            }
+            if (how.contains("Folder")) {
+                return null;
+            }
+            StringBuilder line = ask(told[0], told[1], how.contains("save"), told[told.length - 1]);
+            add(line, "label", told[3]);
+            for (int i = 0; told[2] != null && i < (Integer) call(told[2], "remaining"); i++) {
+                add(line, "kind", call(told[2], "getStringUTF8", i));
+            }
+            return answer(line.toString());
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** What SDL's callback was given last, which is to be there while it looks. */
+    private static volatile Object given;
+
+    /** SDL goes on at once, and calls back with the answer from wherever it is. */
+    private static void shown(final ClassLoader lwjgl, String how, final Object[] told)
+            throws Exception {
+        final int named = how.endsWith("Properties") ? 1 : 0;
+        // To open, to save, or a folder.
+        int what = named == 1 ? (Integer) told[0] : how.contains("Save") ? 1 : how.contains("Folder") ? 2 : 0;
+        final StringBuilder line;
+        Object filters = null;
+        if (named == 1) {
+            Class<?> all = Class.forName("org.lwjgl.sdl.SDLProperties", true, lwjgl);
+            line = ask(property(all, "String", told[3], "title", CharSequence.class, null),
+                    property(all, "String", told[3], "location", CharSequence.class, null),
+                    what == 1, property(all, "Boolean", told[3], "many", boolean.class, false));
+            Object at = property(all, "Pointer", told[3], "filters", long.class, 0L);
+            Object many = property(all, "Number", told[3], "nfilters", long.class, 0L);
+            if (!at.equals(0L)) {
+                filters = Class.forName("org.lwjgl.sdl.SDL_DialogFileFilter", true, lwjgl)
+                        .getMethod("create", long.class, int.class)
+                        .invoke(null, at, ((Long) many).intValue());
+            }
+        } else {
+            line = what == 2 ? null : ask(null, told[4], what == 1, told[told.length - 1]);
+            filters = told[3];
+        }
+        for (int i = 0; what != 2 && filters != null && i < (Integer) call(filters, "remaining"); i++) {
+            Object filter = call(filters, "get", i);
+            add(line, "label", i == 0 ? call(filter, "nameString") : null);
+            for (String kind : ((String) call(filter, "patternString")).split(";")) {
+                add(line, "kind", "*." + kind);
+            }
+        }
+        final String asked = what == 2 ? null : line.toString();
+        Thread waits = new Thread("Geode's file window") {
+            @Override
+            public void run() {
+                try {
+                    String files = asked == null ? null : answer(asked);
+                    String[] all = files == null ? new String[0] : files.split("\\|");
+                    Method address = Class.forName("org.lwjgl.system.MemoryUtil", true, lwjgl)
+                            .getMethod("memAddress", ByteBuffer.class);
+                    // Where each of the names is, and a zero after the last.
+                    ByteBuffer list = ByteBuffer.allocateDirect(8 * all.length + 8);
+                    ByteBuffer[] names = new ByteBuffer[all.length];
+                    list.order(ByteOrder.nativeOrder());
+                    for (int i = 0; i < all.length; i++) {
+                        byte[] name = (all[i] + "\0").getBytes("UTF-8");
+                        names[i] = ByteBuffer.allocateDirect(name.length);
+                        names[i].put(name).flip();
+                        list.putLong(8 * i, (Long) address.invoke(null, names[i]));
+                    }
+                    given = new Object[] {list, names};
+                    Class.forName("org.lwjgl.sdl.SDL_DialogFileCallbackI", true, lwjgl)
+                            .getMethod("invoke", long.class, long.class, int.class)
+                            .invoke(told[named], told[named + 1], address.invoke(null, list), -1);
+                } catch (Throwable t) {
+                    // Then it is as if somebody had closed the window.
+                }
+            }
+        };
+        waits.setDaemon(true);
+        waits.start();
+    }
+
+    private static Object property(Class<?> all, String kind, Object of, String name,
+                                   Class<?> type, Object otherwise) throws Exception {
+        return all.getMethod("SDL_Get" + kind + "Property", int.class, CharSequence.class, type)
+                .invoke(null, of, "SDL.filedialog." + name, otherwise);
+    }
+
+    /** One of the public methods of something that is LWJGL's. */
+    private static Object call(Object of, String name, Object... with) throws Exception {
+        return with.length == 0 ? of.getClass().getMethod(name).invoke(of)
+                : of.getClass().getMethod(name, int.class).invoke(of, with);
+    }
+
+    /** The start of a line that asks for a window. */
+    private static synchronized StringBuilder ask(Object title, Object path, boolean save, Object many)
+            throws Exception {
+        StringBuilder line = new StringBuilder("pick?id=" + ++asks);
+        add(line, "save", save ? 1 : null);
+        add(line, "many", Boolean.TRUE.equals(many) ? 1 : null);
+        add(line, "title", title);
+        add(line, "path", path);
+        return line;
+    }
+
+    /** As much of it as there is room for: a line has to be read in one piece. */
+    private static void add(StringBuilder line, String name, Object value) throws Exception {
+        if (value instanceof ByteBuffer) {
+            ByteBuffer all = ((ByteBuffer) value).duplicate();
+            byte[] text = new byte[all.remaining()];
+            all.get(text);
+            value = new String(text, "UTF-8").split("\0", 2)[0];
+        }
+        String part = "&" + name + "=" + URLEncoder.encode(String.valueOf(value), "UTF-8");
+        if (value != null && line.length() + part.length() < 4000) {
+            line.append(part);
+        }
+    }
+
+    /** What was picked, with a line between the names, or null for nothing. */
+    private static String answer(String line) throws Exception {
+        File picked = new File(new File(System.getenv("GEODE_OPEN")).getParentFile(), "picked");
+        String id = line.substring(line.indexOf('=') + 1).split("&")[0];
+        // Geode takes one thing at a time, and drops what is asked meanwhile.
+        for (int tries = 0; !new File(picked, id).isDirectory(); tries++) {
+            if (tries % 60 == 0 && (tries == 240 || !open(line))) {
+                return null;
+            }
+            Thread.sleep(50);
+        }
+        File answer = new File(picked, id + ".txt");
+        while (!answer.isFile()) {
+            Thread.sleep(50);
+        }
+        String files = new String(Files.readAllBytes(answer.toPath()), "UTF-8");
+        if (line.contains("&save=") && !files.isEmpty()) {
+            new File(files).getParentFile().mkdirs();
+        }
+        return files.isEmpty() ? null : files;
     }
 
     private static boolean told;
