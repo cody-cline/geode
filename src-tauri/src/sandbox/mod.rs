@@ -39,6 +39,10 @@ pub struct Reach {
     makes_its_own: bool,
     #[cfg(target_os = "linux")]
     options: Vec<std::ffi::OsString>,
+    #[cfg(not(target_os = "linux"))]
+    plays: bool,
+    #[cfg(not(target_os = "linux"))]
+    told: Vec<(std::ffi::OsString, std::ffi::OsString)>,
 }
 
 impl Reach {
@@ -165,6 +169,27 @@ impl Reach {
         self
     }
 
+    /// Let it be a game: open a window, draw in it, play sound, and use the
+    /// mouse, the keyboard and a controller.
+    #[cfg(not(target_os = "linux"))]
+    pub fn plays(mut self) -> Self {
+        self.plays = true;
+        self
+    }
+
+    /// Set this in its environment, and not in that of what puts it in its
+    /// sandbox. An imported pack can bring variables, and some of them choose
+    /// what a program loads.
+    #[cfg(not(target_os = "linux"))]
+    pub fn told(
+        mut self,
+        name: impl Into<std::ffi::OsString>,
+        value: impl Into<std::ffi::OsString>,
+    ) -> Self {
+        self.told.push((name.into(), value.into()));
+        self
+    }
+
     /// A name for what runs with this reach, by the first folder it may
     /// change: the same every time, and another one for every other server.
     #[cfg(not(target_os = "linux"))]
@@ -267,7 +292,7 @@ pub async fn java(paths: &Paths, java: &Path, reach: Option<Reach>) -> Result<Co
     let _ = paths;
     #[cfg(windows)]
     let (reach, contained) = {
-        let (jar, arg) = crate::server::probe::contained_arg(paths).await?;
+        let (jar, arg) = crate::server::probe::boxed_arg(paths, "contained").await?;
         (reach.read(jar), arg)
     };
     let mut command = command(java, &reach);

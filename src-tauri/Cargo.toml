@@ -170,8 +170,11 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Console",
     "Win32_System_JobObjects",
     "Win32_System_Registry",
+    "Win32_System_StationsAndDesktops",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 # What Windows' firewall lets in, which is only told through COM: `firewall.rs`.
 # At the version `sysinfo` builds anyway.
@@ -186,6 +189,10 @@ windows = { version = "0.57", features = [
 mock-igd = "0.3"
 # Paused time, so a two-minute wait is tested without taking two minutes.
 tokio = { version = "1", features = ["test-util"] }
+
+# Moving the mouse, as somebody at a game would.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse"] }
 
 [profile.release]
 codegen-units = 1

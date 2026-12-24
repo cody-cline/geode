@@ -419,6 +419,11 @@ pub struct InstanceView {
     /// Why this computer cannot sandbox a game, or `None` when it can, as a
     /// server's view says for a server.
     pub sandbox_missing: Option<&'static str>,
+    /// Whether Geode is new at sandboxing a game on this system, so that one
+    /// runs without until somebody turns it on.
+    pub sandbox_is_new: bool,
+    /// Whether a game in its sandbox can be let use the microphone here.
+    pub sandbox_has_microphone: bool,
 }
 
 /// An uploaded image's full path, if it is still there.
@@ -440,7 +445,9 @@ async fn view(instance: Instance, state: &AppState) -> InstanceView {
         mod_count: instance::content::count(&state.paths, &instance.id, ContentKind::Mod).await,
         icon_path: media_path(&media, &instance.icon),
         banner_path: media_path(&media, &instance.banner),
-        sandbox_missing: crate::launch::sandbox_unavailable().await,
+        sandbox_missing: crate::sandbox::unavailable().await,
+        sandbox_is_new: !instance::SANDBOXED_UNLESS_SAID,
+        sandbox_has_microphone: cfg!(target_os = "linux"),
         instance,
     }
 }

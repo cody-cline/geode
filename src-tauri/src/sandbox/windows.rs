@@ -19,10 +19,11 @@
 //! somebody unable to join the server on their own computer, so for every port
 //! a program inside opens the helper opens the same one for this computer
 //! alone, and hands it to a second program in the container, which passes on
-//! what comes in. See [`doors`].
+//! what comes in. See [`doors`]. A game wants the other direction, to join a
+//! server on the computer it is on: see [`way_out`].
 //!
 //! A Java wants to look at the drive its files are on, which nothing in a
-//! container may, so it is told the answers instead: see `contained_arg` in
+//! container may, so it is told the answers instead: see `boxed_arg` in
 //! `server/probe.rs`.
 //!
 //! What to ask Windows for was learned from Modrinth's sandbox
@@ -32,9 +33,9 @@
 //! handful of things and then ends.
 
 use std::ffi::{c_void, OsStr, OsString};
-use std::io;
+use std::io::{self, Read, Write};
 use std::mem::{size_of, zeroed};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{
@@ -63,16 +64,21 @@ use windows_sys::Win32::System::Console::{
 use windows_sys::Win32::System::Environment::GetCommandLineW;
 use windows_sys::Win32::System::JobObjects::*;
 use windows_sys::Win32::System::Registry::*;
+use windows_sys::Win32::System::StationsAndDesktops::OpenWindowStationW;
 use windows_sys::Win32::System::SystemServices::{JOB_OBJECT_TERMINATE, SE_GROUP_ENABLED};
 use windows_sys::Win32::System::Threading::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    AllowSetForegroundWindow, WINSTA_WRITEATTRIBUTES,
+};
 
 use super::{joined, Fixed, Reach};
 use crate::error::{Context, Error, Result};
 
 /// The first argument of this program when it is the helper, and when it is
-/// what the helper hands a port to.
+/// what the helper hands a port to, for one direction and for the other.
 const HELPER: &str = "--geode-sandbox";
 const RELAY: &str = "--geode-sandbox-relay";
+const WAY_OUT: &str = "--geode-sandbox-way-out";
 
 const READ: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
 const WRITE: u32 = READ | FILE_GENERIC_WRITE | DELETE;
@@ -92,6 +98,10 @@ const CAPABILITIES: [&str; 4] = [
     "S-1-15-3-1024-1065365936-1281604716-3511738428-1654721687-432734479-3232135806-4053264122-3456934681",
 ];
 
+/// A name of Geode's own for being let hold the mouse, which is what Windows
+/// makes of `geode.holdsTheMouse`: see [`lend_the_mouse`].
+const HOLDS_THE_MOUSE: &str = "S-1-15-3-1024-922876363-3834815600-805544659-16038250-2282001452-4030223138-350840438-1945001428";
+
 /// Every program in a container of the strict kind made here, which is who
 /// Windows lets into its own files and Program Files.
 const ANY_CONTAINER: &str = "S-1-15-2-2";
@@ -103,6 +113,8 @@ struct Order {
     read: Vec<PathBuf>,
     write: Vec<PathBuf>,
     fixed: Fixed,
+    plays: bool,
+    told: Vec<(OsString, OsString)>,
     /// The Geode it is not to outlive.
     geode: Option<u32>,
 }
@@ -154,6 +166,8 @@ pub fn command(program: &Path, reach: &Reach) -> Command {
         read: reach.read.clone(),
         write: reach.write.clone(),
         fixed: reach.fixed.clone(),
+        plays: reach.plays,
+        told: reach.told.clone(),
         geode: (!reach.outlives_geode).then(std::process::id),
     };
     let mut command = Command::new(std::env::current_exe().unwrap_or_else(|_| "geode.exe".into()));
@@ -188,12 +202,13 @@ pub fn helper() {
     match args.next() {
         Some(what) if what == HELPER => {}
         Some(what) if what == RELAY => relay(args),
+        Some(what) if what == WAY_OUT => way_out_inside(args),
         _ => return,
     }
     let order = args.next().and_then(|order| hex::decode(order.as_encoded_bytes()).ok());
     let order = order.and_then(|order| serde_json::from_slice(&order).ok());
     let order = order.ok_or_else(|| Error::msg("what it may reach could not be read"));
-    let code = order.and_then(|order| hold(&order)).unwrap_or_else(|why| {
+    let code = order.and_then(|mut order| hold(&mut order)).unwrap_or_else(|why| {
         crate::ownlog::say(format!("Nothing was started, because its sandbox failed: {why}"));
         1
     });
@@ -202,7 +217,7 @@ pub fn helper() {
 
 /// Make the container, run what is on the rest of the command line inside it,
 /// and take away again what it alone needed.
-fn hold(order: &Order) -> Result<u32> {
+fn hold(order: &mut Order) -> Result<u32> {
     // The last to be told when somebody logs out. What is inside is told as
     // any program is, and has a world to save before this ends and it with it.
     // SAFETY: a number, about this process alone.
@@ -238,8 +253,24 @@ fn hold(order: &Order) -> Result<u32> {
         }
     }
     let job = job()?;
-    let code = start(container, &job, command_line(), None)
-        .and_then(|child| wait(&child, order, container, &job));
+    let mut open = Vec::new();
+    if order.plays {
+        // Neither is worth more than playing without it.
+        if let Err(why) = lend_the_mouse() {
+            crate::ownlog::say(format!("The game may not be able to hold the mouse: {why}"));
+        }
+        match way_out(order, container, &job) {
+            Ok(port) => {
+                order.told.push(("GEODE_LOCALHOST".into(), port.to_string().into()));
+                open.push(port);
+            }
+            Err(why) => crate::ownlog::say(format!(
+                "The game cannot join a server on this computer: {why}"
+            )),
+        }
+    }
+    let code = start(order, container, &job, command_line(), None)
+        .and_then(|child| wait(&child, order, container, &job, open));
     // SAFETY: a job this process made. Whatever the program left running goes
     // before its permissions do.
     unsafe { TerminateJobObject(job.as_raw_handle(), 1) };
@@ -253,12 +284,16 @@ fn hold(order: &Order) -> Result<u32> {
 /// A program, started inside, with this one's stdin, stdout and stderr or else
 /// with `port`.
 fn start(
+    order: &Order,
     container: PSID,
     job: &OwnedHandle,
     mut line: Vec<u16>,
     port: Option<&TcpListener>,
 ) -> Result<OwnedHandle> {
-    let mut capabilities = capabilities()?;
+    let mut capabilities = capabilities(CAPABILITIES)?;
+    if order.plays {
+        capabilities.extend(self::capabilities([HOLDS_THE_MOUSE])?);
+    }
     let security = SECURITY_CAPABILITIES {
         AppContainerSid: container,
         Capabilities: capabilities.as_mut_ptr(),
@@ -266,8 +301,10 @@ fn start(
         Reserved: 0,
     };
     // The strict kind, which is not let into what other apps left open for
-    // every app there is.
-    let strict = 1u32;
+    // every app there is. Not for a game: graphics drivers are made for games
+    // from the store, which are in the other kind, and leave open what those
+    // need.
+    let strict = u32::from(!order.plays);
     let jobs = [job.as_raw_handle()];
     let streams = match port {
         Some(_) => [null_mut(); 3],
@@ -307,6 +344,10 @@ fn start(
         ),
     ];
     let count = if handed.is_empty() { 3 } else { 4 };
+    let told = match port {
+        None if !order.told.is_empty() => environment(&order.told),
+        _ => Vec::new(),
+    };
     let mut size = 0;
     // SAFETY: asked with nothing to write to, this answers with the size.
     unsafe { InitializeProcThreadAttributeList(null_mut(), count, 0, &mut size) };
@@ -333,16 +374,36 @@ fn start(
             null(),
             null(),
             1,
-            EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW,
-            null(),
+            EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+            if told.is_empty() { null() } else { told.as_ptr().cast() },
             null(),
             &startup.StartupInfo,
             &mut child,
         ))
         .ctx("starting the program inside its container")?;
         CloseHandle(child.hThread);
+        if order.plays {
+            // What Geode starts may open its window in front of Geode, and what
+            // that starts in turn only when it says so.
+            AllowSetForegroundWindow(child.dwProcessId);
+        }
         Ok(OwnedHandle::from_raw_handle(child.hProcess))
     }
+}
+
+/// This process's own environment with `told` set in it, as Windows wants one:
+/// in order, whatever the case of a letter, and a NUL after each and at the end.
+fn environment(told: &[(OsString, OsString)]) -> Vec<u16> {
+    let told_already = |name: &OsStr| told.iter().any(|(told, _)| told.eq_ignore_ascii_case(name));
+    let mut all: Vec<_> = std::env::vars_os().filter(|(name, _)| !told_already(name)).collect();
+    all.extend(told.iter().cloned());
+    all.sort_by_cached_key(|(name, _)| name.to_ascii_uppercase());
+    let lines = all.into_iter().flat_map(|(mut line, value)| {
+        line.push("=");
+        line.push(value);
+        wide(line)
+    });
+    lines.chain([0]).collect()
 }
 
 /// The command line this helper was given, without its own part. As it came,
@@ -374,7 +435,13 @@ fn command_line() -> Vec<u16> {
 }
 
 /// Wait for the program inside to end, or for a Geode it does not outlive.
-fn wait(child: &OwnedHandle, order: &Order, container: PSID, job: &OwnedHandle) -> Result<u32> {
+fn wait(
+    child: &OwnedHandle,
+    order: &Order,
+    container: PSID,
+    job: &OwnedHandle,
+    mut open: Vec<u16>,
+) -> Result<u32> {
     // SAFETY: handles this process owns, and a number that is only an answer.
     unsafe {
         let mut ends = vec![child.as_raw_handle()];
@@ -383,9 +450,8 @@ fn wait(child: &OwnedHandle, order: &Order, container: PSID, job: &OwnedHandle) 
             yes(!geode.is_null() as i32).ctx("looking for the Geode that started this")?;
             ends.push(geode);
         }
-        let mut open = Vec::new();
         while WaitForMultipleObjects(ends.len() as u32, ends.as_ptr(), 0, 500) == WAIT_TIMEOUT {
-            doors(container, job, &mut open);
+            doors(order, container, job, &mut open);
         }
         let mut code = 0;
         yes(GetExitCodeProcess(child.as_raw_handle(), &mut code))?;
@@ -402,7 +468,7 @@ fn wait(child: &OwnedHandle, order: &Order, container: PSID, job: &OwnedHandle) 
 /// Not for the rest of the network, which reaches the program itself. What
 /// comes through here comes from this computer whatever the program thinks,
 /// and there it would be everybody a server is asked to ban.
-fn doors(container: PSID, job: &OwnedHandle, open: &mut Vec<u16>) {
+fn doors(order: &Order, container: PSID, job: &OwnedHandle, open: &mut Vec<u16>) {
     for port in listening(job) {
         if open.contains(&port) || open.len() == 16 {
             continue;
@@ -410,14 +476,72 @@ fn doors(container: PSID, job: &OwnedHandle, open: &mut Vec<u16>) {
         // Not when the program said nobody else may have the port, which Java
         // does unless it is told not to.
         let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) else { continue };
-        let Ok(program) = std::env::current_exe() else { continue };
-        let mut line = OsString::from("\"");
-        line.push(program);
-        line.push(format!("\" {RELAY} {} {port}", listener.as_raw_socket()));
-        if start(container, job, wide(line), Some(&listener)).is_ok() {
+        if hand_over(order, container, job, RELAY, &listener, port).is_ok() {
             open.push(port);
         }
     }
+}
+
+/// Start this program inside to be a `role`, with a listener of this process
+/// and a number.
+fn hand_over(
+    order: &Order,
+    container: PSID,
+    job: &OwnedHandle,
+    role: &str,
+    listener: &TcpListener,
+    port: u16,
+) -> Result<OwnedHandle> {
+    let mut line = OsString::from("\"");
+    line.push(std::env::current_exe()?);
+    line.push(format!("\" {role} {} {port}", listener.as_raw_socket()));
+    start(order, container, job, wide(line), Some(listener))
+}
+
+/// Let a game reach what listens on this computer, and answer with the port
+/// that it does so at.
+///
+/// Nothing in a container can connect to anything outside on the same computer.
+/// Taking a connection from there is another matter, when what it is taken with
+/// was handed in. So a second program in the container listens for the game, and
+/// this process keeps one connection to it waiting. When the game comes, that
+/// program sends the port it is after down the one that waits, and from there
+/// it is this process that connects, and passes on what comes.
+///
+/// The game says which port by the address it uses, because it can say nothing
+/// else before a connection is made: `127.1.99.221` is port 25565. See
+/// `Outside` in `agent/`, which does that for it.
+fn way_out(order: &Order, container: PSID, job: &OwnedHandle) -> Result<u16> {
+    let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let inside = listener.local_addr()?;
+    hand_over(order, container, job, WAY_OUT, &listener, port)?;
+    std::thread::spawn(move || {
+        while let Ok(mut waiting) = TcpStream::connect(inside) {
+            let mut port = [0; 2];
+            let asked = waiting.read_exact(&mut port).map(|()| u16::from_be_bytes(port));
+            // Those below are Windows' own, and never a Minecraft server.
+            let Some(port) = asked.ok().filter(|&port| port >= 1024) else { continue };
+            std::thread::spawn(move || pass_both(waiting, TcpStream::connect(("127.0.0.1", port))?));
+        }
+    });
+    Ok(port)
+}
+
+/// The other end of [`way_out`], in the container.
+fn way_out_inside(args: impl Iterator<Item = OsString>) -> ! {
+    let (waiting, port) = handed(args);
+    let games = TcpListener::bind(("0.0.0.0", port));
+    for game in games.iter().flat_map(TcpListener::incoming).flatten() {
+        let Ok(SocketAddr::V4(asked)) = game.local_addr() else { continue };
+        let [127, 1, port @ ..] = asked.ip().octets() else { continue };
+        let Ok((mut outside, _)) = waiting.accept() else { break };
+        std::thread::spawn(move || {
+            outside.write_all(&port)?;
+            pass_both(game, outside)
+        });
+    }
+    std::process::exit(0)
 }
 
 /// The ports that something in `job` answers on for every address there is.
@@ -467,7 +591,17 @@ fn is_in(job: &OwnedHandle, program: u32) -> bool {
 
 /// Pass on what comes in at a port that was opened outside to the program that
 /// has the same one open in here, until the job ends.
-fn relay(mut args: impl Iterator<Item = OsString>) -> ! {
+fn relay(args: impl Iterator<Item = OsString>) -> ! {
+    let (listener, port) = handed(args);
+    for outside in listener.incoming().flatten() {
+        // By an address of this computer that nothing outside has open.
+        std::thread::spawn(move || pass_both(outside, TcpStream::connect(("127.0.0.2", port))?));
+    }
+    std::process::exit(0)
+}
+
+/// What [`hand_over`] gave this program: a listener, and a port.
+fn handed(mut args: impl Iterator<Item = OsString>) -> (TcpListener, u16) {
     let mut number = || args.next().and_then(|arg| arg.to_str()?.parse::<u64>().ok()).unwrap_or(0);
     let (listener, port) = (number(), number() as u16);
     // Making one is what gets Windows' networking going in a program, and the
@@ -475,17 +609,13 @@ fn relay(mut args: impl Iterator<Item = OsString>) -> ! {
     let _started = TcpListener::bind("127.0.0.1:0");
     // SAFETY: the helper started this with a listener by that number, and
     // nothing else in here knows of it.
-    let listener = unsafe { TcpListener::from_raw_socket(listener) };
-    for outside in listener.incoming().flatten() {
-        std::thread::spawn(move || {
-            // By an address of this computer that nothing outside has open.
-            let inside = TcpStream::connect(("127.0.0.2", port))?;
-            let (from, to) = (outside.try_clone()?, inside.try_clone()?);
-            std::thread::spawn(move || pass(from, to));
-            pass(inside, outside)
-        });
-    }
-    std::process::exit(0)
+    (unsafe { TcpListener::from_raw_socket(listener) }, port)
+}
+
+fn pass_both(one: TcpStream, other: TcpStream) -> io::Result<()> {
+    let (from, to) = (one.try_clone()?, other.try_clone()?);
+    std::thread::spawn(move || pass(from, to));
+    pass(other, one)
 }
 
 fn pass(mut from: TcpStream, mut to: TcpStream) -> io::Result<()> {
@@ -513,17 +643,57 @@ fn job() -> Result<OwnedHandle> {
     }
 }
 
-fn capabilities() -> Result<Vec<SID_AND_ATTRIBUTES>> {
-    let one = |sid: &&str| {
-        Ok(SID_AND_ATTRIBUTES { Sid: sid_of(sid)?, Attributes: SE_GROUP_ENABLED as u32 })
-    };
-    CAPABILITIES.iter().map(one).collect()
+fn capabilities<const N: usize>(names: [&str; N]) -> Result<Vec<SID_AND_ATTRIBUTES>> {
+    let one =
+        |sid| Ok(SID_AND_ATTRIBUTES { Sid: sid_of(sid)?, Attributes: SE_GROUP_ENABLED as u32 });
+    names.into_iter().map(one).collect()
+}
+
+/// Let a game hold the mouse where it is, without which nobody can look around
+/// in one. Windows takes that for changing something about the screen everybody
+/// shares, and lets nothing in a container do it. What is added is a name that
+/// only a game started here goes by, and it is gone when somebody logs out.
+///
+/// That a name is better than the container itself, which some browsers fall
+/// over, was learned from Modrinth's sandbox too.
+fn lend_the_mouse() -> Result<()> {
+    let who = sid_of(HOLDS_THE_MOUSE)?;
+    let mut list = List { entries: null_mut(), whole: null_mut() };
+    // SAFETY: a string that ends in a NUL, a handle that is open, and two
+    // places for an answer.
+    unsafe {
+        let screen = OpenWindowStationW(wide("winsta0").as_ptr(), 0, READ_CONTROL | WRITE_DAC);
+        yes(!screen.is_null() as i32)?;
+        done(GetSecurityInfo(
+            screen,
+            SE_WINDOW_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            &mut list.entries,
+            null_mut(),
+            &mut list.whole,
+        ))?;
+        let access = WINSTA_WRITEATTRIBUTES as u32;
+        if list.lets(who, access) {
+            return Ok(());
+        }
+        done(SetSecurityInfo(
+            screen,
+            SE_WINDOW_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            list.with(who, GRANT_ACCESS, access, NO_INHERITANCE)?,
+            null(),
+        ))
+    }
 }
 
 /// The container called `name`, made if it is not there. Making it is also
 /// what tells the firewall that it may be reached from the network.
 fn profile(name: &str) -> Result<PSID> {
-    let capabilities = capabilities()?;
+    let capabilities = capabilities(CAPABILITIES)?;
     let name = wide(name);
     let mut sid = null_mut();
     // SAFETY: strings that end in a NUL, and a list as long as it is said to be.
@@ -745,14 +915,25 @@ impl List {
         if self.entries.is_null() {
             return Err(Error::msg("the drive it is on does not keep who may open what"));
         }
+        let handed_down = match path.is_dir() {
+            true => CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE,
+            false => NO_INHERITANCE,
+        };
+        set(path, self.with(who, how, access, handed_down)?)
+    }
+
+    /// The same with `who` added or taken off.
+    fn with(
+        &self,
+        who: PSID,
+        how: ACCESS_MODE,
+        access: u32,
+        handed_down: ACE_FLAGS,
+    ) -> Result<*mut ACL> {
         let entry = EXPLICIT_ACCESS_W {
             grfAccessPermissions: access,
             grfAccessMode: how,
-            grfInheritance: if path.is_dir() {
-                CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE
-            } else {
-                NO_INHERITANCE
-            },
+            grfInheritance: handed_down,
             Trustee: TRUSTEE_W {
                 pMultipleTrustee: null_mut(),
                 MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
@@ -764,7 +945,7 @@ impl List {
         let mut changed = null_mut();
         // SAFETY: one entry, whose name is a SID as it says.
         done(unsafe { SetEntriesInAclW(1, &entry, self.entries, &mut changed) })?;
-        set(path, changed)
+        Ok(changed)
     }
 }
 

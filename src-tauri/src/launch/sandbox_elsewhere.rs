@@ -1,0 +1,247 @@
+//! The game in its sandbox on Windows and macOS.
+//!
+//! It gets what it gets on Linux: this instance's folder to change, a home of
+//! its own, what every instance shares to read, the screen, sound, and the
+//! internet. How each system keeps it to that is in [`crate::sandbox`]. What it
+//! asks of the computer around it goes through `Outside` in `agent/`.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use tokio::process::Command;
+use tokio::task::JoinSet;
+
+use super::boxed::{may_open, BETWEEN_ASKS, UNPACKS};
+use super::{split_words, LaunchPlan};
+use crate::error::{Context, Error, Result};
+use crate::instance::content::ContentKind;
+use crate::instance::Instance;
+use crate::paths::Paths;
+use crate::sandbox::Reach;
+
+/// What runs beside a game for as long as it does. Dropping it stops them.
+pub type Beside = JoinSet<()>;
+
+/// The game, set up to run with nothing but this instance to reach, and what
+/// has to go on beside it. Nothing here hears it ask for the microphone, which
+/// it never gets.
+pub async fn command(
+    paths: &Paths,
+    instance: &Instance,
+    plan: &LaunchPlan,
+    say: impl Fn(String, &str),
+    _microphone_refused: impl Fn() + Send + Sync + 'static,
+) -> Result<(Command, Beside)> {
+    // It would have to be let in there with the game, and nobody can say what
+    // it needs. Leaving it out would be a launch that is not what was asked for.
+    if !split_words(instance.overrides.wrapper_command.as_deref().unwrap_or_default()).is_empty() {
+        return Err(Error::msg(
+            "Clear this instance's wrapper command, or turn its sandbox off. Geode cannot use \
+             both on this system.",
+        ));
+    }
+    let home = paths.instance_home(&instance.id);
+    let natives = paths.root.join("natives");
+    for dir in [&home, &natives] {
+        tokio::fs::create_dir_all(dir).await?;
+    }
+    let own_assets = assets(paths, &paths.instance(&instance.id).join("assets")).await?;
+    let asks = paths.instance(&instance.id).join("asks");
+    tokio::fs::write(&asks, "").await?;
+    let (agent, playing) = crate::server::probe::boxed_arg(paths, "playing").await?;
+
+    let mut reach = Reach::default()
+        .write(&plan.game_dir)
+        .write(&home)
+        .write(own_assets.join("skins"))
+        .write(&asks)
+        .read(&own_assets)
+        .read(paths.libraries())
+        .read(paths.versions())
+        .read(paths.assets())
+        .read(natives)
+        .read(agent)
+        // As on Linux: the jars stay what they are, and the folder open.
+        .fixed_jars(plan.game_dir.join(ContentKind::Mod.folder()))
+        .through_links(&plan.game_dir, &paths.root, "the game", |line| say(line, "INFO"))?
+        .plays();
+    for (name, value) in &instance.overrides.env {
+        reach = reach.told(name, value);
+    }
+    reach = reach.told("GEODE_OPEN", &asks);
+    if cfg!(unix) {
+        reach = reach.told("HOME", &home);
+    }
+
+    let mut command = crate::sandbox::java(paths, &plan.java, Some(reach)).await?;
+    // Java asks the system where home is and not the environment.
+    let mut own_home = OsString::from("-Duser.home=");
+    own_home.push(&home);
+    command.arg(playing).arg(own_home).current_dir(&plan.game_dir);
+    let shared = paths.assets();
+    // Without these a library is unpacked in the folder for temporary files,
+    // which in there is the game's own.
+    for arg in plan.args.iter().filter(|arg| !UNPACKS.iter().any(|name| arg.starts_with(name))) {
+        match Path::new(arg) == shared {
+            true => command.arg(&own_assets),
+            false => command.arg(arg),
+        };
+    }
+    let mut beside = Beside::new();
+    beside.spawn(open_what_it_asks(asks, plan.game_dir.clone(), open));
+    Ok((command, beside))
+}
+
+/// The assets, at `own`: links to what every instance reads, and beside them a
+/// folder for the skins that the game downloads, which it wants in there.
+async fn assets(paths: &Paths, own: &Path) -> Result<PathBuf> {
+    tokio::fs::create_dir_all(own.join("skins")).await?;
+    for (name, shared) in [("indexes", paths.asset_indexes()), ("objects", paths.asset_objects())] {
+        tokio::fs::create_dir_all(&shared).await?;
+        let link = own.join(name);
+        let leads = |link: &Path| std::fs::canonicalize(link).ok();
+        if leads(&link).is_some_and(|at| Some(at) == leads(&shared)) {
+            continue;
+        }
+        // One from before Geode's own folder was moved.
+        #[cfg(windows)]
+        let _ = tokio::fs::remove_dir(&link).await;
+        #[cfg(unix)]
+        let _ = tokio::fs::remove_file(&link).await;
+        link_folder(&shared, &link).await.ctx(format!("linking to {}", shared.display()))?;
+    }
+    Ok(own.to_path_buf())
+}
+
+#[cfg(unix)]
+async fn link_folder(to: &Path, at: &Path) -> std::io::Result<()> {
+    tokio::fs::symlink(to, at).await
+}
+
+/// A junction, which is the kind of link anybody can make on Windows. The two
+/// paths are handed over beside the command, where nothing in them can be read
+/// as a part of it.
+#[cfg(windows)]
+async fn link_folder(to: &Path, at: &Path) -> std::io::Result<()> {
+    let mut command = Command::new(r"C:\Windows\System32\cmd.exe");
+    crate::childenv::keep_geodes_own_out(&mut command);
+    let out = command
+        .raw_arg(r#"/d /v:on /c mklink /J "!GEODE_AT!" "!GEODE_TO!""#)
+        .env("GEODE_AT", at)
+        .env("GEODE_TO", to)
+        .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
+        .output()
+        .await?;
+    match out.status.success() {
+        true => Ok(()),
+        false => Err(std::io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_string())),
+    }
+}
+
+/// Hand what a game writes to `asks` to `open`, for as long as it asks.
+async fn open_what_it_asks(asks: PathBuf, game_dir: PathBuf, open: impl Fn(OsString)) {
+    loop {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        // Something else in its place is nothing this has any business with.
+        if !tokio::fs::symlink_metadata(&asks).await.is_ok_and(|it| it.is_file() && it.len() > 0) {
+            continue;
+        }
+        let Ok(asked) = read_some(&asks).await else { continue };
+        // A line that has no end yet is one that is still being written.
+        let Some((line, _)) = asked.split_once('\n') else { continue };
+        let _ = tokio::fs::write(&asks, "").await;
+        if let Some(what) = may_open(line, &game_dir) {
+            open(what);
+        }
+        tokio::time::sleep(BETWEEN_ASKS).await;
+    }
+}
+
+/// As much of `file` as an address could be long.
+async fn read_some(file: &Path) -> std::io::Result<String> {
+    use tokio::io::AsyncReadExt;
+    let mut some = Vec::new();
+    tokio::fs::File::open(file).await?.take(4096).read_to_end(&mut some).await?;
+    Ok(String::from_utf8_lossy(&some).into_owned())
+}
+
+/// Open a page or a folder the way the system does for anything else.
+#[cfg(target_os = "macos")]
+fn open(what: OsString) {
+    let mut command = Command::new("/usr/bin/open");
+    crate::childenv::keep_geodes_own_out(&mut command);
+    let _ = command.arg(what).spawn();
+}
+
+#[cfg(windows)]
+fn open(what: OsString) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    let what: Vec<u16> = what.encode_wide().chain([0]).collect();
+    // It can wait for the program it starts to answer.
+    tokio::task::spawn_blocking(move || {
+        let (nobody, none) = (std::ptr::null_mut(), std::ptr::null());
+        // SAFETY: a string that ends in a NUL, and nothing for the rest.
+        unsafe { ShellExecuteW(nobody, none, what.as_ptr(), none, none, SW_SHOWNORMAL) };
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::paths::Scratch;
+
+    /// Through the file a game has, with something else in the place of what
+    /// opens it.
+    #[tokio::test]
+    async fn a_game_asks_through_its_file() {
+        let scratch = Scratch::new("game-asks");
+        let game_dir = scratch.paths.game_dir("own");
+        std::fs::create_dir_all(&game_dir).unwrap();
+        let asks = scratch.paths.instance("own").join("asks");
+        std::fs::write(&asks, "").unwrap();
+        let (opened, mut seen) = tokio::sync::mpsc::unbounded_channel();
+        let beside = tokio::spawn(open_what_it_asks(asks.clone(), game_dir.clone(), move |what| {
+            opened.send(what).unwrap();
+        }));
+
+        for (asked, answer) in [
+            ("https://example.com/?a=b&c\n", "https://example.com/?a=b&c".into()),
+            // Nothing comes of this one, and the next is answered all the same.
+            ("file:///etc/passwd\n", OsString::new()),
+            ("\n", crate::launch::boxed::may_open("", &game_dir).unwrap()),
+        ] {
+            std::fs::write(&asks, asked).unwrap();
+            let next = tokio::time::timeout(Duration::from_secs(4), seen.recv()).await;
+            assert_eq!(next.ok().flatten().unwrap_or_default(), answer, "{asked}");
+            assert_eq!(std::fs::read_to_string(&asks).unwrap(), "", "{asked}");
+        }
+        beside.abort();
+    }
+
+    /// The links are there on the first launch and the next, and lead to where
+    /// the shared ones are now.
+    #[tokio::test]
+    async fn the_assets_are_the_shared_ones_with_skins_of_its_own() {
+        let scratch = Scratch::new("game assets & 100%");
+        let paths = &scratch.paths;
+        let own = paths.instance("own").join("assets");
+        std::fs::create_dir_all(paths.asset_objects().join("ab")).unwrap();
+        std::fs::write(paths.asset_objects().join("ab/abc"), "sound").unwrap();
+        for _ in 0..2 {
+            assets(paths, &own).await.unwrap();
+            assert_eq!(std::fs::read_to_string(own.join("objects/ab/abc")).unwrap(), "sound");
+        }
+        std::fs::write(own.join("skins/one"), "skin").unwrap();
+        assert!(!paths.assets().join("skins").exists());
+        assert!(std::fs::read_link(own.join("indexes")).is_ok());
+
+        let elsewhere = Paths { root: scratch.paths.root.join("moved") };
+        std::fs::create_dir_all(elsewhere.asset_objects()).unwrap();
+        std::fs::write(elsewhere.asset_objects().join("new"), "new").unwrap();
+        assets(&elsewhere, &own).await.unwrap();
+        assert_eq!(std::fs::read_to_string(own.join("objects/new")).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(paths.asset_objects().join("ab/abc")).unwrap(), "sound");
+    }
+}

@@ -64,6 +64,58 @@ const RULES: &str = r#"(version 1)
   (global-name "com.apple.FontObjectsServer"))
 "#;
 
+/// The rest of what a game is made of. Not here, and so refused: the
+/// microphone, the camera, and opening anything, which would open it outside.
+const PLAYS: &str = r#"
+(system-graphics)
+(allow hid-control)
+(allow file-read* (subpath "/Library/Audio/Plug-Ins"))
+(allow user-preference-read (preference-domain
+  "kcfpreferencesanyapplication" "com.apple.HIToolbox" "com.apple.GameController"
+  "com.apple.universalaccess" "com.apple.accessibility" "com.apple.speech.voice.prefs"
+  "com.apple.voiceservices"))
+; The window, the menu bar, the Dock and the clipboard.
+(allow mach-lookup
+  (local-name "com.apple.CFPasteboardClient")
+  (local-name "com.apple.coredrag")
+  (global-name "com.apple.CoreServices.coreservicesd")
+  (global-name "com.apple.coreservices.appleevents")
+  (global-name "com.apple.coreservices.launchservicesd")
+  (global-name "com.apple.distributed_notifications@1v3")
+  (global-name "com.apple.distributed_notifications@Uv3")
+  (global-name "com.apple.dock.fullscreen")
+  (global-name "com.apple.dock.server")
+  (global-name "com.apple.pasteboard.1")
+  (global-name "com.apple.window_proxies")
+  (global-name "com.apple.windowmanager.server")
+  (global-name "com.apple.windowserver.active"))
+; The keyboard, and controllers.
+(allow mach-lookup
+  (global-name "com.apple.GameController.gamecontrolleragentd")
+  (global-name "com.apple.GameController.gamecontrollerd")
+  (global-name "com.apple.GameController.gamecontrollerd.app")
+  (global-name "com.apple.GameController.gamecontrollerd.haptics")
+  (global-name "com.apple.inputanalyticsd")
+  (global-name "com.apple.inputmethodkit.getxpcendpoint")
+  (global-name "com.apple.inputmethodkit.launchagent")
+  (global-name "com.apple.inputmethodkit.launcher")
+  (global-name "com.apple.inputmethodkit.setxpcendpoint")
+  (global-name "com.apple.iohideventsystem")
+  (global-name "com.apple.tsm.uiserver"))
+(allow iokit-open-user-client
+  (iokit-user-client-class "IOHIDLibUserClient" "IOHIDParamUserClient"))
+; Sound, and the narrator.
+(allow mach-lookup
+  (xpc-service-name "com.apple.audio.AudioConverterService")
+  (global-name "com.apple.accessibility.voices")
+  (global-name "com.apple.audio.AudioComponentPrefs")
+  (global-name "com.apple.audio.AudioComponentRegistrar")
+  (global-name "com.apple.audio.AudioSession")
+  (global-name "com.apple.audio.audiohald")
+  (global-name "com.apple.audio.coreaudiod")
+  (global-name "com.apple.audioanalyticsd"))
+"#;
+
 pub async fn unavailable() -> Option<&'static str> {
     let mut trial = command(Path::new("/usr/bin/true"), &Reach::default());
     trial
@@ -79,6 +131,9 @@ pub async fn unavailable() -> Option<&'static str> {
 pub fn command(program: &Path, reach: &Reach) -> Command {
     let mut command = Command::new(SANDBOX_EXEC);
     let mut rules = RULES.to_string();
+    if reach.plays {
+        rules.push_str(PLAYS);
+    }
     let mut names = (0..).map(|nth| format!("P{nth}"));
     let mut allow = |what: &str, path: &Path| {
         // `/tmp`, `/var` and `/etc` are links, and a rule about a link is a
@@ -110,6 +165,12 @@ pub fn command(program: &Path, reach: &Reach) -> Command {
     let temporary = std::env::temp_dir().join(&name);
     let _ = std::fs::create_dir_all(&temporary);
     allow(WRITE, &temporary);
+    // Beside that folder is the one for caches, which by that same name is where
+    // a game's graphics are kept once they have been worked out.
+    let cache = std::env::temp_dir().with_file_name("C").join(&name);
+    if reach.plays && (cache.is_dir() || std::fs::create_dir(&cache).is_ok()) {
+        allow(WRITE, &cache);
+    }
     // The last rule about a path is the one that counts. A path is what these
     // are about, so the folders on the way may not get another one.
     for folder in &reach.write {
@@ -132,6 +193,16 @@ pub fn command(program: &Path, reach: &Reach) -> Command {
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 shift 2; exec "$@""#;
     command.arg("-p").arg(rules).args(["/bin/sh", "-c", SET, "sh"]);
-    command.arg(temporary).arg(name).arg(program);
+    command.arg(temporary).arg(name);
+    if !reach.told.is_empty() {
+        command.arg("/usr/bin/env");
+    }
+    for (name, value) in &reach.told {
+        let mut told = name.clone();
+        told.push("=");
+        told.push(value);
+        command.arg(told);
+    }
+    command.arg(program);
     command
 }

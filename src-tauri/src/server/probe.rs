@@ -125,14 +125,16 @@ pub async fn agent_arg(paths: &Paths, tree: Option<&Path>, shield: bool) -> Opti
     Some(format!("-javaagent:{jar}={}", asked.join(",")))
 }
 
-/// The agent, and the argument that has it tell a Java in the sandbox Windows
-/// has what it cannot look up in there: see `Contained` in the agent. Without
-/// it no server gets as far as reading its settings.
-#[cfg(windows)]
-pub async fn contained_arg(paths: &Paths) -> crate::error::Result<(PathBuf, String)> {
+/// The agent, and the argument that has it do `what` for a Java in a sandbox
+/// that is not Linux's. `contained` tells one what it cannot look up in the
+/// one Windows has, without which no server gets as far as reading its
+/// settings, and `playing` is for a game: see `Contained` and `Playing` in the
+/// agent.
+#[cfg(not(target_os = "linux"))]
+pub async fn boxed_arg(paths: &Paths, what: &str) -> crate::error::Result<(PathBuf, String)> {
     let jar = ensure(paths).await;
     let named = jar.as_deref().and_then(Path::to_str).filter(|jar| !jar.contains('='));
-    let arg = named.map(|jar| format!("-javaagent:{jar}=contained"));
+    let arg = named.map(|jar| format!("-javaagent:{jar}={what}"));
     jar.zip(arg).ok_or_else(|| {
         Error::msg(
             "Make sure Geode's own folder can be written to and has no \"=\" in its path. Geode \

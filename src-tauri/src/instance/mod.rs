@@ -72,7 +72,18 @@ pub struct InstanceOverrides {
     pub allow_microphone: Option<bool>,
 }
 
+/// Whether a game that nobody has said anything about runs in a sandbox. Not
+/// yet on Windows and macOS, where Geode is new at it and nobody has played for
+/// long in one. Making it so there too is a change to this line.
+pub const SANDBOXED_UNLESS_SAID: bool = cfg!(target_os = "linux");
+
 impl InstanceOverrides {
+    /// Whether the game starts with no sandbox because somebody said so, or
+    /// because nobody said otherwise.
+    pub fn runs_free(&self) -> bool {
+        self.allow_unsandboxed.unwrap_or(!SANDBOXED_UNLESS_SAID)
+    }
+
     /// What to ask the person before these settings become `new`, or `None`
     /// when there is nothing to ask.
     ///
@@ -100,8 +111,7 @@ impl InstanceOverrides {
                 ));
             }
         }
-        if new.allow_unsandboxed.unwrap_or_default() && !self.allow_unsandboxed.unwrap_or_default()
-        {
+        if new.runs_free() && !self.runs_free() {
             asks.push(without_a_sandbox("game"));
         }
         if new.allow_microphone.unwrap_or_default() && !self.allow_microphone.unwrap_or_default() {
@@ -717,15 +727,27 @@ mod tests {
         }
     }
 
+    /// Where a game runs without one until somebody turns it on, saying
+    /// nothing is what turns it off again, and that has to ask as well.
+    #[test]
+    fn saying_nothing_about_a_sandbox_means_what_it_does_on_this_system() {
+        let said = |allow| overrides("", "", allow);
+        assert_eq!(said(None).runs_free(), !SANDBOXED_UNLESS_SAID);
+        assert_eq!(said(Some(false)).needs_a_yes(&said(None)).is_some(), !SANDBOXED_UNLESS_SAID);
+        assert_eq!(said(None).needs_a_yes(&said(Some(true))).is_some(), SANDBOXED_UNLESS_SAID);
+        assert_eq!(said(None).needs_a_yes(&said(Some(false))), None);
+        assert_eq!(said(Some(true)).needs_a_yes(&said(Some(false))), None);
+    }
+
     #[test]
     fn a_command_or_a_sandbox_taken_away_needs_a_yes() {
-        let plain = InstanceOverrides::default();
+        let plain = overrides("", "", Some(false));
         let asked = |old: &InstanceOverrides, new: &InstanceOverrides| {
             old.needs_a_yes(new).expect("nothing was asked")
         };
 
-        assert!(asked(&plain, &overrides("mount /mods", "", None)).contains("mount /mods"));
-        assert!(asked(&plain, &overrides("", "sync-saves", None)).contains("sync-saves"));
+        assert!(asked(&plain, &overrides("mount /mods", "", Some(false))).contains("mount /mods"));
+        assert!(asked(&plain, &overrides("", "sync-saves", Some(false))).contains("sync-saves"));
         assert!(asked(&plain, &overrides("", "", Some(true))).contains("without a sandbox"));
 
         let voice = InstanceOverrides { allow_microphone: Some(true), ..plain.clone() };
@@ -734,7 +756,7 @@ mod tests {
         assert_eq!(voice.needs_a_yes(&plain), None);
 
         // Changed, and moved from one to the other.
-        let set = overrides("mount /mods", "", None);
+        let set = overrides("mount /mods", "", Some(false));
         let changed = asked(&set, &overrides("mount /mods; more", "", None));
         assert!(changed.contains("mount /mods; more"));
         assert!(asked(&set, &overrides("", "mount /mods", None)).contains("game closes"));

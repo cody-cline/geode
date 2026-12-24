@@ -26,7 +26,7 @@ export default function GameSandboxSetting({
   return (
     <>
       {/* With no sandbox there is nothing to keep it from the game. */}
-      {!instance.sandboxMissing && !allowed && (
+      {instance.sandboxHasMicrophone && !instance.sandboxMissing && !allowed && (
         <label className={viewStyles.settingToggle} style={{ marginTop: 12 }}>
           <input
             type="checkbox"
@@ -47,11 +47,14 @@ export default function GameSandboxSetting({
         missing={instance.sandboxMissing}
         allowed={allowed}
         onChange={onChange}
+        isNew={instance.sandboxIsNew}
       >
         <p className="hint">
-          A bad mod could still use the internet and your Minecraft session, and
-          on many desktops see what you type in other programs. To let the game
-          use one more folder, put a link to it in the game&rsquo;s folder.
+          {instance.sandboxHasMicrophone
+            ? "A bad mod could still use the internet and your Minecraft session, and on many desktops see what you type in other programs."
+            : "A bad mod could still use the internet and your Minecraft session. Voice chat mods cannot hear you in it yet."}{" "}
+          To let the game use one more folder, put a link to it in the
+          game&rsquo;s folder.
         </p>
       </SandboxSetting>
     </>

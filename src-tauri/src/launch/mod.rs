@@ -1,7 +1,11 @@
 //! Assembling the command line and running the game.
 
+mod boxed;
 pub mod log;
 #[cfg(target_os = "linux")]
+mod sandbox;
+#[cfg(not(target_os = "linux"))]
+#[path = "sandbox_elsewhere.rs"]
 mod sandbox;
 #[cfg(target_os = "linux")]
 mod sound;
@@ -310,14 +314,6 @@ impl RunningGame {
     }
 }
 
-/// Why this computer cannot sandbox a game, or `None` when it can.
-pub async fn sandbox_unavailable() -> Option<&'static str> {
-    #[cfg(target_os = "linux")]
-    return crate::sandbox::unavailable().await;
-    #[cfg(not(target_os = "linux"))]
-    Some("Geode can only do this for a game on Linux so far.")
-}
-
 /// Run a shell command and fail the launch if it does not succeed.
 /// The command a launch spawns, built but not started.
 ///
@@ -457,8 +453,7 @@ pub async fn spawn(
     // asked to wrap it in, with whatever environment the instance asked for.
     let mut command = game_command(&plan, &instance.overrides);
     let mut beside = tokio::task::JoinSet::<()>::new();
-    #[cfg(target_os = "linux")]
-    if !instance.overrides.allow_unsandboxed.unwrap_or_default() {
+    if !instance.overrides.runs_free() {
         let say = |line: String, level: &str| {
             let line = log::LogEntry::geode(&instance.id, line, level);
             events::emit(&Some(sink.clone()), "geode://log", &line);
@@ -472,7 +467,7 @@ pub async fn spawn(
             events::emit(&window, "geode://log", &log::LogEntry::geode(&id, line.into(), "WARN"));
             events::emit(&window, "geode://microphone-refused", &id);
         };
-        match sandbox_unavailable().await {
+        match crate::sandbox::unavailable().await {
             None => {
                 (command, beside) =
                     sandbox::command(paths, instance, &plan, say, microphone_refused).await?
@@ -549,7 +544,12 @@ pub async fn spawn(
         let status = tokio::select! {
             status = child.wait() => status,
             _ = kill_rx.changed() => {
-                let _ = child.start_kill();
+                // On Windows what stands around a game has something to put
+                // away after it.
+                let _ = match cfg!(windows) {
+                    true => crate::sandbox::kill(&mut child),
+                    false => child.start_kill(),
+                };
                 child.wait().await
             }
         };

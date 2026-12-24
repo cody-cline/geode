@@ -28,6 +28,24 @@ test("the close-to-tray setting reaches the frontend", async () => {
   );
 });
 
+// Left out of the mirror this one reads as "the sandbox is on by default", on
+// the two systems where it is not: a player would be told that a game which
+// runs with every file of theirs in reach cannot touch them.
+test("whether a game's sandbox is on by default reaches the frontend", async () => {
+  const types = await readFile(new URL("./types.ts", import.meta.url), "utf8");
+  const rust = await readFile(new URL("../../src-tauri/src/commands.rs", import.meta.url), "utf8");
+  assert.match(types, /sandboxIsNew: boolean;/);
+  assert.match(rust, /pub sandbox_is_new: bool,/);
+  assert.match(types, /sandboxHasMicrophone: boolean;/);
+  assert.match(rust, /pub sandbox_has_microphone: bool,/);
+
+  const tab = await readFile(new URL("../views/instance/SettingsTab.tsx", import.meta.url), "utf8");
+  assert.ok(
+    tab.includes("overrides.allowUnsandboxed ?? instance.sandboxIsNew"),
+    "a game nobody has said anything about is shown as sandboxed where it is not",
+  );
+});
+
 // A progress job's id is the other hand-written agreement across the IPC
 // boundary, and it fails the same silent way: the core names a job, a screen
 // reads `progress[someOtherName]`, and `undefined` is a bar that never

@@ -51,7 +51,7 @@ Everything else is built on these, so read them before anything else.
 | `paths.rs` | The on-disk layout, and the only place that knows it. `GEODE_HOME` overrides the root. Also `maven_relative_path` (Maven coordinate → shared library path, refused when it would leave the store), `is_one_name` (what every id is held to) and `is_safe_relative`, used when extracting archives Geode did not create and on every library path a manifest names. |
 | `error.rs` | One `Error` enum (thiserror) and `Result<T>`. Variants carry user-facing sentences, including domain cases like "this Microsoft account does not own Minecraft: Java Edition" and `Cancelled`. |
 | `net.rs` | The shared `reqwest` client, the `Download` builder (URL, hashes, size, label), and `Progress` — the handle that reports stages and increments, and carries the cancel flag (`check_cancelled`). `Progress::silent` reports nowhere, which is what tests use. |
-| `sandbox/` | Running somebody else's program where it reaches only what a `Reach` names. On Linux that is bubblewrap, with Landlock and a seccomp filter for the two things it cannot do: shut out the unix sockets that are in no folder, and forbid making symbolic links. On Windows it is a container like the ones apps from the store run in, made without an administrator by Geode started a second time; on macOS it is `sandbox-exec`. The comment at the top of each file says what it can and cannot keep in. A `Reach` can also say that something in a folder a program may change is only to be read (`fixed`, `fixed_jars`), so what is running cannot change what it is made of. `java` is the way in for a server and for every tool that makes one (BuildTools on Linux only). It also cuts the environment down (`childenv.rs`), and on Windows has the probe tell Java what it may not look up in there. The network is not limited, so whatever listens on this computer's localhost can still be reached, except on Windows. On Linux one thing is taken out of it for a running server: a TCP connection to another device at home, until `allow_home_network` is on (`sandbox/home.rs`). UDP is not, because to Linux a packet to such a device looks like an answer to somebody playing there. |
+| `sandbox/` | Running somebody else's program where it reaches only what a `Reach` names. On Linux that is bubblewrap, with Landlock and a seccomp filter for the two things it cannot do: shut out the unix sockets that are in no folder, and forbid making symbolic links. On Windows it is a container like the ones apps from the store run in, made without an administrator by Geode started a second time; on macOS it is `sandbox-exec`. The comment at the top of each file says what it can and cannot keep in. A `Reach` can also say that something in a folder a program may change is only to be read (`fixed`, `fixed_jars`), so what is running cannot change what it is made of. `java` is the way in for a server and for every tool that makes one (BuildTools on Linux only). It also cuts the environment down (`childenv.rs`), and on Windows has the probe tell Java what it may not look up in there. The network is not limited, so whatever listens on this computer's localhost can still be reached, except on Windows, where only a game is let at it (`way_out`). On Linux one thing is taken out of it for a running server: a TCP connection to another device at home, until `allow_home_network` is on (`sandbox/home.rs`). UDP is not, because to Linux a packet to such a device looks like an answer to somebody playing there. |
 | `firewall.rs` | Windows only. Windows asks nobody about a program in a container that wants to be reached from other computers, and lets nobody in. So this has the same program listen outside one for a moment, which it does ask about, and reads in the firewall's rules whether players may come in, for the line in the server's console and on the Share tab. It never changes a rule. A host has nobody to ask, so there it is only the line, and one in its log. |
 | `events.rs` | The `Events` trait and `EventSink`. The library is meant to emit here rather than to a Tauri handle, "so the same events go to a WebSocket instead" when running headless — see the caveat below. Includes a `Recorder` sink for tests. |
 | `desktop.rs` | The desktop app's `EventSink`: one adapter, and the only part of the crate allowed to know a window exists. Also `ask`, the system dialog a save waits for when it would set a launch command or take a sandbox away. |
@@ -180,6 +180,26 @@ library with no webview in its dependency tree at all.
   browser, dragging a file onto the window, an input method that needs the
   message bus, and a `-javaagent` or any other file named by a path outside the
   instance, unless there is a link to its folder in `.minecraft`.
+
+  On Windows and macOS (`launch/sandbox_elsewhere.rs`) the same is there and is
+  off until somebody turns it on for an instance, because nobody has played for
+  long in one: `SANDBOXED_UNLESS_SAID` in `instance/mod.rs` is the line to
+  change. The game gets the same folders, and the jars in `mods/` only to read.
+  Four things are arranged differently:
+  - *Skins* are downloaded into the middle of the assets, which every instance
+    reads. So a game is told of an assets folder of its own, with links to the
+    shared ones and a real `skins` in it.
+  - *Opening a page or a folder* goes to Geode through a file that the agent
+    writes (`Outside` in `agent/`), under the same rules as on Linux.
+  - *A server on this computer* is out of reach on Windows, where a container
+    and what is around it cannot connect to each other. The agent sends such a
+    connection to a helper that can: `way_out` in `sandbox/windows.rs`. Only
+    TCP, and only what connects through netty as the game does.
+  - *The mouse* cannot be held by a program in a container on Windows, and a
+    game is lent it: `lend_the_mouse` there.
+
+  Neither has the microphone, so no voice chat, and neither takes a wrapper
+  command: the launch is refused rather than started without it.
 - **`instance/`** owns instance CRUD and what an instance holds: `content.rs`
   (tracked content records, `Origin` for whose mod it is, `Sharing` marks),
   `jar.rs` (reading a jar for its name and which `Side` it runs on),
