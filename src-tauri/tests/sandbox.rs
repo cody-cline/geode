@@ -535,18 +535,25 @@ async fn a_server_finds_itself(place: &Place) {
     std::fs::write(place.at("own/Itself.java"), source).unwrap();
     let paths = Paths { root: place.at("shared/geode") };
     paths.ensure_all().await.unwrap();
-    let java = jdk.join("bin").join("java.exe");
+    // Where GitHub has it is somebody else's folder, which cannot be let in.
+    let java = place.at("shared/jdk/bin/java.exe");
+    let copied = std::process::Command::new("robocopy")
+        .args([jdk, place.at("shared/jdk")])
+        .args(["/E", "/MT", "/NFL", "/NDL", "/NP"])
+        .stdout(Stdio::null())
+        .status();
+    assert!(copied.unwrap().code().is_some_and(|code| code < 8));
     let mut server = sandbox::java(&paths, &java, Some(place.reach("own"))).await.unwrap();
     let ports = [(); 2].map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port());
     server.arg("Itself.java").args(ports.map(|port| port.to_string())).current_dir(place.at("own"));
-    let server = server.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let server = server.stdin(Stdio::null()).stdout(Stdio::piped()).spawn().unwrap();
     let mut outside = Vec::new();
     for port in ports {
         outside.push(until(|| std::net::TcpStream::connect(("127.0.0.1", port)).ok()).await);
     }
     let out = tokio::time::timeout(Duration::from_secs(60), server.wait_with_output()).await.unwrap().unwrap();
     let said = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(said.lines().collect::<Vec<_>>(), ["found itself"; 2], "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(said.lines().collect::<Vec<_>>(), ["found itself"; 2]);
 }
 
 /// One that Windows does not give to whoever does not ask for one, which are

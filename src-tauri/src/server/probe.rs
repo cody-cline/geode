@@ -125,11 +125,12 @@ pub async fn agent_arg(paths: &Paths, tree: Option<&Path>, shield: bool) -> Opti
     Some(format!("-javaagent:{jar}={}", asked.join(",")))
 }
 
-/// The agent, and the argument that has it do `what` for a Java in a sandbox.
-/// `contained` tells one what it cannot look up in the one Windows has, without
-/// which no server gets as far as reading its settings, `serving` beside it is
-/// for a server, and `playing` is for a game: see `Contained`, `Nearby` and
-/// `Playing` in the agent.
+/// The agent, and the argument that has it do `what` for a Java in a sandbox
+/// that is not Linux's. `contained` tells one what it cannot look up in the
+/// one Windows has, without which no server gets as far as reading its
+/// settings, `serving` beside it is for a server, and `playing` is for a game:
+/// see `Contained`, `Nearby` and `Playing` in the agent.
+#[cfg(not(target_os = "linux"))]
 pub async fn boxed_arg(paths: &Paths, what: &str) -> crate::error::Result<(PathBuf, String)> {
     let jar = ensure(paths).await;
     let named = jar.as_deref().and_then(Path::to_str).filter(|jar| !jar.contains('='));

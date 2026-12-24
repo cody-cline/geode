@@ -2,7 +2,6 @@
 
 mod boxed;
 mod discord;
-mod files;
 pub mod log;
 #[cfg(windows)]
 mod picture;
@@ -464,7 +463,7 @@ pub async fn spawn(
             events::emit(&window, "geode://log", &log::LogEntry::geode(&id, line, level));
         };
         match crate::sandbox::unavailable().await {
-            None => (command, beside) = sandbox::command(paths, instance, &plan, sink, say).await?,
+            None => (command, beside) = sandbox::command(paths, instance, &plan, say).await?,
             Some(why) => say(format!("Starting without a sandbox. {why}"), "WARN"),
         }
     }

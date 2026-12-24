@@ -309,7 +309,7 @@ jobs:
         if: ${{ !cancelled() }}
         with: { name: macapp-shots, path: '/tmp/try/shots', retention-days: 3 }
   winlib:
-    if: contains(github.event.head_commit.message, '[winlib]')
+    if: contains(github.event.head_commit.message, '[winlib]') || contains(github.event.head_commit.message, '[sand]')
     strategy: { fail-fast: false, matrix: { on: [windows-2022, windows-2025] } }
     runs-on: ${{ matrix.on }}
     timeout-minutes: 45
@@ -327,6 +327,7 @@ jobs:
           key: voicetry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: voicetry-${{ runner.os }}-${{ runner.arch }}-
       - run: cargo test --no-default-features --lib
+        if: contains(github.event.head_commit.message, '[winlib]')
       - run: cargo test --no-default-features --test sandbox -- --test-threads=1
   maclib:
     if: contains(github.event.head_commit.message, '[maclib]')
