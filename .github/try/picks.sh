@@ -14,14 +14,13 @@ for all in open: many: save: open:shown save:shown open:hidden save:hidden; do
   # With Geode's own window there the keyboard stays with the game until somebody clicks.
   [ "$PICK_WINDOW" = shown ] && {
     # In the middle of its top edge, wherever the system put it.
-    osascript -e 'tell application "System Events" to tell (first process whose name starts with "pick_try")
-      repeat with w in windows
-        log (name of w as text) & " " & (position of w as text) & " " & (size of w as text)
-      end repeat
-      set {x, y} to position of window 1
-      set {w, h} to size of window 1
-    end tell
-    tell application "System Events" to click at {x + (w div 2), y + 14}' 2>&1 | head -8
+    osascript -l JavaScript -e '
+      ObjC.import("CoreGraphics");
+      const all = Application("System Events").processes.whose({name: {_beginsWith: "pick_try"}})[0].windows();
+      const [x, y] = all[0].position(), [w] = all[0].size();
+      const to = $.CGPointMake(x + w / 2, y + 14);
+      for (const [kind, wait] of [[5, 0.2], [1, 0.1], [2, 0.1]]) { $.CGEventPost(0, $.CGEventCreateMouseEvent($(), kind, to, 0)); delay(wait); }
+      all.map(it => it.name() + " " + it.position() + " " + it.size()).join("; ")' 2>&1 | head -4
     sleep 1; echo "in front after a click: $(front)"
   }
   [ $how = save ] || { keys 'keystroke "one"'; sleep 1; }
