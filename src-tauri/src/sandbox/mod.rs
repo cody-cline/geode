@@ -368,6 +368,9 @@ pub fn helper() {
     system::helper();
 }
 
+#[cfg(any(windows, test))]
+mod datagrams;
+
 #[cfg(target_os = "linux")]
 pub mod home;
 

@@ -193,8 +193,11 @@ library with no webview in its dependency tree at all.
     writes (`Outside` in `agent/`), under the same rules as on Linux.
   - *A server on this computer* is out of reach on Windows, where a container
     and what is around it cannot connect to each other. The agent sends such a
-    connection to a helper that can: `way_out` in `sandbox/windows.rs`. Only
-    TCP, and only what connects through netty as the game does.
+    connection to a helper that can: `way_out` in `sandbox/windows.rs`. That is
+    TCP through netty, as the game does it, and UDP the way Java does it, which
+    is what voice chat mods talk (`sandbox/datagrams.rs`). UDP to a port from
+    49152 up is left alone: that is the voice chat of a world open in the same
+    game, so on one computer nobody hears the other player in one of those.
   - *The mouse* cannot be held by a program in a container on Windows, and a
     game is lent it: `lend_the_mouse` there.
 

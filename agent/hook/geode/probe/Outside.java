@@ -2,20 +2,24 @@ package geode.probe;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.net.DatagramPacket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.NetworkInterface;
+import java.net.Socket;
 import java.net.SocketAddress;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * What a game in Geode's sandbox on Windows or a Mac asks of what is outside.
  *
  * Nothing in there can start a browser or a file manager, so what a game wants
  * opened is written to the file that <code>GEODE_OPEN</code> names, and Geode
- * decides whether to. And on Windows nothing in there can connect to a server
- * on the same computer, except through the port in <code>GEODE_LOCALHOST</code>:
+ * decides whether to. And on Windows nothing in there can talk to a server on
+ * the same computer, except through the port in <code>GEODE_LOCALHOST</code>:
  * see <code>way_out</code> in <code>sandbox/windows.rs</code>.
  *
  * On the bootstrap class loader, like {@link Hook}, for the same reason. None
@@ -82,22 +86,111 @@ public final class Outside {
     /** Where to connect to instead, when this is an address of this computer. */
     public static SocketAddress reached(SocketAddress asked) {
         try {
-            String through = System.getenv("GEODE_LOCALHOST");
-            if (through == null || !(asked instanceof InetSocketAddress)) {
-                return asked;
-            }
-            InetAddress to = ((InetSocketAddress) asked).getAddress();
-            int port = ((InetSocketAddress) asked).getPort();
-            // Another computer's address costs a look at this one's only when
-            // it could be on the same network.
-            if (!to.isLoopbackAddress()
-                    && (!to.isSiteLocalAddress() || NetworkInterface.getByInetAddress(to) == null)) {
-                return asked;
-            }
-            byte[] there = {127, 1, (byte) (port >> 8), (byte) port};
-            return new InetSocketAddress(InetAddress.getByAddress(there), Integer.parseInt(through));
+            return System.getenv("GEODE_LOCALHOST") != null && asked instanceof InetSocketAddress
+                    && isHere(((InetSocketAddress) asked).getAddress())
+                    ? through(1, (InetSocketAddress) asked) : asked;
         } catch (Throwable t) {
             return asked;
         }
+    }
+
+    private static boolean isHere(InetAddress to) throws Exception {
+        // Another computer's address costs a look at this one's only when it
+        // could be on the same network.
+        return to.isLoopbackAddress()
+                || to.isSiteLocalAddress() && NetworkInterface.getByInetAddress(to) != null;
+    }
+
+    private static InetSocketAddress through(int talk, InetSocketAddress asked) throws Exception {
+        int port = asked.getPort();
+        byte[] there = {127, (byte) talk, (byte) (port >> 8), (byte) port};
+        // By the name it was asked for, or somebody who wants to know it waits
+        // for Windows to find one for that address.
+        return new InetSocketAddress(InetAddress.getByAddress(asked.getHostString(), there),
+                Integer.parseInt(System.getenv("GEODE_LOCALHOST")));
+    }
+
+    /** Where datagrams for an address go, and which address one of those was asked for by. */
+    private static final Map<SocketAddress, SocketAddress> WAYS =
+            new ConcurrentHashMap<SocketAddress, SocketAddress>();
+    private static final Map<SocketAddress, SocketAddress> ASKED =
+            new ConcurrentHashMap<SocketAddress, SocketAddress>();
+
+    /**
+     * Where to send a datagram instead. Not when it is for a port from 49152 up,
+     * which Windows gives to whoever does not ask for one: that is somebody in
+     * here who asked something and gets an answer, or the voice chat of a world
+     * that is open in this game.
+     */
+    public static SocketAddress sent(SocketAddress asked) {
+        try {
+            if (!(asked instanceof InetSocketAddress)) {
+                return asked;
+            }
+            SocketAddress way = WAYS.get(asked);
+            if (way != null) {
+                if (!way.equals(asked)) {
+                    ASKED.put(way, asked);
+                }
+                return way;
+            }
+            InetAddress to = ((InetSocketAddress) asked).getAddress();
+            if (!to.isLoopbackAddress() && !to.isSiteLocalAddress()) {
+                return asked;
+            }
+            way = asked;
+            if (((InetSocketAddress) asked).getPort() < 49152 && isHere(to)) {
+                way = through(2, (InetSocketAddress) asked);
+                Socket ask = new Socket();
+                try {
+                    ask.connect(way, 2000);
+                    ask.setSoTimeout(2000);
+                    ask.getInputStream().read();
+                } finally {
+                    ask.close();
+                }
+                ASKED.put(way, asked);
+                WAYS.put(way, way);
+            }
+            WAYS.put(asked, way);
+            return way;
+        } catch (Throwable t) {
+            return asked;
+        }
+    }
+
+    public static DatagramPacket sent(DatagramPacket packet) {
+        try {
+            if (packet.getAddress() == null) {
+                return packet;
+            }
+            SocketAddress asked = packet.getSocketAddress();
+            SocketAddress way = sent(asked);
+            return way.equals(asked) ? packet
+                    : new DatagramPacket(packet.getData(), packet.getOffset(), packet.getLength(), way);
+        } catch (Throwable t) {
+            return packet;
+        }
+    }
+
+    /** Who one that came in is from, as the game knows them. */
+    public static SocketAddress received(SocketAddress from) {
+        try {
+            SocketAddress asked = from == null ? null : ASKED.get(from);
+            if (asked != null) {
+                return asked;
+            }
+            // Somebody who asked something of this game is answered where they are.
+            if (from != null && ((InetSocketAddress) from).getAddress().isLoopbackAddress()) {
+                WAYS.put(from, from);
+            }
+        } catch (Throwable t) {
+            // Then it is from where it came from.
+        }
+        return from;
+    }
+
+    public static void received(DatagramPacket packet) {
+        packet.setSocketAddress(received(packet.getSocketAddress()));
     }
 }

@@ -92,8 +92,10 @@ which open their window with SDL.
 On Windows it also changes where the game's netty connects to. Windows lets
 nothing in there connect to the computer it is on, so an address of this
 computer becomes one that `way_out` in `sandbox/windows.rs` listens at, with the
-port that was wanted in it. A mod that connects by other means than netty does
-not get there.
+port that was wanted in it. The same is done for what Java sends as datagrams,
+through `DatagramSocket` and through a channel, because voice chat mods talk that
+way, and what comes back is said to be from the address that was asked. A mod
+that connects by other means does not get there.
 
 ## Before Brigadier
 

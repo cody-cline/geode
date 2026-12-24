@@ -105,7 +105,7 @@ async fn everything(place: &Place) {
 /// pass on.
 ///
 /// And whether what runs in them is a game, which on Linux has tests of its own.
-struct Place(PathBuf, #[cfg_attr(target_os = "linux", allow(dead_code))] bool);
+struct Place(PathBuf, bool);
 
 impl Place {
     /// For a game, or for a server.
@@ -132,6 +132,10 @@ impl Place {
             return reach.plays();
         }
         reach
+    }
+
+    fn is_for_a_game(&self) -> bool {
+        self.1
     }
 }
 
@@ -409,9 +413,10 @@ async fn what_goes_in_and_comes_out(place: &Place) {
     assert_eq!(said.trim(), format!("\"ein Wört\" {words:?} \"own\""));
 }
 
-/// A server is joined from the computer it is on as well.
+/// A server is joined from the computer it is on as well, and heard: voice chat
+/// is datagrams.
 async fn this_computer_gets_in(place: &Place) {
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = port_for_datagrams();
     let mut server = within(&place.reach("own"), "serve", [port.to_string()]).spawn().unwrap();
     let answer = until(|| {
         let mut said = String::new();
@@ -422,6 +427,14 @@ async fn this_computer_gets_in(place: &Place) {
     })
     .await;
     assert_eq!(answer, "served 127.0.0.1");
+    let players = [1, 2].map(|_| std::net::UdpSocket::bind("127.0.0.1:0").unwrap());
+    until(|| ask(&players[0], ([127, 0, 0, 1], port).into(), "knock").ok()).await;
+    for word in ["one", "two"] {
+        for player in &players {
+            let answer = ask(player, ([127, 0, 0, 1], port).into(), word).unwrap();
+            assert_eq!(answer, format!("served {word}"));
+        }
+    }
     server.kill().await.unwrap();
 
     // The other way is open on Linux and on a Mac, and Windows keeps it shut.
@@ -429,6 +442,40 @@ async fn this_computer_gets_in(place: &Place) {
     let port = listener.local_addr().unwrap().port();
     let went = attempt(&place.reach("own"), "connect", [port.to_string()]).await;
     assert_eq!(went.is_err(), cfg!(windows), "{went:?}");
+    let port = port_for_datagrams();
+    std::thread::spawn(move || send_back(port, "from outside"));
+    let went = attempt(&place.reach("own"), "ask", [port.to_string(), "way".into()]).await;
+    assert_eq!(went.is_err(), cfg!(windows) && !place.is_for_a_game(), "{went:?}");
+}
+
+/// One that Windows does not give to whoever does not ask for one, which are
+/// not passed on.
+fn port_for_datagrams() -> u16 {
+    (24000..).find(|&port| {
+        let at = ("0.0.0.0", port);
+        std::net::UdpSocket::bind(at).is_ok() && std::net::TcpListener::bind(at).is_ok()
+    }).unwrap()
+}
+
+/// Send back what comes in, with something said before it.
+fn send_back(port: u16, before: &str) {
+    let socket = std::net::UdpSocket::bind(("0.0.0.0", port)).unwrap();
+    let mut some = [0; 100];
+    loop {
+        // An earlier answer that reached nobody is an error here on Windows.
+        let Ok((len, from)) = socket.recv_from(&mut some) else { continue };
+        let said = format!("{before} {}", String::from_utf8_lossy(&some[..len]));
+        socket.send_to(said.as_bytes(), from).unwrap();
+    }
+}
+
+fn ask(socket: &std::net::UdpSocket, at: std::net::SocketAddr, word: &str) -> std::io::Result<String> {
+    socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+    socket.send_to(word.as_bytes(), at)?;
+    let mut some = [0; 100];
+    let (len, from) = socket.recv_from(&mut some)?;
+    assert_eq!(from, at);
+    Ok(String::from_utf8_lossy(&some[..len]).into())
 }
 
 /// The mouse, its own variables, and a server on this computer.
@@ -451,6 +498,12 @@ async fn what_only_a_game_gets(place: &Place) {
     for _ in 0..3 {
         let went = attempt(&reach, "join", [port.to_string()]).await;
         assert_eq!(went.unwrap(), "from outside, from outside");
+    }
+    let port = port_for_datagrams();
+    std::thread::spawn(move || send_back(port, "from outside"));
+    for word in ["one", "two"] {
+        let went = attempt(&reach, "ask", [port.to_string(), word.into()]).await;
+        assert_eq!(went.unwrap(), format!("from outside {word}, from outside {word}"));
     }
     // What is there for a game is not there for a server.
     if cfg!(windows) {
@@ -532,7 +585,9 @@ fn inside(args: &[OsString]) {
         "link folder" => link_folder(at(1), at(2)).map(nothing),
         "link file" => link_file(at(1).join("file"), at(2)).map(nothing),
         "serve" => {
-            let listener = std::net::TcpListener::bind(("0.0.0.0", at_port(&args[1]))).unwrap();
+            let port = at_port(&args[1]);
+            std::thread::spawn(move || send_back(port, "served"));
+            let listener = std::net::TcpListener::bind(("0.0.0.0", port)).unwrap();
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
                 let from = stream.peer_addr().unwrap();
@@ -557,6 +612,24 @@ fn inside(args: &[OsString]) {
                     stream?.read_to_string(&mut said).map(|_| said)
                 })
                 .collect::<std::io::Result<Vec<_>>>()
+                .map(|said| said.join(", "))
+        }
+        // The same for datagrams.
+        "ask" => {
+            let port = at_port(&args[1]);
+            let word = args[2].to_str().unwrap();
+            let through = std::env::var("GEODE_LOCALHOST").ok().map(|port| port.parse().unwrap());
+            let to = match through {
+                Some(through) => {
+                    let to = std::net::SocketAddr::from(([127, 2, (port >> 8) as u8, port as u8], through));
+                    let mut way = std::net::TcpStream::connect(to).unwrap();
+                    way.read_exact(&mut [0; 3]).unwrap();
+                    to
+                }
+                None => ([127, 0, 0, 1], port).into(),
+            };
+            let both = [1, 2].map(|_| std::net::UdpSocket::bind("0.0.0.0:0").unwrap());
+            both.iter().map(|socket| ask(socket, to, word)).collect::<std::io::Result<Vec<_>>>()
                 .map(|said| said.join(", "))
         }
         #[cfg(windows)]

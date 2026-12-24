@@ -20,7 +20,8 @@
 //! a program inside opens the helper opens the same one for this computer
 //! alone, and hands it to a second program in the container, which passes on
 //! what comes in. See [`doors`]. A game wants the other direction, to join a
-//! server on the computer it is on: see [`way_out`].
+//! server on the computer it is on: see [`way_out`]. Both are there for
+//! connections and for datagrams, which voice chat is made of.
 //!
 //! A Java wants to look at the drive its files are on, which nothing in a
 //! container may, so it is told the answers instead: see `boxed_arg` in
@@ -35,11 +36,11 @@
 use std::ffi::{c_void, OsStr, OsString};
 use std::io::{self, Read, Write};
 use std::mem::{size_of, zeroed};
-use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{
-    AsRawHandle, AsRawSocket, FromRawHandle, FromRawSocket, OwnedHandle,
+    AsRawHandle, AsRawSocket, FromRawHandle, FromRawSocket, OwnedHandle, OwnedSocket,
 };
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
@@ -49,7 +50,7 @@ use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::NetworkManagement::IpHelper::{
-    GetExtendedTcpTable, TCP_TABLE_OWNER_PID_LISTENER,
+    GetExtendedTcpTable, GetExtendedUdpTable, TCP_TABLE_OWNER_PID_LISTENER, UDP_TABLE_OWNER_PID,
 };
 use windows_sys::Win32::Security::Authorization::*;
 use windows_sys::Win32::Security::Isolation::*;
@@ -71,13 +72,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, WINSTA_WRITEATTRIBUTES,
 };
 
-use super::{joined, Fixed, Reach};
+use super::{datagrams, joined, Fixed, Reach};
 use crate::error::{Context, Error, Result};
 
 /// The first argument of this program when it is the helper, and when it is
 /// what the helper hands a port to, for one direction and for the other.
 const HELPER: &str = "--geode-sandbox";
 const RELAY: &str = "--geode-sandbox-relay";
+const RELAY_DATAGRAMS: &str = "--geode-sandbox-relay-datagrams";
 const WAY_OUT: &str = "--geode-sandbox-way-out";
 
 const READ: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
@@ -202,6 +204,11 @@ pub fn helper() {
     match args.next() {
         Some(what) if what == HELPER => {}
         Some(what) if what == RELAY => relay(args),
+        Some(what) if what == RELAY_DATAGRAMS => {
+            let (outside, port) = handed(args);
+            let _ = datagrams::relay(outside.into(), port);
+            std::process::exit(0)
+        }
         Some(what) if what == WAY_OUT => way_out_inside(args),
         _ => return,
     }
@@ -253,7 +260,7 @@ fn hold(order: &mut Order) -> Result<u32> {
         }
     }
     let job = job()?;
-    let mut open = Vec::new();
+    let mut open: Vec<(Talk, u16)> = Vec::new();
     if order.plays {
         // Neither is worth more than playing without it.
         if let Err(why) = lend_the_mouse() {
@@ -262,7 +269,7 @@ fn hold(order: &mut Order) -> Result<u32> {
         match way_out(order, container, &job) {
             Ok(port) => {
                 order.told.push(("GEODE_LOCALHOST".into(), port.to_string().into()));
-                open.push(port);
+                open.push((Talk::Connections, port));
             }
             Err(why) => crate::ownlog::say(format!(
                 "The game cannot join a server on this computer: {why}"
@@ -288,7 +295,7 @@ fn start(
     container: PSID,
     job: &OwnedHandle,
     mut line: Vec<u16>,
-    port: Option<&TcpListener>,
+    port: Option<&OwnedSocket>,
 ) -> Result<OwnedHandle> {
     let mut capabilities = capabilities(CAPABILITIES)?;
     if order.plays {
@@ -440,7 +447,7 @@ fn wait(
     order: &Order,
     container: PSID,
     job: &OwnedHandle,
-    mut open: Vec<u16>,
+    mut open: Vec<(Talk, u16)>,
 ) -> Result<u32> {
     // SAFETY: handles this process owns, and a number that is only an answer.
     unsafe {
@@ -459,6 +466,13 @@ fn wait(
     }
 }
 
+/// The two ways there are to talk to a port.
+#[derive(Clone, Copy, PartialEq)]
+enum Talk {
+    Connections,
+    Datagrams,
+}
+
 /// Open every port that is open inside for this computer as well, unless it is
 /// in `open` already.
 ///
@@ -468,34 +482,39 @@ fn wait(
 /// Not for the rest of the network, which reaches the program itself. What
 /// comes through here comes from this computer whatever the program thinks,
 /// and there it would be everybody a server is asked to ban.
-fn doors(order: &Order, container: PSID, job: &OwnedHandle, open: &mut Vec<u16>) {
-    for port in listening(job) {
-        if open.contains(&port) || open.len() == 16 {
+fn doors(order: &Order, container: PSID, job: &OwnedHandle, open: &mut Vec<(Talk, u16)>) {
+    for (talk, port) in listening(job) {
+        if open.contains(&(talk, port)) || open.len() == 16 {
             continue;
         }
         // Not when the program said nobody else may have the port, which Java
         // does unless it is told not to.
-        let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) else { continue };
-        if hand_over(order, container, job, RELAY, &listener, port).is_ok() {
-            open.push(port);
+        let at = ("127.0.0.1", port);
+        let (role, socket) = match talk {
+            Talk::Connections => (RELAY, TcpListener::bind(at).map(OwnedSocket::from)),
+            Talk::Datagrams => (RELAY_DATAGRAMS, UdpSocket::bind(at).map(OwnedSocket::from)),
+        };
+        let Ok(socket) = socket else { continue };
+        if hand_over(order, container, job, role, &socket, port).is_ok() {
+            open.push((talk, port));
         }
     }
 }
 
-/// Start this program inside to be a `role`, with a listener of this process
+/// Start this program inside to be a `role`, with a socket of this process
 /// and a number.
 fn hand_over(
     order: &Order,
     container: PSID,
     job: &OwnedHandle,
     role: &str,
-    listener: &TcpListener,
+    socket: &OwnedSocket,
     port: u16,
 ) -> Result<OwnedHandle> {
     let mut line = OsString::from("\"");
     line.push(std::env::current_exe()?);
-    line.push(format!("\" {role} {} {port}", listener.as_raw_socket()));
-    start(order, container, job, wide(line), Some(listener))
+    line.push(format!("\" {role} {} {port}", socket.as_raw_socket()));
+    start(order, container, job, wide(line), Some(socket))
 }
 
 /// Let a game reach what listens on this computer, and answer with the port
@@ -509,66 +528,106 @@ fn hand_over(
 /// it is this process that connects, and passes on what comes.
 ///
 /// The game says which port by the address it uses, because it can say nothing
-/// else before a connection is made: `127.1.99.221` is port 25565. See
-/// `Outside` in `agent/`, which does that for it.
+/// else before a connection is made: `127.1.99.221` is port 25565. Connecting
+/// to `127.2.99.221` is asking for the way to send datagrams there, and once
+/// that is answered they go to the same address and port. See `Outside` in
+/// `agent/`, which does all of that for it.
 fn way_out(order: &Order, container: PSID, job: &OwnedHandle) -> Result<u16> {
     let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let inside = listener.local_addr()?;
-    hand_over(order, container, job, WAY_OUT, &listener, port)?;
+    hand_over(order, container, job, WAY_OUT, &listener.into(), port)?;
     std::thread::spawn(move || {
         while let Ok(mut waiting) = TcpStream::connect(inside) {
-            let mut port = [0; 2];
-            let asked = waiting.read_exact(&mut port).map(|()| u16::from_be_bytes(port));
+            let mut asked = [0; 3];
+            if waiting.read_exact(&mut asked).is_err() {
+                continue;
+            }
+            let [talk, port @ ..] = asked;
+            let port = u16::from_be_bytes(port);
             // Those below are Windows' own, and never a Minecraft server.
-            let Some(port) = asked.ok().filter(|&port| port >= 1024) else { continue };
-            std::thread::spawn(move || pass_both(waiting, TcpStream::connect(("127.0.0.1", port))?));
+            if port < 1024 {
+                continue;
+            }
+            std::thread::spawn(move || match talk {
+                DATAGRAMS => datagrams::pass(waiting, port),
+                _ => pass_both(waiting, TcpStream::connect(("127.0.0.1", port))?),
+            });
         }
     });
     Ok(port)
 }
 
+/// The second number of the address a game uses, for each way to talk.
+const CONNECTIONS: u8 = 1;
+const DATAGRAMS: u8 = 2;
+
 /// The other end of [`way_out`], in the container.
 fn way_out_inside(args: impl Iterator<Item = OsString>) -> ! {
     let (waiting, port) = handed(args);
+    let waiting = TcpListener::from(waiting);
     let games = TcpListener::bind(("0.0.0.0", port));
-    for game in games.iter().flat_map(TcpListener::incoming).flatten() {
+    for mut game in games.iter().flat_map(TcpListener::incoming).flatten() {
         let Ok(SocketAddr::V4(asked)) = game.local_addr() else { continue };
-        let [127, 1, port @ ..] = asked.ip().octets() else { continue };
-        let Ok((mut outside, _)) = waiting.accept() else { break };
-        std::thread::spawn(move || {
-            outside.write_all(&port)?;
-            pass_both(game, outside)
-        });
+        let [127, begin @ ..] = asked.ip().octets() else { continue };
+        match begin[0] {
+            CONNECTIONS => {
+                let Ok((mut outside, _)) = waiting.accept() else { break };
+                std::thread::spawn(move || {
+                    outside.write_all(&begin)?;
+                    pass_both(game, outside)
+                });
+            }
+            DATAGRAMS => {
+                // One that is there already is as good.
+                if let (Ok(socket), Ok(waiting)) = (UdpSocket::bind(asked), waiting.try_clone()) {
+                    std::thread::spawn(move || datagrams::way_out(socket, &begin, waiting));
+                }
+                let _ = game.write_all(&begin);
+            }
+            _ => {}
+        }
     }
     std::process::exit(0)
 }
 
 /// The ports that something in `job` answers on for every address there is.
-fn listening(job: &OwnedHandle) -> Vec<u16> {
+fn listening(job: &OwnedHandle) -> Vec<(Talk, u16)> {
     let mut ports = Vec::new();
     // Both kinds of address, by the number Windows has for each, how long an
     // entry is, and where in it the address, the port and the program are.
-    for (kind, len, address, port, program) in [(2, 6, 1..2, 2, 5), (23, 14, 0..4, 5, 13)] {
+    for (talk, kind, len, address, port, program) in [
+        (Talk::Connections, 2, 6, 1..2, 2, 5),
+        (Talk::Connections, 23, 14, 0..4, 5, 13),
+        (Talk::Datagrams, 2, 3, 0..1, 1, 2),
+        (Talk::Datagrams, 23, 7, 0..4, 5, 6),
+    ] {
         let mut table = vec![0u32; 16384];
         let mut size = size_of_val(&table[..]) as u32;
+        let at = table.as_mut_ptr().cast();
         // SAFETY: `size` is how much room there is.
         let status = unsafe {
-            GetExtendedTcpTable(
-                table.as_mut_ptr().cast(),
-                &mut size,
-                0,
-                kind,
-                TCP_TABLE_OWNER_PID_LISTENER,
-                0,
-            )
+            match talk {
+                Talk::Connections => {
+                    GetExtendedTcpTable(at, &mut size, 0, kind, TCP_TABLE_OWNER_PID_LISTENER, 0)
+                }
+                Talk::Datagrams => {
+                    GetExtendedUdpTable(at, &mut size, 0, kind, UDP_TABLE_OWNER_PID, 0)
+                }
+            }
         };
         if status != ERROR_SUCCESS {
             continue;
         }
         for entry in table[1..].chunks_exact(len).take(table[0] as usize) {
+            let port = u16::from_be(entry[port] as u16);
+            // A program that only asks has a port as well, which Windows picks
+            // for it from these up.
+            if talk == Talk::Datagrams && port >= 49152 {
+                continue;
+            }
             if entry[address.clone()].iter().all(|&part| part == 0) && is_in(job, entry[program]) {
-                ports.push(u16::from_be(entry[port] as u16));
+                ports.push((talk, port));
             }
         }
     }
@@ -593,23 +652,23 @@ fn is_in(job: &OwnedHandle, program: u32) -> bool {
 /// has the same one open in here, until the job ends.
 fn relay(args: impl Iterator<Item = OsString>) -> ! {
     let (listener, port) = handed(args);
-    for outside in listener.incoming().flatten() {
+    for outside in TcpListener::from(listener).incoming().flatten() {
         // By an address of this computer that nothing outside has open.
         std::thread::spawn(move || pass_both(outside, TcpStream::connect(("127.0.0.2", port))?));
     }
     std::process::exit(0)
 }
 
-/// What [`hand_over`] gave this program: a listener, and a port.
-fn handed(mut args: impl Iterator<Item = OsString>) -> (TcpListener, u16) {
+/// What [`hand_over`] gave this program: a socket, and a port.
+fn handed(mut args: impl Iterator<Item = OsString>) -> (OwnedSocket, u16) {
     let mut number = || args.next().and_then(|arg| arg.to_str()?.parse::<u64>().ok()).unwrap_or(0);
-    let (listener, port) = (number(), number() as u16);
+    let (socket, port) = (number(), number() as u16);
     // Making one is what gets Windows' networking going in a program, and the
     // one that was handed over does not.
     let _started = TcpListener::bind("127.0.0.1:0");
-    // SAFETY: the helper started this with a listener by that number, and
+    // SAFETY: the helper started this with a socket by that number, and
     // nothing else in here knows of it.
-    (unsafe { TcpListener::from_raw_socket(listener) }, port)
+    (unsafe { OwnedSocket::from_raw_socket(socket) }, port)
 }
 
 fn pass_both(one: TcpStream, other: TcpStream) -> io::Result<()> {
