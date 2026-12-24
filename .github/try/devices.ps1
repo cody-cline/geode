@@ -39,14 +39,7 @@ function Try-Plain($how, $caps, $what) {
 }
 
 # The controllers.
-gh release download v1.22.0 --repo nefarius/ViGEmBus --pattern ViGEmBus_1.22.0_x64_x86_arm64.exe --dir C:\vigem
-if ((Get-FileHash C:\vigem\ViGEmBus_1.22.0_x64_x86_arm64.exe).Hash -ne '89220A7865076B342892F98865F3499FB7C4CFD673159E89D352C360FD014C6A') { throw 'not that driver' }
-$p = Start-Process C:\vigem\ViGEmBus_1.22.0_x64_x86_arm64.exe -ArgumentList '/exenoui /qn /norestart' -PassThru -Wait
-"driver: $($p.ExitCode)"
-Get-ChildItem C:\Windows\INF\xusb*, C:\Windows\System32\DriverStore\FileRepository\xusb*, C:\Windows\System32\DriverStore\FileRepository\xinput* -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName
-Invoke-WebRequest https://api.nuget.org/v3-flatcontainer/nefarius.vigem.client/1.21.256/nefarius.vigem.client.1.21.256.nupkg -OutFile C:\vigem\client.zip
-if ((Get-FileHash C:\vigem\client.zip).Hash -ne 'FF460031B33E0882CD1166FE2D072D0FE97578480C61ED85DCCFA6C930FDB55E') { throw 'not that client' }
-Expand-Archive C:\vigem\client.zip C:\vigem\client
+. "$PSScriptRoot\driver.ps1"
 # The client has no library for ARM, where the others are run as well.
 $shell = if ($arm) { 'C:\Windows\SysWOW64\WindowsPowerShell\v1.0\powershell.exe' } else { 'pwsh' }
 $how = @('-ExecutionPolicy', 'Bypass', '-File', "$PSScriptRoot\pads.ps1", '-Only', $(if ($Only) { $Only } elseif ($Every) { 'dualshock' } else { 'both' }))
@@ -76,7 +69,14 @@ if ($Only) {
     "==== round $round"
     Try-It free - @('xinput', 'glfw')
     Try-It boxed - @('xinput', 'glfw')
-    $env:SDL_JOYSTICK_WGI = '1'; $env:SDL_XINPUT_ENABLED = '0'; $env:SDL_JOYSTICK_HIDAPI = '0'; $env:SDL_JOYSTICK_DIRECTINPUT = '0'; $env:SDL_JOYSTICK_RAWINPUT = '0'
+    "== as it is"
+    Try-It free - @(, 'sdl')
+    $env:SDL_JOYSTICK_WGI = '1'; $env:SDL_XINPUT_ENABLED = '0'
+    "== as Geode tells it"
+    Try-It free - @(, 'sdl')
+    Try-It boxed - @(, 'sdl')
+    Try-Plain boxed - @('sdl')
+    $env:SDL_JOYSTICK_HIDAPI = '0'; $env:SDL_JOYSTICK_DIRECTINPUT = '0'; $env:SDL_JOYSTICK_RAWINPUT = '0'
     "== only WGI"
     Try-It free - @(, 'sdl')
     Try-It boxed - @(, 'sdl')
