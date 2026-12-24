@@ -475,6 +475,23 @@ async fn this_computer_gets_in(place: &Place) {
     assert!(!geode_lib::sandbox::listens(server.id().unwrap()));
     server.kill().await.unwrap();
 
+    // So does a server with `server-ip=127.0.0.1`, and a Java leaves that
+    // address to Geode, which still lets in nobody else.
+    #[cfg(windows)]
+    {
+        let mut server = within(&place.reach("own"), "serve next to it", [port.to_string()]).spawn().unwrap();
+        assert_eq!(until(|| served("127.0.0.1")).await, "served 127.0.0.1");
+        let ours = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        ours.connect("192.0.2.1:9").unwrap();
+        let others = (ours.local_addr().unwrap().ip(), port).into();
+        std::net::TcpStream::connect_timeout(&others, Duration::from_secs(2)).unwrap_err();
+        assert!(!geode_lib::sandbox::listens(server.id().unwrap()));
+        server.kill().await.unwrap();
+        if !place.is_for_a_game() {
+            a_server_finds_itself(place).await;
+        }
+    }
+
     // The other way is open on Linux and on a Mac, and Windows keeps it shut.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -484,6 +501,64 @@ async fn this_computer_gets_in(place: &Place) {
     std::thread::spawn(move || send_back(port, "from outside"));
     let went = attempt(&place.reach("own"), "ask", [port.to_string(), "way".into()]).await;
     assert_eq!(went.is_err(), cfg!(windows) && !place.is_for_a_game(), "{went:?}");
+}
+
+/// A plugin that asks something of its own server does so at the usual address,
+/// where Geode is once it lets this computer in. So it is Java that has to know
+/// better, and this takes one that can run its own source.
+#[cfg(windows)]
+async fn a_server_finds_itself(place: &Place) {
+    let Some(jdk) = std::env::var_os("JAVA_HOME_21_X64").map(PathBuf::from) else {
+        return println!("not tried, with no JAVA_HOME_21_X64: a server that asks itself something");
+    };
+    let source = r#"
+        import java.net.*;
+        import java.nio.channels.*;
+        class Itself {
+            public static void main(String[] ports) throws Exception {
+                for (String one : ports) {
+                    int port = Integer.parseInt(one);
+                    InetAddress at = one == ports[0] ? InetAddress.getByName("127.0.0.1") : null;
+                    ServerSocketChannel server = ServerSocketChannel.open();
+                    server.bind(new InetSocketAddress(at, port));
+                    // From outside, so Geode has let it in.
+                    server.accept();
+                    for (String usual : new String[] {"127.0.0.1", "localhost", "::1"}) {
+                        new Socket(usual, port).close();
+                        SocketChannel.open(new InetSocketAddress(usual, port)).close();
+                    }
+                    System.out.println("found itself");
+                }
+            }
+        }
+    "#;
+    // Not under the hardest of the names: see `a_minecraft_server`.
+    let paths = Paths { root: place.0.parent().unwrap().join("itself") };
+    paths.ensure_all().await.unwrap();
+    let own = paths.server_run("itself");
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::write(own.join("Itself.java"), source).unwrap();
+    // Where GitHub has it is somebody else's folder, which cannot be let in.
+    let home = paths.java().join("21");
+    let copied = std::process::Command::new("robocopy")
+        .args([&jdk, &home])
+        .args(["/E", "/MT", "/NFL", "/NDL", "/NP"])
+        .stdout(Stdio::null())
+        .status();
+    assert!(copied.unwrap().code().is_some_and(|code| code < 8));
+    let java = home.join("bin").join("java.exe");
+    let reach = Reach::default().write(&own);
+    let mut server = sandbox::java(&paths, &java, Some(reach)).await.unwrap();
+    let ports = [(); 2].map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port());
+    server.arg("Itself.java").args(ports.map(|port| port.to_string())).current_dir(&own);
+    let server = server.stdin(Stdio::null()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut outside = Vec::new();
+    for port in ports {
+        outside.push(until(|| std::net::TcpStream::connect(("127.0.0.1", port)).ok()).await);
+    }
+    let out = tokio::time::timeout(Duration::from_secs(60), server.wait_with_output()).await.unwrap().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(said.lines().collect::<Vec<_>>(), ["found itself"; 2]);
 }
 
 /// One that Windows does not give to whoever does not ask for one, which are
@@ -663,6 +738,8 @@ fn inside(args: &[OsString]) {
             serve(("0.0.0.0", port))
         }
         "serve here" => serve(("127.0.0.1", at_port(&args[1]))),
+        #[cfg(windows)]
+        "serve next to it" => serve(("127.0.0.2", at_port(&args[1]))),
         // And whether a port is one of its own, before that.
         #[cfg(windows)]
         "own ports" => {
@@ -876,7 +953,11 @@ async fn a_minecraft_server(place: &Place, kind: ServerKind) {
     server.save(&paths).await.unwrap();
     let run = paths.server_run(&server.id);
     let properties = "motd=boxed in\nlevel-type=minecraft\\:flat\nonline-mode=false\nwhite-list=false\ndifficulty=peaceful";
-    std::fs::write(run.join("server.properties"), format!("server-port={}\n{properties}\n", port())).unwrap();
+    let set = |more: &str| {
+        let all = format!("server-port={}\n{properties}\n{more}", port());
+        std::fs::write(run.join("server.properties"), all).unwrap();
+    };
+    set("");
     // One that keeps its settings, and libraries it downloads, in `plugins/`.
     // It wants a newer Java than the oldest of them run on.
     let plugin = kind == ServerKind::Paper && server.java_major.is_some_and(|java| java > 8);
@@ -894,9 +975,10 @@ async fn a_minecraft_server(place: &Place, kind: ServerKind) {
 
     it_starts_and_stops(&client, place, &paths, &server, planted).await;
     assert!(run.join("world/level.dat").is_file(), "it saved no world");
-    // And again, with all it unpacked the first time, and without what somebody
-    // put there meanwhile.
+    // And again, with all it unpacked the first time, without what somebody put
+    // there meanwhile, and only for this computer.
     assert!(run.join(planted).is_file());
+    set("server-ip=127.0.0.1\n");
     it_starts_and_stops(&client, place, &paths, &server, planted).await;
     assert!(software() == before, "the server's own jar has changed");
     assert!(!plugin || run.join("plugins/LuckPerms/config.yml").is_file());

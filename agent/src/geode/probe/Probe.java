@@ -108,6 +108,9 @@ public final class Probe {
     /** The word in the agent's argument that asks for {@link Contained}. */
     private static final String CONTAINED = "contained";
 
+    /** And the one beside it that asks for {@link Nearby}. */
+    private static final String SERVING = "serving";
+
     /** The word in the agent's argument that asks for {@link Playing}. */
     private static final String PLAYING = "playing";
 
@@ -133,6 +136,18 @@ public final class Probe {
                     inst.retransformClasses(Class.forName(name.replace('/', '.')));
                 } catch (Throwable t) {
                     moan("could not teach Java about its sandbox", t);
+                }
+            }
+        }
+        if (asked.contains(SERVING) && hookOnBootstrap(inst)) {
+            inst.addTransformer(new Nearby(), true);
+            for (String name : Nearby.CLASSES) {
+                try {
+                    inst.retransformClasses(Class.forName(name.replace('/', '.')));
+                } catch (ClassNotFoundException e) {
+                    // The second one, in a newer Java.
+                } catch (Throwable t) {
+                    moan("could not let this computer in", t);
                 }
             }
         }
@@ -169,8 +184,8 @@ public final class Probe {
                 if ("debug".equals(part.trim())) {
                     debug = true;
                 } else if (!part.trim().isEmpty() && !SHIELD.equals(part.trim())
-                        && !CONTAINED.equals(part.trim()) && !PLAYING.equals(part.trim())
-                        && !UNHEARD.equals(part.trim())) {
+                        && !CONTAINED.equals(part.trim()) && !SERVING.equals(part.trim())
+                        && !PLAYING.equals(part.trim()) && !UNHEARD.equals(part.trim())) {
                     path = part.trim();
                 }
             }
@@ -423,6 +438,57 @@ public final class Probe {
                 }
             }
         };
+    }
+
+    /**
+     * Has a server that is only for this computer listen at the address next to
+     * the usual one, and what is in it find it there: see {@link Outside#bound}.
+     *
+     * <p>Every way Java has of opening a port, and of connecting, comes through
+     * the first of these, and up to Java 12 a plain socket through the second.
+     */
+    private static final class Nearby implements ClassFileTransformer {
+        static final String[] CLASSES = {"sun/nio/ch/Net", "java/net/AbstractPlainSocketImpl"};
+        private static final String ADDRESS = "Ljava/net/InetAddress;";
+
+        public byte[] transform(ClassLoader loader, String name, Class<?> beingRedefined,
+                                ProtectionDomain domain, byte[] bytes) {
+            if (!Arrays.asList(CLASSES).contains(name)) {
+                return null;
+            }
+            try {
+                ClassReader reader = new ClassReader(bytes);
+                ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
+                reader.accept(new ClassVisitor(Opcodes.ASM9, writer) {
+                    @Override
+                    public MethodVisitor visitMethod(int access, String name, String descriptor,
+                                                     String signature, String[] exceptions) {
+                        MethodVisitor mv = super.visitMethod(access, name, descriptor, signature, exceptions);
+                        final String asks = "bind".equals(name) ? "bound"
+                                : "connect".equals(name) || "doConnect".equals(name) ? "nearby" : null;
+                        // The address, and the port right after it.
+                        final int at = descriptor.startsWith("(" + ADDRESS + "I") ? 1
+                                : descriptor.startsWith("(Ljava/net/ProtocolFamily;Ljava/io/FileDescriptor;"
+                                        + ADDRESS + "I)") ? 2 : 0;
+                        return asks == null || at == 0 ? mv : new MethodVisitor(Opcodes.ASM9, mv) {
+                            @Override
+                            public void visitCode() {
+                                super.visitCode();
+                                super.visitVarInsn(Opcodes.ALOAD, at);
+                                super.visitVarInsn(Opcodes.ILOAD, at + 1);
+                                super.visitMethodInsn(Opcodes.INVOKESTATIC, "geode/probe/Outside", asks,
+                                        "(" + ADDRESS + "I)" + ADDRESS, false);
+                                super.visitVarInsn(Opcodes.ASTORE, at);
+                            }
+                        };
+                    }
+                }, 0);
+                return writer.toByteArray();
+            } catch (Throwable t) {
+                moan("could not let this computer in", t);
+                return null;
+            }
+        }
     }
 
     /**
