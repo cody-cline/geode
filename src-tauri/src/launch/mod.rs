@@ -489,12 +489,8 @@ pub async fn spawn(
     // What stands around a game is only there with a sandbox, and Windows asks
     // about one without it by itself.
     #[cfg(windows)]
-    if !beside.is_empty() && sink.at_a_screen() {
-        let (window, id) = (Some(sink.clone()), instance.id.clone());
-        let say = move |line| {
-            events::emit(&window, "geode://log", &log::LogEntry::geode(&id, line, "WARN"));
-        };
-        beside.spawn(crate::firewall::let_guests_in(paths.clone(), plan.java.clone(), pid, say));
+    if !beside.is_empty() {
+        beside.spawn(crate::firewall::let_guests_in(paths.clone(), plan.java.clone(), pid));
     }
     let (kill_tx, mut kill_rx) = tokio::sync::watch::channel(false);
     let started_at = std::time::Instant::now();

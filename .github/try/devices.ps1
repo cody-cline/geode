@@ -1,5 +1,5 @@
 # Temporary: a sound card and two controllers that are not there, and who sees them.
-param([string]$Only = '', [switch]$Every)
+param([string]$Only = '', [switch]$Every, [switch]$Raw)
 $ErrorActionPreference = 'Continue'
 . "$PSScriptRoot\native.ps1"
 $arm = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'Arm64'
@@ -103,6 +103,7 @@ if ($Every) {
     Set-Content C:\try\lib\args.txt "-cp `"$($jars -replace '\\', '/')`" Reads 75"
     & $exe $how - $java $lib C:\try\own '@C:\try\lib\args.txt' 2>&1 | ForEach-Object { "$_" } | Select-String -NotMatch 'Sharing is only|^\s+at |WARNING'
   }
+  if ($Raw) { $extra = '-Dwindow=true -Dlong=40'; Try-It boxed - @('xinput'); exit 0 }
   Read-It free 3.3.3
   foreach ($v in '3.3.3', '3.1.6', '3.2.2', '3.3.1', '3.4.3') { Read-It boxed $v }
   Read-It free 3.3.3

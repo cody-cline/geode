@@ -262,7 +262,7 @@ public class Try {
         ByteBuffer b = org.lwjgl.system.MemoryUtil.memCalloc(64);
         long at = org.lwjgl.system.MemoryUtil.memAddress(b), start = System.nanoTime();
         String last = "";
-        while (System.nanoTime() - start < 6_000_000_000L) {
+        while (System.nanoTime() - start < Long.getLong("long", 6) * 1_000_000_000L) {
             StringBuilder s = new StringBuilder();
             for (int i = 0; i < 4; i++) {
                 int c = org.lwjgl.system.JNI.callPI(i, 0, at, capabilities);

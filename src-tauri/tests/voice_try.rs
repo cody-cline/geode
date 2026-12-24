@@ -21,6 +21,20 @@ async fn main() {
         "server" => Some(Reach::default().write(own).read(libraries)),
         _ => None,
     };
+    // What a game asks Geode to open, as `launch/sandbox_elsewhere.rs` hears it.
+    let asks = std::path::Path::new(own).join("asks");
+    std::fs::write(&asks, "").unwrap();
+    let reach = reach.map(|reach| reach.told("GEODE_OPEN", &asks));
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            let asked = std::fs::read_to_string(&asks).unwrap_or_default();
+            if asked.ends_with('\n') {
+                println!("ASKED {}", asked.trim());
+                let _ = std::fs::write(&asks, "");
+            }
+        }
+    });
     let mut command = sandbox::java(&paths, java.as_ref(), reach).await.unwrap();
     if how == "boxed" {
         let (_, playing) = geode_lib::server::probe::boxed_arg(&paths, "playing").await.unwrap();

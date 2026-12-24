@@ -52,7 +52,7 @@ Everything else is built on these, so read them before anything else.
 | `error.rs` | One `Error` enum (thiserror) and `Result<T>`. Variants carry user-facing sentences, including domain cases like "this Microsoft account does not own Minecraft: Java Edition" and `Cancelled`. |
 | `net.rs` | The shared `reqwest` client, the `Download` builder (URL, hashes, size, label), and `Progress` — the handle that reports stages and increments, and carries the cancel flag (`check_cancelled`). `Progress::silent` reports nowhere, which is what tests use. |
 | `sandbox/` | Running somebody else's program where it reaches only what a `Reach` names. On Linux that is bubblewrap, with Landlock and a seccomp filter for the two things it cannot do: shut out the unix sockets that are in no folder, and forbid making symbolic links. On Windows it is a container like the ones apps from the store run in, made without an administrator by Geode started a second time; on macOS it is `sandbox-exec`. The comment at the top of each file says what it can and cannot keep in. A `Reach` can also say that something in a folder a program may change is only to be read (`fixed`, `fixed_jars`), so what is running cannot change what it is made of. `java` is the way in for a server and for every tool that makes one (BuildTools on Linux only). It also cuts the environment down (`childenv.rs`), and on Windows has the probe tell Java what it may not look up in there. The network is not limited, so whatever listens on this computer's localhost can still be reached, except on Windows, where only a game is let at it (`way_out`). On Linux one thing is taken out of it for a running server: a TCP connection to another device at home, until `allow_home_network` is on (`sandbox/home.rs`). UDP is not, because to Linux a packet to such a device looks like an answer to somebody playing there. |
-| `firewall.rs` | Windows only. Windows asks nobody about a program in a container that wants to be reached from other computers, and lets nobody in. So this has the same program listen outside one for a moment, which it does ask about, and reads in the firewall's rules whether players may come in, for the line in the server's console and on the Share tab. It never changes a rule. A host has nobody to ask, so there it is only the line, and one in its log. |
+| `firewall.rs` | Windows only. Windows asks nobody about a program in a container that wants to be reached from other computers, and lets nobody in. So this has the same program listen outside one for a moment, which it does ask about, and reads in the firewall's rules whether players may come in, for the line in the server's console and on the Share tab. It never changes a rule. A host has nobody to ask, so there it is only the line, and one in its log. About a game it only asks, once its Multiplayer screen is open, which is when Windows asks about one without a sandbox. Without a yes no world on the local network shows up in there, and nobody joins one that is open to LAN. |
 | `events.rs` | The `Events` trait and `EventSink`. The library is meant to emit here rather than to a Tauri handle, "so the same events go to a WebSocket instead" when running headless — see the caveat below. Includes a `Recorder` sink for tests. |
 | `desktop.rs` | The desktop app's `EventSink`: one adapter, and the only part of the crate allowed to know a window exists. Also `ask`, the system dialog a save waits for when it would set a launch command or take a sandbox away. |
 | `deeplink.rs` | Getting a `geode://join` link into the app, whichever of three ways the OS delivers it. Holds the one `#[tauri::command]` that lives outside `commands.rs`, `take_pending_join`. |
@@ -172,10 +172,10 @@ library with no webview in its dependency tree at all.
   strangers.
   `needs_a_yes`, on an instance's settings and on a server's, says what to ask
   before a hook is set or changed, a sandbox is turned off, or the devices at
-  home are opened to what is in one, and the app asks
-  it in a system dialog the window cannot answer (`desktop.rs`). Without a yes
-  nothing in that save is written. `geoded` has no window and does not ask:
-  whoever holds its token may change this. Not working in there: links in chat
+  home are opened to what is in one, and the app asks it in a system dialog the
+  window cannot answer (`desktop.rs`). Without a yes nothing in that save is
+  written. `geoded` has no window and does not ask: whoever holds its token may
+  change this. Not working in there: links in chat
   in 1.12.2 and older, where Java asks the message bus whether there is a
   browser, dragging a file onto the window, an input method that needs the
   message bus, and a `-javaagent` or any other file named by a path outside the
@@ -185,7 +185,7 @@ library with no webview in its dependency tree at all.
   off until somebody turns it on for an instance, because nobody has played for
   long in one: `SANDBOXED_UNLESS_SAID` in `instance/mod.rs` is the line to
   change. The game gets the same folders, and the jars in `mods/` only to read.
-  Five things are arranged differently:
+  Six things are arranged differently:
   - *Skins* are downloaded into the middle of the assets, which every instance
     reads. So a game is told of an assets folder of its own, with links to the
     shared ones and a real `skins` in it.
@@ -200,7 +200,14 @@ library with no webview in its dependency tree at all.
     game, so on one computer nobody hears the other player in one of those.
   - *The mouse* cannot be held by a program in a container on Windows, and a
     game is lent it: `lend_the_mouse` there.
-
+  - *Controllers* are there on Windows only for a program that asks in a newer
+    way than most do. SDL can, and is told to by two variables unless the player
+    set them. GLFW cannot, so the agent answers for it (`Pads` in `agent/`), and
+    only where GLFW has nothing itself. It has what Windows says of an Xbox
+    controller to go by. So there are four at most, no wheels or flight sticks,
+    a PlayStation controller shows as an Xbox one, and its middle button is not
+    there. What Minecraft 1.12.2 and older had for controllers, LWJGL 2's own,
+    finds none.
   - *The microphone* is given to a game on both unless `allow_microphone` is
     `false`. macOS asks the player as well, about Geode, because Geode is what
     started the game: `Info.plist` says what for and `Entitlements.plist` lets it

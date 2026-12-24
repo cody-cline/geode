@@ -1,0 +1,60 @@
+# Temporary: what a mod does of its own accord, in a sandbox and without one.
+$ErrorActionPreference = 'Continue'
+. "$PSScriptRoot\native.ps1"
+Get-Content "$PSScriptRoot\common.ps1" -Raw | Invoke-Expression
+$jdk = (Get-ChildItem env:JAVA_HOME_21* | Select-Object -First 1).Value
+$lib = 'C:\try\lib'
+mkdir $lib, C:\try\own, C:\t\shots -Force | Out-Null
+Copy-Item -Recurse $jdk C:\try\jdk
+$java = 'C:\try\jdk\bin\java.exe'
+foreach ($one in 'lwjgl', 'lwjgl-glfw', 'lwjgl-tinyfd') { foreach ($kind in '', '-natives-windows') {
+  Invoke-WebRequest "https://repo1.maven.org/maven2/org/lwjgl/$one/3.3.3/$one-3.3.3$kind.jar" -OutFile "$lib\$one$kind.jar"
+} }
+Invoke-WebRequest https://libraries.minecraft.net/com/mojang/text2speech/1.17.9/text2speech-1.17.9.jar -OutFile "$lib\text2speech.jar"
+Invoke-WebRequest https://repo1.maven.org/maven2/net/java/dev/jna/jna/5.14.0/jna-5.14.0.jar -OutFile "$lib\jna.jar"
+Invoke-WebRequest https://repo1.maven.org/maven2/org/slf4j/slf4j-api/2.0.9/slf4j-api-2.0.9.jar -OutFile "$lib\slf4j.jar"
+& C:\try\jdk\bin\javac.exe -nowarn -cp "$lib\*" -d $lib "$PSScriptRoot\Holes.java"
+$cp = "$lib;" + ((Get-ChildItem $lib -Filter *.jar).FullName -join ';')
+$exe = 'C:\try\voice_try.exe'
+Copy-Item (Get-ChildItem target\debug -Recurse -Filter voice_try-*.exe | Sort-Object LastWriteTime | Select-Object -Last 1).FullName $exe
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Set-Content C:\try\pick.txt 'to pick'
+# Somebody whose Discord is running, as far as its pipe goes: open to that person and nobody else.
+$discord = Start-Job { while ($true) { $p = New-Object IO.Pipes.NamedPipeServerStream 'discord-ipc-0', 'InOut', 4; $p.WaitForConnection(); $b = New-Object byte[] 8; $n = $p.Read($b, 0, 8); "discord heard $n"; $p.Dispose() } }
+foreach ($how in 'free', 'boxed') {
+  "==== $how"
+  $own = "C:\try\own-$how"; mkdir $own -Force | Out-Null
+  powershell -STA -Command "Set-Clipboard 'from outside'"
+  Set-Content C:\try\lib\args.txt "-cp `"$($cp -replace '\\', '/')`" -Dpick=C:/try/pick.txt Holes"
+  $log = "C:\try\$how.txt"
+  $p = Start-Process $exe -ArgumentList $how, '-', $java, $lib, $own, '@C:\try\lib\args.txt' -PassThru -NoNewWindow -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+  $seen = @{}
+  $from = Get-Date
+  while (-not $p.HasExited -and ((Get-Date) - $from).TotalSeconds -lt 420) {
+    Start-Sleep -Milliseconds 700
+    $text = Get-Content $log -Raw -ErrorAction SilentlyContinue
+    foreach ($word in 'LISTENING', 'COPIED', 'SPEAKING', 'GLFW WAITS', 'DIALOG') {
+      $times = ([regex]::Matches("$text", $word)).Count
+      if ($times -le [int]$seen[$word]) { continue }
+      $seen[$word] = $times
+      switch ($word) {
+        'LISTENING' {
+          Start-Sleep 2
+          foreach ($url in 'http://localhost:25598/own', 'http://localhost:25597/all', 'http://127.0.0.1:25597/all4') { "outside, curl $url`: " + (curl.exe -s -m 8 $url) }
+          $edge = Get-ChildItem 'C:\Program Files*\Microsoft\Edge\Application\msedge.exe' | Select-Object -First 1
+          $e = Start-Process $edge.FullName -ArgumentList '--headless=new', '--disable-gpu', '--no-first-run', '--user-data-dir=C:\try\edge', '--dump-dom', 'http://localhost:25598/edge' -PassThru -RedirectStandardOutput C:\try\edge.txt -RedirectStandardError C:\try\edge.err
+          $e.WaitForExit(20000) | Out-Null; "outside, a browser: " + (Get-Content C:\try\edge.txt -Raw)
+        }
+        'COPIED' { "outside, an image was copied: " + (powershell -STA -Command "Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.Clipboard]::ContainsImage()") }
+        'GLFW WAITS' { "outside, clipboard: " + (powershell -STA -Command "Get-Clipboard") }
+        'DIALOG' { Start-Sleep 3; Shot "$how-dialog-$times"; Get-Process | Where-Object MainWindowTitle | ForEach-Object { "    window: $($_.Name) $($_.MainWindowTitle)" }; [Windows.Forms.SendKeys]::SendWait('{ENTER}') }
+      }
+    }
+  }
+  if (-not $p.HasExited) { "still running, stopped"; Shot "$how-stuck"; Stop-Process -Id $p.Id -Force }
+  Get-Content $log, "$log.err" | Select-String -NotMatch 'Sharing is only'
+  "discord: $(Receive-Job $discord)"
+  Get-Process explorer, rundll32, cmd -ErrorAction SilentlyContinue | ForEach-Object { "    runs: $($_.Name) $($_.MainWindowTitle)" }
+}
+Stop-Job $discord
+exit 0

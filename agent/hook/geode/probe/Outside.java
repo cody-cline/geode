@@ -54,13 +54,16 @@ public final class Outside {
                 && "url.dll,FileProtocolHandler".equals(command.get(1))) {
             return command.get(last);
         }
-        if (last == 1 && ("open".equals(program) || "/usr/bin/open".equals(program))) {
+        // With something before it, it shows a file in its folder.
+        if (last > 0 && ("open".equals(program) || "/usr/bin/open".equals(program))) {
             return command.get(last);
         }
         // How 1.12.2 and older open one of the game's folders on Windows, and
-        // nothing else. Asking for nothing gets the folder they are all in.
-        if (last > 2 && "cmd.exe".equals(program) && "start".equals(command.get(2))) {
-            return "";
+        // how mods show a file there. It is written in more than one way, and
+        // asking for nothing gets the folder they are all in.
+        if (last > 2 && "cmd.exe".equals(program) && "start".equals(command.get(2))
+                || last > 0 && program.matches("(?i)explorer(\\.exe)?")) {
+            return command.get(last).startsWith("http") ? command.get(last) : "";
         }
         return null;
     }
@@ -104,14 +107,34 @@ public final class Outside {
         }
     }
 
-    /** Where to connect to instead, when this is an address of this computer. */
+    /**
+     * Where to connect to instead, when this is an address of this computer.
+     * What is open in this game itself is reached without going outside.
+     */
     public static SocketAddress reached(SocketAddress asked) {
         try {
-            return System.getenv("GEODE_LOCALHOST") != null && asked instanceof InetSocketAddress
-                    && isHere(((InetSocketAddress) asked).getAddress())
-                    ? through(1, (InetSocketAddress) asked) : asked;
+            if (System.getenv("GEODE_LOCALHOST") == null || !(asked instanceof InetSocketAddress)
+                    || !isHere(((InetSocketAddress) asked).getAddress())) {
+                return asked;
+            }
+            int port = ((InetSocketAddress) asked).getPort();
+            int where = ask(through(3, (InetSocketAddress) asked));
+            return where == 1 ? new InetSocketAddress("127.0.0.2", port)
+                    : where == 2 ? asked : through(1, (InetSocketAddress) asked);
         } catch (Throwable t) {
             return asked;
+        }
+    }
+
+    /** What is answered at once at this address, or -1. */
+    private static int ask(SocketAddress at) throws Exception {
+        Socket ask = new Socket();
+        try {
+            ask.connect(at, 2000);
+            ask.setSoTimeout(2000);
+            return ask.getInputStream().read();
+        } finally {
+            ask.close();
         }
     }
 
@@ -162,14 +185,7 @@ public final class Outside {
             way = asked;
             if (((InetSocketAddress) asked).getPort() < 49152 && isHere(to)) {
                 way = through(2, (InetSocketAddress) asked);
-                Socket ask = new Socket();
-                try {
-                    ask.connect(way, 2000);
-                    ask.setSoTimeout(2000);
-                    ask.getInputStream().read();
-                } finally {
-                    ask.close();
-                }
+                ask(way);
                 ASKED.put(way, asked);
                 WAYS.put(way, way);
             }

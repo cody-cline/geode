@@ -102,7 +102,57 @@ jobs:
           restore-keys: voicetry-${{ runner.os }}-${{ runner.arch }}-
       - run: cargo test --no-default-features --test voice_try --no-run
       - shell: pwsh
-        run: ..\.github\try\devices.ps1 -Every
+        run: ..\.github\try\devices.ps1 -Every -Raw
+  holes:
+    if: contains(github.event.head_commit.message, '[holes]')
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            src-tauri/target
+          key: voicetry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: voicetry-${{ runner.os }}-${{ runner.arch }}-
+      - run: cargo test --no-default-features --test voice_try --test sandbox --no-run
+      - uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925
+        continue-on-error: true
+      - name: no way out
+        if: ${{ !cancelled() }}
+        run: cargo test --no-default-features --test sandbox -- --test-threads=1 --nocapture
+      - name: holes
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: ..\.github\try\holes.ps1
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: holes-shots, path: 'C:\t\shots', retention-days: 3 }
+  macholes:
+    if: contains(github.event.head_commit.message, '[macholes]')
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            src-tauri/target
+          key: voicetry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: voicetry-${{ runner.os }}-${{ runner.arch }}-
+      - run: cargo test --no-default-features --test voice_try --no-run
+      - run: ../.github/try/holes.sh
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: macholes-shots, path: /tmp/try/shots, retention-days: 3 }
   lan:
     if: contains(github.event.head_commit.message, '[lan]')
     runs-on: windows-2025

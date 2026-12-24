@@ -196,18 +196,19 @@ pub fn end(helper: u32) -> bool {
     }
 }
 
-/// The ports that players on other computers can join at in the job of the
-/// helper that is process `helper`.
-pub fn joined_at(helper: u32) -> Vec<u16> {
+/// Whether the game that the helper with this process id holds listens to other
+/// computers.
+pub fn listens(helper: u32) -> bool {
     // SAFETY: a string that ends in a NUL, and a handle that is closed again.
     let job = unsafe {
         let job = OpenJobObjectW(JOB_OBJECT_QUERY, 0, wide(job_name(helper)).as_ptr());
         if job.is_null() {
-            return Vec::new();
+            return false;
         }
         OwnedHandle::from_raw_handle(job)
     };
-    listening(&job).into_iter().filter(|(talk, _)| *talk == Talk::Connections).map(|(_, port)| port).collect()
+    // One is the way out, which every game has.
+    listening(&job).iter().filter(|(_, at, _)| *at == At::Everywhere).count() > 1
 }
 
 fn job_name(helper: u32) -> String {
@@ -482,6 +483,16 @@ fn wait(
     }
 }
 
+/// Which addresses something inside has a port open on.
+#[derive(Clone, Copy, PartialEq)]
+enum At {
+    Everywhere = 1,
+    ThisComputer,
+}
+
+/// `127.0.0.1`, as Windows has it in its lists.
+const HERE: u32 = u32::from_ne_bytes([127, 0, 0, 1]);
+
 /// The two ways there are to talk to a port.
 #[derive(Clone, Copy, PartialEq)]
 enum Talk {
@@ -499,13 +510,15 @@ enum Talk {
 /// comes through here comes from this computer whatever the program thinks,
 /// and there it would be everybody a server is asked to ban.
 fn doors(order: &Order, container: PSID, job: &OwnedHandle, open: &mut Vec<(Talk, u16)>) {
-    for (talk, port) in listening(job) {
+    for (talk, at, port) in listening(job) {
         if open.contains(&(talk, port)) || open.len() == 16 {
             continue;
         }
         // Not when the program said nobody else may have the port, which Java
-        // does unless it is told not to.
-        let at = ("127.0.0.1", port);
+        // does unless it is told not to. One that is open for this computer
+        // alone has the usual address for itself, and a browser that is sent to
+        // `localhost` tries the other one first.
+        let at = (if at == At::Everywhere { "127.0.0.1" } else { "::1" }, port);
         let (role, socket) = match talk {
             Talk::Connections => (RELAY, TcpListener::bind(at).map(OwnedSocket::from)),
             Talk::Datagrams => (RELAY_DATAGRAMS, UdpSocket::bind(at).map(OwnedSocket::from)),
@@ -546,13 +559,16 @@ fn hand_over(
 /// The game says which port by the address it uses, because it can say nothing
 /// else before a connection is made: `127.1.99.221` is port 25565. Connecting
 /// to `127.2.99.221` is asking for the way to send datagrams there, and once
-/// that is answered they go to the same address and port. See `Outside` in
-/// `agent/`, which does all of that for it.
+/// that is answered they go to the same address and port. And `127.3.99.221`
+/// answers with one byte whether that port is one of the game's own: a mod that
+/// lets friends join puts one there for the game to connect to, and nothing out
+/// here could. See `Outside` in `agent/`, which does all of that for it.
 fn way_out(order: &Order, container: PSID, job: &OwnedHandle) -> Result<u16> {
     let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let inside = listener.local_addr()?;
     hand_over(order, container, job, WAY_OUT, &listener.into(), port)?;
+    let job = job.try_clone()?;
     std::thread::spawn(move || {
         while let Ok(mut waiting) = TcpStream::connect(inside) {
             let mut asked = [0; 3];
@@ -563,6 +579,12 @@ fn way_out(order: &Order, container: PSID, job: &OwnedHandle) -> Result<u16> {
             let port = u16::from_be_bytes(port);
             // Those below are Windows' own, and never a Minecraft server.
             if port < 1024 {
+                continue;
+            }
+            if talk == WHERE {
+                let its = |&(talk, _, its): &(Talk, At, u16)| talk == Talk::Connections && its == port;
+                let at = listening(&job).into_iter().find(its).map(|(_, at, _)| at);
+                let _ = waiting.write_all(&[at.map_or(0, |at| at as u8)]);
                 continue;
             }
             std::thread::spawn(move || match talk {
@@ -577,6 +599,7 @@ fn way_out(order: &Order, container: PSID, job: &OwnedHandle) -> Result<u16> {
 /// The second number of the address a game uses, for each way to talk.
 const CONNECTIONS: u8 = 1;
 const DATAGRAMS: u8 = 2;
+const WHERE: u8 = 3;
 
 /// The other end of [`way_out`], in the container.
 fn way_out_inside(args: impl Iterator<Item = OsString>) -> ! {
@@ -587,7 +610,7 @@ fn way_out_inside(args: impl Iterator<Item = OsString>) -> ! {
         let Ok(SocketAddr::V4(asked)) = game.local_addr() else { continue };
         let [127, begin @ ..] = asked.ip().octets() else { continue };
         match begin[0] {
-            CONNECTIONS => {
+            CONNECTIONS | WHERE => {
                 let Ok((mut outside, _)) = waiting.accept() else { break };
                 std::thread::spawn(move || {
                     outside.write_all(&begin)?;
@@ -607,8 +630,8 @@ fn way_out_inside(args: impl Iterator<Item = OsString>) -> ! {
     std::process::exit(0)
 }
 
-/// The ports that something in `job` answers on for every address there is.
-fn listening(job: &OwnedHandle) -> Vec<(Talk, u16)> {
+/// The ports that something in `job` answers on.
+fn listening(job: &OwnedHandle) -> Vec<(Talk, At, u16)> {
     let mut ports = Vec::new();
     // Both kinds of address, by the number Windows has for each, how long an
     // entry is, and where in it the address, the port and the program are.
@@ -642,8 +665,13 @@ fn listening(job: &OwnedHandle) -> Vec<(Talk, u16)> {
             if talk == Talk::Datagrams && port >= 49152 {
                 continue;
             }
-            if entry[address.clone()].iter().all(|&part| part == 0) && is_in(job, entry[program]) {
-                ports.push((talk, port));
+            let at = match entry[address.clone()] {
+                [0] | [0, 0, 0, 0] => At::Everywhere,
+                [HERE] | [0, 0, 0xffff_0000, HERE] if talk == Talk::Connections => At::ThisComputer,
+                _ => continue,
+            };
+            if is_in(job, entry[program]) {
+                ports.push((talk, at, port));
             }
         }
     }
@@ -668,9 +696,13 @@ fn is_in(job: &OwnedHandle, program: u32) -> bool {
 /// has the same one open in here, until the job ends.
 fn relay(args: impl Iterator<Item = OsString>) -> ! {
     let (listener, port) = handed(args);
-    for outside in TcpListener::from(listener).incoming().flatten() {
-        // By an address of this computer that nothing outside has open.
-        std::thread::spawn(move || pass_both(outside, TcpStream::connect(("127.0.0.2", port))?));
+    let listener = TcpListener::from(listener);
+    // For one that is open everywhere by an address of this computer that
+    // nothing outside has open. See `doors` for the other kind.
+    let everywhere = listener.local_addr().is_ok_and(|at| at.is_ipv4());
+    let at = if everywhere { "127.0.0.2" } else { "127.0.0.1" };
+    for outside in listener.incoming().flatten() {
+        std::thread::spawn(move || pass_both(outside, TcpStream::connect((at, port))?));
     }
     std::process::exit(0)
 }
