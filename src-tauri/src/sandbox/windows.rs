@@ -321,6 +321,10 @@ fn start(
     let mut capabilities = capabilities(CAPABILITIES)?;
     if order.plays {
         capabilities.extend(self::capabilities([HOLDS_THE_MOUSE])?);
+        // TEMPORARY
+        for name in std::env::var("GEODE_TRY_CAPS").unwrap_or_default().split(',').filter(|it| !it.is_empty()) {
+            capabilities.extend(self::capabilities([name])?);
+        }
     }
     let security = SECURITY_CAPABILITIES {
         AppContainerSid: container,
