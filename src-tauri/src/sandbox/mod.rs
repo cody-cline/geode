@@ -12,7 +12,7 @@
 
 use std::path::{Path, PathBuf};
 
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 
 use crate::error::{Error, Result};
 
@@ -22,6 +22,7 @@ pub struct Reach {
     read: Vec<PathBuf>,
     write: Vec<PathBuf>,
     outlives_geode: bool,
+    #[cfg(target_os = "linux")]
     no_sockets: bool,
     makes_its_own: bool,
     #[cfg(target_os = "linux")]
@@ -109,11 +110,26 @@ pub async fn java(java: &Path, reach: Option<Reach>) -> Result<Command> {
         }
         let home = java.parent().and_then(Path::parent).filter(|dir| is_java(dir));
         // No server talks to the desktop, and none of this needs to.
+        #[cfg(target_os = "linux")]
         let reach = Reach { no_sockets: true, ..reach };
         command(java, &reach.read(home.unwrap_or(java)))
     };
     crate::childenv::keep_only_what_java_needs(&mut command);
     Ok(command)
+}
+
+/// Kill what runs inside a sandbox, and leave what stands around it to end by
+/// itself. Then waiting for `child` is waiting for all of it, and a server that
+/// is over no longer holds its port or its world.
+pub fn kill(child: &mut Child) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    if let Some(inside) = child.id().and_then(system::first_inside) {
+        // SAFETY: a signal, to a process that is not gone before the one above
+        // it, which has not been waited for, has seen it go.
+        unsafe { libc::kill(inside, libc::SIGKILL) };
+        return Ok(());
+    }
+    child.start_kill()
 }
 
 /// Whether `dir` is a Java and not only a folder with a `bin` in it. A script

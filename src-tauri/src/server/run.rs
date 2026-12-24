@@ -1258,13 +1258,16 @@ async fn spawn(
         tokio::fs::create_dir_all(folder).await?;
         reach = reach.write(folder);
     }
-    let reach = if server.settings.allow_unsandboxed {
+    let missing = crate::sandbox::unavailable().await;
+    let sandboxed = !server.settings.allow_unsandboxed && missing.is_none();
+    let reach = if sandboxed {
+        Some(reach_through_links(sink, paths, &server.id, reach)?)
+    } else if server.settings.allow_unsandboxed {
         None
-    } else if let Some(why) = crate::sandbox::unavailable().await {
+    } else {
+        let why = missing.unwrap_or_default();
         super::schedule::announce(sink, &server.id, format!("Starting with no sandbox. {why}"));
         Some(reach)
-    } else {
-        Some(reach_through_links(sink, paths, &server.id, reach)?)
     };
     let mut command = crate::sandbox::java(&java, reach).await?;
     command
@@ -1355,7 +1358,11 @@ async fn spawn(
         let status = tokio::select! {
             status = child.wait() => status,
             _ = kill_rx.changed() => {
-                let _ = child.start_kill();
+                let _ = if sandboxed {
+                    crate::sandbox::kill(&mut child)
+                } else {
+                    child.start_kill()
+                };
                 child.wait().await
             }
         };
@@ -1444,7 +1451,10 @@ fn reach_through_links(
                 sink,
                 id,
                 if geodes {
-                    format!("{name} is a link to {at}. Geode keeps its own files there, so this server cannot follow it.")
+                    format!(
+                        "{name} is a link to {at}. Geode keeps its own files there, so this \
+                         server cannot follow it."
+                    )
                 } else {
                     format!("{name} is a link to {at}, so this server can use that too.")
                 },
@@ -1459,7 +1469,10 @@ fn reach_through_links(
                         part => named.push(part),
                     }
                 }
-                reach = reach.write(named);
+                // A link with another link on its way can mean somewhere else
+                // once it is worked out like that, and was not looked at.
+                let same = std::fs::canonicalize(&named).is_ok_and(|at| at == real);
+                reach = reach.write(if same { &named } else { &real });
                 if deeper > 0 && real.is_dir() {
                     folders.push((real, deeper - 1));
                 }
@@ -2112,7 +2125,9 @@ mod tests {
 
         // One that does not exist, which is as far as this can go and start
         // nothing. Then one that does, or that would be the refusal.
-        let reached = attempt("/nonexistent/geode-test-java").await.expect_err("there is no java there");
+        let reached = attempt("/nonexistent/geode-test-java")
+            .await
+            .expect_err("there is no java there");
         assert!(
             reached.to_string().contains("could not start Java"),
             "while Geode is up the start should get all the way to the spawn: {reached}"
