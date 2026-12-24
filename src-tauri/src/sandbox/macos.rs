@@ -154,8 +154,9 @@ pub fn answer_for_itself() -> bool {
     let Some(who) = own(c"responsibility_get_pid_responsible_for_pid") else { return false };
     let Some(not_mine) = own(c"responsibility_spawnattrs_setdisclaim") else { return false };
     // SAFETY: what they have been since there have been any.
-    let (who, not_mine): (WhoAnswersFor, NotMine) =
-        unsafe { (std::mem::transmute(who), std::mem::transmute(not_mine)) };
+    let who = unsafe { std::mem::transmute::<*mut c_void, WhoAnswersFor>(who) };
+    // SAFETY: the same.
+    let not_mine = unsafe { std::mem::transmute::<*mut c_void, NotMine>(not_mine) };
     let me = std::process::id() as libc::pid_t;
     // SAFETY: a number in, a number out.
     if unsafe { who(me) } == me {
