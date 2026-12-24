@@ -1,0 +1,61 @@
+# The world of a server, for the game to have one of its own.
+server vanilla 1.21.1 25590
+stopserver
+run New-Item -ItemType Directory -Force C:\try\geode\instances\try-a\.minecraft\saves | Out-Null; Copy-Item -Recurse (Get-ChildItem C:\try\geode\servers -Recurse -Directory -Filter world | Select-Object -First 1).FullName C:\try\geode\instances\try-a\.minecraft\saves\world; Remove-Item C:\try\geode\instances\try-a\.minecraft\saves\world\session.lock; (Get-ChildItem C:\try\geode\instances\try-a\.minecraft\saves\world).Name -join ' '
+option guiScale:2
+game A vanilla 1.21.1 boxed
+wait A 200 Sound engine started
+sleep 15
+front
+echo nothing has asked yet
+run Get-Content C:\try\common.ps1 -Raw | iex; Shot 1-title; Questions
+click 426 284
+sleep 8
+echo now it has
+windows
+run Get-Content C:\try\common.ps1 -Raw | iex; Shot 2-asked; Questions
+run Get-Content C:\try\scripts\allow.ps1 -Raw | iex
+sleep 3
+run Get-Content C:\try\common.ps1 -Raw | iex; Shot 3-allowed; Questions
+front
+run docker run -d --rm -v C:\try:C:\try mcr.microsoft.com/windows/nanoserver:ltsc2025 C:\try\jdk\bin\java.exe -cp C:\try\lib Lan say 60 $env:NAT
+sleep 25
+run Get-Content C:\try\common.ps1 -Raw | iex; Shot 4-list; Questions
+stop A
+echo the next start, in a world of its own
+option guiScale:2
+arg --quickPlaySingleplayer
+arg world
+game A vanilla 1.21.1 boxed
+wait A 200 joined the game
+sleep 10
+front
+key t
+sleep 1
+type /publish true survival 25591
+key enter
+wait A 20 25591
+sleep 6
+run Get-Content C:\try\common.ps1 -Raw | iex; Shot 5-open; Questions
+windows
+echo from another computer
+run docker run --rm -v C:\try:C:\try mcr.microsoft.com/windows/nanoserver:ltsc2025 C:\try\jdk\bin\java.exe -cp C:\try\lib Lan knock $env:NAT PORT
+bad A
+stop A
+echo the same without a sandbox
+option guiScale:2
+arg --quickPlaySingleplayer
+arg world
+game A vanilla 1.21.1 free
+wait A 200 joined the game
+sleep 10
+front
+key t
+sleep 1
+type /publish true survival 25591
+key enter
+wait A 20 25591
+sleep 6
+run Get-Content C:\try\common.ps1 -Raw | iex; Shot 6-free; Questions
+run docker run --rm -v C:\try:C:\try mcr.microsoft.com/windows/nanoserver:ltsc2025 C:\try\jdk\bin\java.exe -cp C:\try\lib Lan knock $env:NAT PORT
+stop A

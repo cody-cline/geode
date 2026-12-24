@@ -1,5 +1,6 @@
 # Temporary: the real game, by the scripts named, with a sound card and a controller that are not there.
 param([string]$Scripts, [string]$Pads = '')
+$quiet = $Scripts -match 'play'
 $ErrorActionPreference = 'Continue'
 mkdir C:\mesa, C:\mesa7z, C:\shots, C:\out, C:\try -Force | Out-Null
 gh release download 26.3.2 --repo pal1000/mesa-dist-win --pattern mesa3d-26.3.2-release-msvc.7z --dir C:\mesa7z
@@ -12,7 +13,7 @@ $rate = 48000; $n = $rate * 2; $wav = [IO.MemoryStream]::new(); $w = [IO.BinaryW
 $w.Write([Text.Encoding]::ASCII.GetBytes('RIFF')); $w.Write([int](36 + $n * 2)); $w.Write([Text.Encoding]::ASCII.GetBytes('WAVEfmt ')); $w.Write(16); $w.Write([int16]1); $w.Write([int16]1); $w.Write($rate); $w.Write($rate * 2); $w.Write([int16]2); $w.Write([int16]16); $w.Write([Text.Encoding]::ASCII.GetBytes('data')); $w.Write([int]($n * 2))
 for ($i = 0; $i -lt $n; $i++) { $w.Write([int16](12000 * [Math]::Sin($i * 2 * [Math]::PI * 440 / $rate))) }
 [IO.File]::WriteAllBytes('C:\try\tone.wav', $wav.ToArray())
-$tone = Start-Process pwsh -ArgumentList '-Command', "`$p = [System.Media.SoundPlayer]::new('C:\try\tone.wav'); `$p.PlaySync(); while (`$true) { `$p.PlaySync() }" -PassThru -WindowStyle Hidden
+$tone = if (-not $quiet) { Start-Process pwsh -ArgumentList '-Command', "`$p = [System.Media.SoundPlayer]::new('C:\try\tone.wav'); `$p.PlaySync(); while (`$true) { `$p.PlaySync() }" -PassThru -WindowStyle Hidden }
 if ($Pads) {
   mkdir C:\vigem -Force | Out-Null
   gh release download v1.22.0 --repo nefarius/ViGEmBus --pattern ViGEmBus_1.22.0_x64_x86_arm64.exe --dir C:\vigem
@@ -42,6 +43,6 @@ foreach ($one in $Scripts -split ' ') {
   & $exe "C:\try\scripts\$one.txt" "C:\out\$one" 2>&1 | ForEach-Object { "$_" }
 }
 Stop-Job $shots
-Stop-Process -Id $tone.Id -Force -ErrorAction SilentlyContinue
+if ($tone) { Stop-Process -Id $tone.Id -Force -ErrorAction SilentlyContinue }
 if ($Pads) { Stop-Process -Id $pad.Id -Force -ErrorAction SilentlyContinue; Get-Content C:\vigem\pads.err }
 exit 0

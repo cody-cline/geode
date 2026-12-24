@@ -1,0 +1,18 @@
+server vanilla 1.8.9 25590
+option guiScale:2
+join localhost:25590
+game A forge 1.8.9 boxed 
+wait server 300 joined the game
+sleep 12
+play A 1.8.9 links
+bad A
+stop A
+option guiScale:2
+join localhost:25590
+game F forge 1.8.9 free 
+wait server 300 TesterF joined the game
+sleep 12
+play F 1.8.9
+bad F
+stop F
+stopserver

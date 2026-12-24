@@ -1,0 +1,8 @@
+server vanilla 1.21.1 25590
+option guiScale:2
+join localhost:25590
+game A vanilla 1.21.1 boxed
+wait server 200 joined the game
+sleep 8
+play A 1.21.1 links
+run import -window root $OUT/after.png

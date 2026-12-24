@@ -4,7 +4,40 @@ import java.util.*;
 
 /** Temporary: says every two seconds what some static fields of some classes are, when it changes. */
 public class Peek {
+    /** fps:<seconds>: every so often, how many frames a second there were, and how much memory. */
+    static void frames(int every, Instrumentation inst) {
+        Thread t = new Thread("frames") {
+            public void run() {
+                Field fps = null;
+                List<Integer> seen = new ArrayList<>();
+                while (true) {
+                    try { Thread.sleep(1000); } catch (InterruptedException e) { return; }
+                    if (fps == null) for (Class<?> c : inst.getAllLoadedClasses()) {
+                        String n = c.getName();
+                        if (!n.equals("net.minecraft.client.Minecraft") && !n.equals("net.minecraft.class_310")) continue;
+                        for (Field f : c.getDeclaredFields())
+                            if (f.getType() == int.class && (f.getModifiers() & (Modifier.STATIC | Modifier.FINAL)) == Modifier.STATIC) {
+                                f.setAccessible(true); fps = f; System.out.println("frames: from " + f);
+                            }
+                    }
+                    try { if (fps != null) seen.add(fps.getInt(null)); } catch (Throwable e) { }
+                    if (seen.size() < every) continue;
+                    Collections.sort(seen);
+                    java.lang.management.MemoryUsage heap = java.lang.management.ManagementFactory.getMemoryMXBean().getHeapMemoryUsage();
+                    long spent = 0, runs = 0;
+                    for (java.lang.management.GarbageCollectorMXBean g : java.lang.management.ManagementFactory.getGarbageCollectorMXBeans()) { spent += g.getCollectionTime(); runs += g.getCollectionCount(); }
+                    double load = ((com.sun.management.OperatingSystemMXBean) java.lang.management.ManagementFactory.getOperatingSystemMXBean()).getProcessCpuLoad();
+                    System.out.printf("frames: half above %d, worst tenth %d, best %d | heap %d MB | gc %d in %d ms | cpu %.2f | threads %d%n", seen.get(seen.size() / 2), seen.get(seen.size() / 10), seen.get(seen.size() - 1), heap.getUsed() >> 20, runs, spent, load, Thread.activeCount());
+                    seen.clear();
+                }
+            }
+        };
+        t.setDaemon(true);
+        t.start();
+    }
+
     public static void premain(String what, Instrumentation inst) {
+        if (what.startsWith("fps:")) { frames(Integer.parseInt(what.substring(4)), inst); return; }
         Thread t = new Thread("peek") {
             public void run() {
                 Map<String, String> last = new HashMap<>();

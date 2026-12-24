@@ -1,0 +1,13 @@
+server vanilla 1.21.1 25590
+stopserver
+run W=$(ls -d $GEODE_HOME/servers/*/run/world | head -1); S=$GEODE_HOME/instances/try-a/.minecraft/saves; mkdir -p $S; rm -rf $S/world; cp -r $W $S/world; rm -f $S/world/session.lock; ls $S/world
+option guiScale:2
+arg --quickPlaySingleplayer
+arg world
+game A vanilla 1.21.1 boxed
+wait A 100 joined the game
+sleep 8
+front
+key esc
+sleep 1
+run import -window root $OUT/1.png

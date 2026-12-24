@@ -1,0 +1,18 @@
+server neoforge 1.21.1 25590
+option guiScale:2
+join localhost:25590
+game A neoforge 1.21.1 boxed 
+wait server 300 joined the game
+sleep 12
+play A 1.21.1 links
+bad A
+stop A
+option guiScale:2
+join localhost:25590
+game F neoforge 1.21.1 free 
+wait server 300 TesterF joined the game
+sleep 12
+play F 1.21.1
+bad F
+stop F
+stopserver

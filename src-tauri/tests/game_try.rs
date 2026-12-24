@@ -10,6 +10,7 @@
 //!   wait A 300 text | sleep 5 | say <to the server> | count A text | tail A 20
 //!   front | key f11 | type text | click 100 200 | move 60 10 | hold w 3 | rect | windows | shake 20
 //!   run <something for the shell>
+//!   play A 1.21.1 links                     looks, walks, F11, F2, and clicks on links; says PASS or FAIL
 //!   stop A | stopserver | echo text
 
 use std::collections::BTreeMap;
@@ -92,6 +93,7 @@ async fn main() {
     let servers = ServerRegistry::default();
     let mut server_id = String::new();
     let mut next = Next::default();
+    let mut verdicts: Vec<String> = Vec::new();
     let from = Instant::now();
     for line in script.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')) {
         println!("[{:6.1}] {line}", from.elapsed().as_secs_f32());
@@ -127,11 +129,12 @@ async fn main() {
                 server.save(&paths).await.unwrap();
                 let run = paths.server_run(&server.id);
                 let props = [
-                    "motd=try", "level-type=minecraft\\:flat", "online-mode=false", "white-list=false",
+                    "motd=try", "online-mode=false", "white-list=false",
                     "difficulty=peaceful", "gamemode=creative", "spawn-protection=0", "enforce-secure-profile=false",
                     "generate-structures=false",
                 ];
-                let props = props.into_iter().map(String::from).chain(next.props).collect::<Vec<_>>().join("\n");
+                let flat = if version_key(words[1]) < (1, 16, 0) { "level-type=FLAT" } else { "level-type=minecraft\\:flat" };
+                let props = [flat].into_iter().chain(props).map(String::from).chain(next.props).collect::<Vec<_>>().join("\n");
                 std::fs::write(run.join("server.properties"), format!("server-port={}\n{props}\n", words[2])).unwrap();
                 for one in &words[3..] {
                     a_mod(&client, &beside, one, words[0], words[1], &run.join("mods")).await;
@@ -275,6 +278,25 @@ async fn main() {
                 }
                 println!("         stopped {} after {:.1?}", !servers.is_running(&server_id), began.elapsed());
             }
+            // About, for so many seconds: to a new place now and then, looking and walking.
+            "roam" => {
+                let till = Instant::now() + Duration::from_secs(words[1].parse().unwrap());
+                let mut leg = 0;
+                while Instant::now() < till && games[words[0]].0.is_running(&games[words[0]].1) {
+                    if leg % 6 == 0 {
+                        servers.send(&server_id, &format!("execute as Tester{} run tp @s {} ~ {}", words[0], (leg / 6) * 40, (leg / 6) % 5 * 40));
+                    }
+                    leg += 1;
+                    hands::key("w", Some(true));
+                    for _ in 0..20 {
+                        hands::shift(15, 0);
+                        tokio::time::sleep(Duration::from_millis(400)).await;
+                    }
+                    hands::key("w", Some(false));
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+                println!("         roamed, running {}", games[words[0]].0.is_running(&games[words[0]].1));
+            }
             "shake" => {
                 let till = Instant::now() + Duration::from_secs(rest.parse().unwrap());
                 while Instant::now() < till {
@@ -294,6 +316,162 @@ async fn main() {
             "move" => hands::shift(words[0].parse().unwrap(), words[1].parse().unwrap()),
             "rect" => println!("         {}", hands::rect()),
             "windows" => println!("         {}", hands::windows().join(" | ")),
+            // What a person would try with the game in front of them. With "links" it
+            // opens a page and a folder outside as well.
+            "play" => {
+                let (name, version) = (words[0], words[1]);
+                let said = said.clone();
+                let mut told = |what: &str, well: bool| {
+                    let line = format!("{} {name}: {what}", if well { "PASS" } else { "FAIL" });
+                    println!("         {line}");
+                    verdicts.push(line);
+                };
+                let nap = |secs: f32| tokio::time::sleep(Duration::from_secs_f32(secs));
+                let player = format!("Tester{name}");
+                let old = version_key(version) < (1, 13, 0);
+                let ask = async |what: String| {
+                    let had = said["server"].lines.lock().unwrap().len();
+                    servers.send(&server_id, &what);
+                    for _ in 0..30 {
+                        nap(0.1).await;
+                        if let Some(line) = said["server"].lines.lock().unwrap().iter().skip(had).find(|line| line.contains(&player)) {
+                            return line.clone();
+                        }
+                    }
+                    String::new()
+                };
+                let numbers = |line: &str, after: &str| -> Vec<f64> {
+                    let from = line.rfind(after).map_or(line.len(), |at| at + after.len());
+                    line[from..].split(|c: char| !(c.is_ascii_digit() || "-.E".contains(c))).filter_map(|n| n.parse().ok()).collect()
+                };
+                let place = async || match old {
+                    true => numbers(&ask(format!("tp {player} ~ ~ ~")).await, " to "),
+                    false => numbers(&ask(format!("data get entity {player} Pos")).await, "data: "),
+                };
+                // Which way they look, and in 1.12.2 which way they walk.
+                let way = async || {
+                    if !old {
+                        return numbers(&ask(format!("data get entity {player} Rotation")).await, "data: ").first().copied().unwrap_or(f64::NAN);
+                    }
+                    let from = place().await;
+                    hands::key("w", Some(true));
+                    nap(0.7).await;
+                    hands::key("w", Some(false));
+                    nap(0.5).await;
+                    let to = place().await;
+                    match (&from[..], &to[..]) {
+                        ([x, _, z], [u, _, v]) if x != u || z != v => (v - z).atan2(u - x).to_degrees(),
+                        _ => f64::NAN,
+                    }
+                };
+                let turned = |a: f64, b: f64| ((a - b).abs() % 360.0) > 4.0;
+                println!("         {}", hands::front());
+                nap(1.0).await;
+                let first = way().await;
+                for _ in 0..10 { hands::shift(30, 0); nap(0.03).await; }
+                nap(0.5).await;
+                let second = way().await;
+                println!("         looks {first} then {second}");
+                told("the mouse turns the player", turned(first, second));
+                hands::key("esc", None);
+                nap(1.0).await;
+                for _ in 0..10 { hands::shift(30, 5); nap(0.03).await; }
+                nap(0.3).await;
+                hands::key("esc", None);
+                nap(1.0).await;
+                let third = way().await;
+                for _ in 0..10 { hands::shift(30, 0); nap(0.03).await; }
+                nap(0.5).await;
+                let fourth = way().await;
+                println!("         looks {third} then {fourth}");
+                told("it is left alone in the menu", !turned(second, third));
+                told("it turns the player again after the menu", turned(third, fourth));
+                let from = place().await;
+                hands::key("w", Some(true));
+                nap(1.5).await;
+                hands::key("w", Some(false));
+                nap(0.5).await;
+                let to = place().await;
+                println!("         walked {from:.1?} to {to:.1?}");
+                told("W walks", from.len() == 3 && to.len() == 3 && (from[0] - to[0]).hypot(from[2] - to[2]) > 1.0);
+                // How loud it is outside, before something roars in the game and while it does.
+                let loud = async || {
+                    let (shell, with) = if cfg!(windows) { ("powershell.exe", "-Command") } else { ("bash", "-c") };
+                    let how = std::env::var("GEODE_TRY_LOUD").unwrap_or_else(|_| {
+                        format!("powershell -NoProfile -ExecutionPolicy Bypass -File '{}'", beside.join("heard.ps1").display())
+                    });
+                    let done = tokio::process::Command::new(shell).args([with, &how]).output().await.unwrap();
+                    let text = String::from_utf8_lossy(&done.stdout).trim().to_string();
+                    println!("         {}", text.lines().take(2).collect::<Vec<_>>().join("; "));
+                    let after = text.split("loudest ").nth(1).unwrap_or("");
+                    after.split_whitespace().next().and_then(|n| n.parse::<f32>().ok()).unwrap_or(-9.0)
+                };
+                servers.send(&server_id, &format!("stopsound {player}"));
+                let quiet = loud().await;
+                let roar = async {
+                    for _ in 0..24 {
+                        servers.send(&server_id, &format!("playsound minecraft:entity.{} master {player} ~ ~ ~ 10", if old { "enderdragon.growl" } else { "ender_dragon.growl" }));
+                        nap(0.5).await;
+                    }
+                };
+                let (_, roaring) = tokio::join!(roar, loud());
+                println!("         {quiet} while it is quiet, {roaring} while a dragon roars");
+                told("sound comes out", roaring > 0.01);
+                let size = hands::rect();
+                hands::key("f11", None);
+                nap(4.0).await;
+                let full = hands::rect();
+                hands::key("f11", None);
+                nap(4.0).await;
+                let back = hands::rect();
+                println!("         {size} | {full} | {back}");
+                told("F11 and back", size != full && size.split("size").nth(1) == back.split("size").nth(1));
+                println!("         {}", hands::front());
+                nap(1.0).await;
+                hands::key("f2", None);
+                nap(3.0).await;
+                let shots = paths.game_dir(&games[name].1).join("screenshots");
+                told("F2 makes a screenshot", std::fs::read_dir(&shots).is_ok_and(|all| all.count() > 0));
+                if words.get(2) == Some(&"links") {
+                    let open = async |verdict: &str, x: i32, yes: bool, titles: &[&str]| {
+                        let before = hands::windows();
+                        hands::key("t", None);
+                        nap(1.2).await;
+                        // The newest line of the chat, from the bottom of a window as it opens.
+                        hands::click(x, if cfg!(target_os = "macos") { 389 + 28 } else { 389 });
+                        nap(1.5).await;
+                        if yes {
+                            hands::click(216, 292);
+                        }
+                        let mut new = Vec::new();
+                        for _ in 0..40 {
+                            nap(0.5).await;
+                            new = hands::windows().into_iter().filter(|one| !before.contains(one)).collect();
+                            if new.iter().any(|one| titles.iter().any(|title| one.contains(title))) {
+                                break;
+                            }
+                        }
+                        println!("         new windows: {}", new.join(" | "));
+                        let well = new.iter().any(|one| titles.iter().any(|title| one.contains(title)));
+                        hands::close(titles);
+                        nap(1.0).await;
+                        println!("         {}", hands::front());
+                        nap(0.5).await;
+                        (verdict.to_string(), well)
+                    };
+                    let (what, well) = open("a click on the screenshot's name opens its folder", 290, false, &[".minecraft", "minecraft", "screenshots"]).await;
+                    told(&what, well);
+                    let new = version_key(version) >= (1, 21, 5);
+                    let page = r#""action":"open_url""#;
+                    servers.send(&server_id, &match new {
+                        true => format!(r#"tellraw @a {{"text":"LINKLINKLINKLINKLINKLINKLINK","click_event":{{{page},"url":"https://example.com/"}}}}"#),
+                        false => format!(r#"tellraw @a {{"text":"LINKLINKLINKLINKLINKLINKLINK","clickEvent":{{{page},"value":"https://example.com/"}}}}"#),
+                    });
+                    nap(1.0).await;
+                    let (what, well) = open("a link in chat opens the browser", 60, true, &["Example Domain", "example.com"]).await;
+                    told(&what, well);
+                }
+            }
             "run" => {
                 let (shell, with) = if cfg!(windows) { ("pwsh", "-Command") } else { ("bash", "-c") };
                 let done = tokio::process::Command::new(shell).args([with, rest]).env("OUT", &out).output().await.unwrap();
@@ -312,7 +490,14 @@ async fn main() {
     while games.values().any(|(registry, id)| registry.is_running(id)) && began.elapsed().as_secs() < 30 {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    verdicts.iter().for_each(|line| println!("{line}"));
     println!("[{:6.1}] over", from.elapsed().as_secs_f32());
+}
+
+fn version_key(version: &str) -> (u32, u32, u32) {
+    let mut parts = version.split('.').map(|part| part.parse().unwrap_or(0));
+    let mut next = || parts.next().unwrap_or(0);
+    (next(), next(), next())
 }
 
 /// A mod by its name on Modrinth, or a file beside the script.
@@ -358,9 +543,13 @@ mod hands {
     pub fn rect() -> String {
         xdotool(&["getwindowgeometry", &window()]).replace('\n', " ")
     }
+    pub fn close(_: &[&str]) {}
     pub fn windows() -> Vec<String> {
         let all = xdotool(&["search", "--onlyvisible", "--name", "."]);
-        all.lines().map(|it| xdotool(&["getwindowname", it])).collect()
+        // What would have been opened is written down there instead.
+        let opened = std::env::var("GEODE_TRY_OPENED").ok().and_then(|at| std::fs::read_to_string(at).ok()).unwrap_or_default();
+        let opened = opened.lines().enumerate().map(|(nth, line)| format!("{nth} {line}"));
+        all.lines().map(|it| xdotool(&["getwindowname", it])).chain(opened).collect()
     }
     pub fn key(name: &str, down: Option<bool>) {
         let name = match name {
@@ -410,6 +599,14 @@ mod hands {
     }
     pub fn windows() -> Vec<String> {
         all().into_iter().map(|(_, name)| name).collect()
+    }
+    /// Only the folder windows: a browser may be somebody's own, with more in it.
+    pub fn close(titles: &[&str]) {
+        for (it, name) in all() {
+            if name.contains("Explorer") && titles.iter().any(|title| name.contains(title)) {
+                unsafe { PostMessageW(it, WM_CLOSE, 0, 0) };
+            }
+        }
     }
     pub fn front() -> String {
         let it = window();
@@ -543,6 +740,7 @@ mod hands {
         let screen = unsafe { CGDisplayBounds(CGMainDisplayID()) };
         format!("{} on a screen of {}x{}", script(&format!("{JAVA} to get {{position, size, name, frontmost}} of window 1")), screen.size.x, screen.size.y)
     }
+    pub fn close(_: &[&str]) {}
     pub fn windows() -> Vec<String> {
         vec![script("tell application \"System Events\" to get name of windows of (processes whose visible is true)")]
     }
