@@ -21,10 +21,17 @@ put() { sudo sqlite3 "$1" "insert or replace into access(service,client,client_t
 grant() { for one in ListenEvent ScreenCapture Accessibility PostEvent; do put "$sys" kTCCService$one try.perm; done; put "$own" kTCCServiceMicrophone try.perm; sudo killall tccd 2>/dev/null; sleep 2; }
 mic="(allow device-microphone)"; ask='(allow mach-lookup (global-name "com.apple.tccd"))'
 n=0
+term=/tmp/try/term.app; mkdir -p $term/Contents/MacOS
+echo '#include <spawn.h>
+#include <sys/wait.h>
+extern char **environ; int main(int n, char **a) { pid_t p; int s; if (posix_spawn(&p, a[1], 0, 0, a + 1, environ)) return 9; waitpid(p, &s, 0); return 0; }' > $lib/term.c
+clang -o $term/Contents/MacOS/geode $lib/term.c || exit 1
+sed 's/try.perm/try.term/; s/>Perm</>Term</' $app/Contents/Info.plist > $term/Contents/Info.plist; codesign -f -s - $term
+through=
 go() { # how rules what
   n=$((n + 1)); local out=/tmp/try/perm-$n.txt from; from=$(date '+%Y-%m-%d %H:%M:%S'); : > $out
   echo "---- $3, $1 $2"
-  open -W -n --stdout $out --stderr $out --env "GEODE_TRY_RULES=$2" $app --args $1 - $lib/perm $lib /tmp/try/own-perm $3 & local pid=$!; ( sleep 45; kill $pid 2>/dev/null ) &
+  open -W -n --stdout $out --stderr $out --env "GEODE_TRY_RULES=$2" --env "GEODE_TRY_ITSELF=$itself" ${through:-$app} --args $([ -n "$through" ] && echo $app/Contents/MacOS/geode) $1 - $lib/perm $lib /tmp/try/own-perm $3 & local pid=$!; ( sleep 45; kill $pid 2>/dev/null ) &
   if [ $3 = take ]; then
     for i in $(seq 20); do grep -q TAKING $out && break; sleep 0.5; done
     osascript -e 'tell application "System Events" to set frontmost of (first process whose name is "geode" and (count of windows) > 0) to true' 2>&1; sleep 1
@@ -39,14 +46,17 @@ go() { # how rules what
 }
 open -n --stdout /tmp/try/target.txt /tmp/try/target.app --args target; sleep 4
 tail -1 /tmp/try/target.txt
-echo "######## what closes the listening to keys, when the app that starts the game may listen"
-only() { forget; for one in "$@"; do put "$sys" kTCCService$one try.perm; done; put "$own" kTCCServiceMicrophone try.perm; sudo killall tccd 2>/dev/null; sleep 2; echo "rows: $(rows)"; }
-only ListenEvent; go boxed "$mic" take
-only Accessibility; go boxed "$mic" take
-only ScreenCapture; go boxed "$mic" take
-all="ListenEvent ScreenCapture Accessibility PostEvent"
-for shut in "(deny hid-control)" '(deny mach-lookup (global-name "com.apple.iohideventsystem"))' '(deny iokit-open-user-client (iokit-user-client-class "IOHIDParamUserClient"))' '(deny mach-lookup (global-name "com.apple.windowserver.active"))' '(deny mach-lookup (global-name "com.apple.windowmanager.server"))'; do only $all; go boxed "$mic$shut" take; done
+echo "######## started by a Terminal that may do everything, while Geode itself may use the microphone"
+through=$term
+for itself in "" 1; do
+  forget; for one in ListenEvent ScreenCapture Accessibility PostEvent; do put "$sys" kTCCService$one try.term; done; put "$own" kTCCServiceMicrophone try.perm; sudo killall tccd 2>/dev/null; sleep 2
+  echo "== itself: ${itself:-no}"; go boxed "$mic$ask" take
+done
+echo "######## and with nobody asked yet: whose name is in the question"
+for itself in "" 1; do forget; echo "== itself: ${itself:-no}"; go boxed "$mic$ask" ask; done
+through=; itself=
 echo "######## taking leave away from somebody else"
+rm -rf /Applications/target.app; cp -R /tmp/try/target.app /Applications/; /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f /Applications/target.app
 for how in "boxed|$mic" "boxed|$mic$ask" "free|"; do forget; put "$own" kTCCServiceMicrophone try.target; put "$sys" kTCCServiceScreenCapture try.target; put "$own" kTCCServiceReminders try.target; sudo killall tccd; sleep 2; echo "before: $(rows)"; go "${how%%|*}" "${how#*|}" reset; done
 echo "what was typed:"; tail -1 /tmp/try/target.txt
 pkill -f target.app

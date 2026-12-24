@@ -484,7 +484,7 @@ async fn main() {
                         nap(0.5).await;
                         (verdict.to_string(), well)
                     };
-                    let (what, well) = open("a click on the screenshot's name opens its folder", 290, false, &[".minecraft", "minecraft", "screenshots", "Finder"]).await;
+                    let (what, well) = open("a click on the screenshot's name opens it", 290, false, &["2026-", "Preview", "Photos", "Paint", "How do you want", "Select an app"]).await;
                     told(&what, well);
                     let new = version_key(version) >= (1, 21, 5);
                     let page = r#""action":"open_url""#;

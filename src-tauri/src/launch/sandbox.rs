@@ -20,7 +20,7 @@ use tokio::net::unix::pipe;
 use tokio::process::Command;
 use tokio::task::JoinSet;
 
-use super::boxed::{may_open, BETWEEN_ASKS, UNPACKS};
+use super::boxed::{to_open, Asked, BETWEEN_ASKS, UNPACKS};
 use super::{split_words, LaunchPlan};
 use crate::error::{Context, Error, Result};
 use crate::instance::content::ContentKind;
@@ -241,7 +241,7 @@ pub async fn command(
     let tools = put_tools(paths).await?;
     let reading = listen(&asks)?;
     reach = set(reach.write(&asks), "GEODE_OPEN", asks.as_os_str());
-    beside.spawn(open_what_it_asks(reading, plan.game_dir.clone(), open));
+    beside.spawn(open_what_it_asks(reading, plan.game_dir.clone(), paths.opened(), open));
     // Ours first: the program that opens links, and for a Minecraft that asks
     // the desktop's own library instead, what that library looks through.
     let data = env("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into());
@@ -505,15 +505,23 @@ fn listen(at: &Path) -> Result<pipe::Receiver> {
 }
 
 /// Hand what a game asks for to `open`, for as long as it asks.
-async fn open_what_it_asks(mut asks: pipe::Receiver, game_dir: PathBuf, open: impl Fn(OsString)) {
+async fn open_what_it_asks(
+    mut asks: pipe::Receiver,
+    game_dir: PathBuf,
+    copies: PathBuf,
+    open: impl Fn(OsString),
+) {
     // As much as a pipe takes in one piece, so one ask is one read.
     let mut asked = [0; 4096];
+    let mut before = Asked::default();
     while let Ok(length) = asks.read(&mut asked).await {
         // Cut short is not what was asked for.
         let line = asked[..length].split_inclusive(|byte| *byte == b'\n').next();
         let line = line.and_then(|line| std::str::from_utf8(line).ok()?.strip_suffix('\n'));
-        if let Some(what) = line.and_then(|line| may_open(line, &game_dir)) {
-            open(what);
+        if let Some(line) = line.filter(|_| before.one_more()) {
+            if let Some(what) = to_open(line, &game_dir, &copies).await {
+                open(what);
+            }
         }
         // Or a mod could open a thousand. The rest of what it asked for by now
         // is thrown away, all that a pipe holds, and not kept for later.
@@ -745,7 +753,8 @@ mod tests {
             pipe.unwrap().write_all(what.as_bytes()).unwrap();
         };
         let mut beside = Beside::new();
-        beside.spawn(open_what_it_asks(listen(&at).unwrap(), scratch.paths.root.clone(), move |what| {
+        let copies = scratch.paths.opened();
+        beside.spawn(open_what_it_asks(listen(&at).unwrap(), scratch.paths.root.clone(), copies, move |what| {
             kept.lock().unwrap().push(what.into_string().unwrap())
         }));
         let soon = || tokio::time::sleep(std::time::Duration::from_millis(100));

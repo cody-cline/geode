@@ -45,6 +45,8 @@ fn main() {
         Some("geode-that-dies") => return geode_that_dies(&PathBuf::from(&args[1])),
         _ => {}
     }
+    // A test is started by something that is asked about in its place.
+    assert!(sandbox::answer_for_itself(), "macOS would let it do what its Terminal may");
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         // From another computer, at one that has `GEODE_TEST_STAY` set.
         if args.first().is_some_and(|arg| arg == "ping") {

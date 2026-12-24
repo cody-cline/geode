@@ -11,6 +11,9 @@ async fn main() {
     use geode_lib::paths::Paths;
     use geode_lib::sandbox::{self, Reach};
     sandbox::helper();
+    if std::env::var("GEODE_TRY_ITSELF").is_ok_and(|set| !set.is_empty()) {
+        println!("answers for itself: {}", sandbox::answer_for_itself());
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [how, caps, java, libraries, own, rest @ ..] = &args[..] else { panic!("{args:?}") };
     std::fs::create_dir_all(own).unwrap();

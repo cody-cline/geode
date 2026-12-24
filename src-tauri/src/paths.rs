@@ -240,6 +240,11 @@ impl Paths {
         }
         Ok(self.cache().join("packs").join(name))
     }
+    /// A screenshot that somebody opened from a sandboxed game, copied to where
+    /// the game is not.
+    pub fn opened(&self) -> PathBuf {
+        self.cache().join("opened")
+    }
     pub fn icon_cache(&self) -> PathBuf {
         self.cache().join("icons")
     }

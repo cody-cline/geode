@@ -51,6 +51,7 @@ fn main() {
     geode_lib::sandbox::helper();
     geode_lib::share::host::run_if_asked();
     geode_lib::instance::pack_reader::run_if_asked();
+    geode_lib::sandbox::answer_for_itself();
     workaround_nvidia_wayland();
     geode_lib::run()
 }

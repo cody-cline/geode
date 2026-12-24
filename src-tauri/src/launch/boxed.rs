@@ -1,10 +1,29 @@
 //! What is the same for a game in its sandbox on every system.
 
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// How long after one thing a game asked for until it can ask for another.
-pub const BETWEEN_ASKS: std::time::Duration = std::time::Duration::from_secs(2);
+pub const BETWEEN_ASKS: Duration = Duration::from_secs(2);
+
+/// When a game asked for something. Nobody clicks on twenty links in ten
+/// minutes, and a mod that means to fill the screen with windows gets no more.
+#[derive(Default)]
+pub struct Asked(VecDeque<Instant>);
+
+impl Asked {
+    /// Whether it may have one more now.
+    pub fn one_more(&mut self) -> bool {
+        self.0.retain(|at| at.elapsed() < Duration::from_secs(600));
+        let more = self.0.len() < 20;
+        if more {
+            self.0.push_back(Instant::now());
+        }
+        more
+    }
+}
 
 /// Where Minecraft since 1.19 has the libraries it carries unpacked: in one
 /// folder, where every instance of that version would load them from. In here
@@ -15,8 +34,34 @@ pub const UNPACKS: [&str; 3] = [
     "-Dio.netty.native.workdir=",
 ];
 
-/// What to open for a game that asked for `asked`: a web page, or for anything
-/// in its own `.minecraft`, that folder.
+/// The most a picture may have in it that a game hands out: a few more than the
+/// largest screens. All of it is read at once.
+pub const MOST_DOTS: u64 = 40_000_000;
+
+/// What to open for a game that asked for `asked`: one of its screenshots, as a
+/// picture in `copies`, or else what [`may_open`] says.
+pub async fn to_open(asked: &str, game_dir: &Path, copies: &Path) -> Option<OsString> {
+    let (asked, game_dir) = (asked.to_string(), game_dir.to_path_buf());
+    let copies = copies.to_path_buf();
+    let found = move || {
+        super::screenshot::copy(&asked, &game_dir, &copies).or_else(|| may_open(&asked, &game_dir))
+    };
+    tokio::task::spawn_blocking(found).await.ok()?
+}
+
+/// The file or folder that `asked` names, which is nothing for a page.
+pub fn file_asked(asked: &str) -> Option<PathBuf> {
+    match url::Url::parse(asked) {
+        Ok(url) if url.scheme() == "file" => url.to_file_path().ok(),
+        // `C:` is the start of a path there, and a scheme everywhere else.
+        Ok(url) if cfg!(windows) && url.scheme().len() == 1 => Some(asked.into()),
+        Ok(_) => None,
+        Err(_) => Some(asked.into()),
+    }
+}
+
+/// What to open that is not a picture: a web page, or for anything in its own
+/// `.minecraft`, that folder.
 ///
 /// Never what it named in there. This is opened outside the sandbox, where a
 /// `.desktop`, a `.jar` or a page of its own making would run as the person
@@ -26,9 +71,7 @@ pub const UNPACKS: [&str; 3] = [
 pub fn may_open(asked: &str, game_dir: &Path) -> Option<OsString> {
     let path = match url::Url::parse(asked) {
         Ok(url) if matches!(url.scheme(), "http" | "https") => return Some(url.as_str().into()),
-        Ok(url) if url.scheme() == "file" => url.to_file_path().ok()?,
-        Ok(_) => return None,
-        Err(_) => PathBuf::from(asked),
+        _ => file_asked(asked)?,
     };
     // Both with every link followed, so one that leads out of there is out.
     let own = std::fs::canonicalize(game_dir).ok()?;
@@ -105,5 +148,13 @@ mod tests {
             let what = what.map(|what| what.into_string().unwrap()).unwrap_or("/".into());
             assert!(what.starts_with("http") || Path::new(&what).is_dir() && what.starts_with('/'), "{asked}");
         }
+    }
+
+    #[test]
+    fn a_game_opens_twenty_things_and_then_waits() {
+        let mut asked = Asked::default();
+        assert_eq!((0..100).filter(|_| asked.one_more()).count(), 20);
+        asked.0[0] -= Duration::from_secs(600);
+        assert_eq!((0..100).filter(|_| asked.one_more()).count(), 1);
     }
 }

@@ -443,6 +443,7 @@ public final class Probe {
                         || name.equals("java/awt/Desktop")
                         || name.equals("sun/awt/windows/WClipboard")
                         || name.equals("org/lwjgl/sdl/SDLMisc")
+                        || name.equals("org/lwjgl/opengl/WindowsDisplay")
                         || name.equals("io/netty/channel/socket/nio/NioSocketChannel"))
                         ? sentOutside(bytes) : null;
             } catch (Throwable t) {
@@ -644,6 +645,32 @@ public final class Probe {
                             outside(mv, "sent", "(" + what + ")" + what);
                             super.visitVarInsn(Opcodes.ASTORE, SENDS.get(method));
                         }
+                    }
+
+                    /**
+                     * Minecraft up to 1.12.2 sets the screen to the size it already has
+                     * before it fills it. Windows lets nothing in here do that, and the
+                     * game would end over it.
+                     */
+                    @Override
+                    public void visitMethodInsn(int opcode, String owner, String called,
+                                                String takes, boolean itf) {
+                        if (!called.equals("nSwitchDisplayMode") || !method.startsWith("switch")) {
+                            super.visitMethodInsn(opcode, owner, called, takes, itf);
+                            return;
+                        }
+                        Label from = new Label();
+                        Label to = new Label();
+                        Label refused = new Label();
+                        Label after = new Label();
+                        super.visitTryCatchBlock(from, to, refused, "org/lwjgl/LWJGLException");
+                        super.visitLabel(from);
+                        super.visitMethodInsn(opcode, owner, called, takes, itf);
+                        super.visitLabel(to);
+                        super.visitJumpInsn(Opcodes.GOTO, after);
+                        super.visitLabel(refused);
+                        super.visitInsn(Opcodes.POP);
+                        super.visitLabel(after);
                     }
 
                     @Override

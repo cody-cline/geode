@@ -121,6 +121,61 @@ const PLAYS: &str = r#"
 /// The microphone, which in here is silent without it.
 const RECORDS: &str = "(allow device-microphone)\n";
 
+/// See [`super::answer_for_itself`]. Both of these are Apple's own and in no
+/// header, and browsers and debuggers have called them since 10.14. A macOS
+/// without them leaves things as they were.
+pub fn answer_for_itself() -> bool {
+    use std::ffi::{c_char, c_int, c_void, CStr, CString};
+    use std::os::unix::ffi::OsStringExt;
+
+    /// So that this is tried once, should it ever do nothing.
+    const TRIED: &str = "GEODE_ANSWERS_FOR_ITSELF";
+    type WhoAnswersFor = unsafe extern "C" fn(libc::pid_t) -> libc::pid_t;
+    type NotMine = unsafe extern "C" fn(*mut libc::posix_spawnattr_t, c_int) -> c_int;
+    extern "C" {
+        fn _NSGetEnviron() -> *const *const *mut c_char;
+    }
+
+    let tried = std::env::var_os(TRIED).is_some();
+    std::env::remove_var(TRIED);
+    let own = |name: &CStr| -> Option<*mut c_void> {
+        // SAFETY: a name that ends where it should.
+        let at = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
+        (!at.is_null()).then_some(at)
+    };
+    let Some(who) = own(c"responsibility_get_pid_responsible_for_pid") else { return false };
+    let Some(not_mine) = own(c"responsibility_spawnattrs_setdisclaim") else { return false };
+    // SAFETY: what they have been since there have been any.
+    let (who, not_mine): (WhoAnswersFor, NotMine) =
+        unsafe { (std::mem::transmute(who), std::mem::transmute(not_mine)) };
+    let me = std::process::id() as libc::pid_t;
+    // SAFETY: a number in, a number out.
+    if unsafe { who(me) } == me {
+        return true;
+    }
+    let args: Option<Vec<_>> =
+        std::env::args_os().map(|arg| CString::new(arg.into_vec()).ok()).collect();
+    let program = std::env::current_exe().ok();
+    let program = program.and_then(|at| CString::new(at.into_os_string().into_vec()).ok());
+    let (Some(args), Some(program), false) = (args, program, tried) else { return false };
+    std::env::set_var(TRIED, "1");
+    let mut args: Vec<_> = args.iter().map(|arg| arg.as_ptr().cast_mut()).collect();
+    args.push(std::ptr::null_mut());
+    // SAFETY: lists that end in a null, of strings that outlive the call. When
+    // it does what it is for it does not come back, and this program goes on as
+    // the one that was started.
+    unsafe {
+        let mut how = std::mem::zeroed();
+        libc::posix_spawnattr_init(&mut how);
+        libc::posix_spawnattr_setflags(&mut how, libc::POSIX_SPAWN_SETEXEC as libc::c_short);
+        not_mine(&mut how, 1);
+        let none = std::ptr::null();
+        libc::posix_spawn(&mut 0, program.as_ptr(), none, &how, args.as_ptr(), *_NSGetEnviron());
+    }
+    std::env::remove_var(TRIED);
+    false
+}
+
 pub async fn unavailable() -> Option<&'static str> {
     let mut trial = command(Path::new("/usr/bin/true"), &Reach::default());
     trial

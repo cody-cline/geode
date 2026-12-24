@@ -1542,6 +1542,7 @@ dependencies = [
  "igd-next",
  "libc",
  "mock-igd",
+ "png 0.18.1",
  "rcgen",
  "reqwest 0.12.28",
  "rustls",
