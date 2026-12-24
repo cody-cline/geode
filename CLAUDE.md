@@ -158,7 +158,7 @@ socket unmangled) and `curseforge_fingerprints.rs` (24 that pin what a
 fingerprint lookup puts on the wire).
 All six serve themselves from a
 `TcpListener` on localhost or a scratch directory; none reaches a real API. The
-sixteen `live_*` files hold 106 tests, all but one `#[ignore]`d (`live_launch.rs`
+sixteen `live_*` files hold 107 tests, all but one `#[ignore]`d (`live_launch.rs`
 has an offline one, for how it judges a log) because
 they hit real upstream APIs or stand a real server up, and they exist because the parts
 most likely to break are the ones nobody here controls.
@@ -252,7 +252,7 @@ proxy has no sandbox on Windows (`ServerKind::sandbox_missing`), and BuildTools
 has one on Linux only (`server/install.rs`). A computer
 that cannot sandbox still starts the server, and says so on its page and in its
 console. The off switch, `allow_unsandboxed`, is never set by a pack or a
-transfer.
+transfer, and neither is `allow_microphone` on an instance.
 
 **A pack somebody else made is opened by another process.** `geode read-pack`,
 which `instance/pack_reader.rs` starts, has the one file to read, nowhere to

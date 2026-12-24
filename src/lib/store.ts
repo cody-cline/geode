@@ -549,6 +549,18 @@ export const useStore = create<State>((set, get) => ({
       });
     });
 
+    // As an error because those wait to be dismissed: whoever this is for is
+    // in the game, wondering why nobody hears them.
+    await listen<string>("geode://microphone-refused", ({ payload }) => {
+      const name =
+        get().instances.find((i) => i.id === payload)?.name ?? "The game";
+      get().toast({
+        kind: "error",
+        title: `${name} asked for the microphone`,
+        body: "It did not get it. If that was a voice chat mod, turn the microphone on in the instance's Settings and start the game again.",
+      });
+    });
+
     // A server's console is plain text on two streams, unlike the game's
     // structured log, so it is kept as lines and rendered as a terminal.
     await listen<ServerLine>("geode://server-log", ({ payload }) => {

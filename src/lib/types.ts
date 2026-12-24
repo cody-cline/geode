@@ -61,6 +61,8 @@ export interface InstanceOverrides {
   allowLog4shell?: boolean | null;
   /** Start the game with no sandbox around it. */
   allowUnsandboxed?: boolean | null;
+  /** Let the game use the microphone from inside its sandbox. */
+  allowMicrophone?: boolean | null;
   /** A command to run the game through — `gamemoderun`, `mangohud`. */
   wrapperCommand?: string | null;
 }

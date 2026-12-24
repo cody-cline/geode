@@ -581,7 +581,7 @@ mod tests {
             // None of which any pack can ask for.
             "overrides": {
                 "javaPath": "/tmp/java", "preLaunchCommand": "a", "postExitCommand": "b",
-                "allowUnsandboxed": true, "allowLog4shell": true,
+                "allowUnsandboxed": true, "allowLog4shell": true, "allowMicrophone": true,
             },
         }))
         .unwrap();
@@ -611,5 +611,6 @@ mod tests {
         let asked = instance.overrides;
         assert_eq!((asked.java_path, asked.pre_launch_command, asked.post_exit_command), (None, None, None));
         assert_eq!((asked.allow_unsandboxed, asked.allow_log4shell), (None, None));
+        assert_eq!(asked.allow_microphone, None);
     }
 }

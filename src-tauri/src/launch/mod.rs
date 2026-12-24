@@ -463,8 +463,20 @@ pub async fn spawn(
             let line = log::LogEntry::geode(&instance.id, line, level);
             events::emit(&Some(sink.clone()), "geode://log", &line);
         };
+        // Said twice, because whoever this is about is looking at the game.
+        let (window, id) = (Some(sink.clone()), instance.id.clone());
+        let microphone_refused = move || {
+            let line = "Something in this game asked for the microphone and did not get it. If it \
+                        is a voice chat mod, turn the microphone on in this instance's Settings \
+                        and start the game again.";
+            events::emit(&window, "geode://log", &log::LogEntry::geode(&id, line.into(), "WARN"));
+            events::emit(&window, "geode://microphone-refused", &id);
+        };
         match sandbox_unavailable().await {
-            None => (command, beside) = sandbox::command(paths, instance, &plan, say).await?,
+            None => {
+                (command, beside) =
+                    sandbox::command(paths, instance, &plan, say, microphone_refused).await?
+            }
             Some(why) => say(format!("Starting without a sandbox. {why}"), "WARN"),
         }
     }

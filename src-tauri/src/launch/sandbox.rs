@@ -91,12 +91,14 @@ fn is_told(name: &OsStr) -> bool {
 }
 
 /// The game, set up to run with nothing but this instance to reach, and what
-/// has to go on beside it.
+/// has to go on beside it. `microphone_refused` is called the first time it
+/// asks for the microphone, if it may not have it.
 pub async fn command(
     paths: &Paths,
     instance: &Instance,
     plan: &LaunchPlan,
     say: impl Fn(String, &str),
+    microphone_refused: impl Fn() + Send + Sync + 'static,
 ) -> Result<(Command, Beside)> {
     let home = paths.instance_home(&instance.id);
     let natives = paths.root.join("natives");
@@ -200,6 +202,7 @@ pub async fn command(
         }
     }
 
+    let microphone = instance.overrides.allow_microphone.unwrap_or_default();
     match sound_server(env("PULSE_SERVER"), runtime.as_deref()) {
         Some(server) if server.exists() => {
             // Beside the real one, because a socket's path has to be short.
@@ -210,15 +213,23 @@ pub async fn command(
             if !instance.overrides.env.contains_key("PULSE_SERVER") {
                 reach = set(reach, "PULSE_SERVER", &prefixed("unix:", &own));
             }
+            let once = std::sync::Once::new();
+            let refuse = move || once.call_once(&microphone_refused);
             beside.spawn(async move {
                 let _gone_with_the_game = RemoveOnDrop(own);
-                super::sound::pass_on(listener, server).await;
+                super::sound::pass_on(listener, server, (!microphone).then_some(refuse)).await;
             });
         }
         // A sound server on another computer, reached as the game reaches
         // anything else there.
         _ if env("PULSE_SERVER").is_some() => {}
-        _ => reach = reach.option(["--dev-bind-try", "/dev/snd", "/dev/snd"]),
+        _ if microphone => reach = reach.option(["--dev-bind-try", "/dev/snd", "/dev/snd"]),
+        _ => {
+            for path in named("/dev/snd", &[""]).iter().filter(|path| !records(path)) {
+                let bind = [OsStr::new("--dev-bind-try"), path.as_os_str(), path.as_os_str()];
+                reach = reach.option(bind);
+            }
+        }
     }
 
     let asks = paths.instance(&instance.id).join("asks");
@@ -376,17 +387,26 @@ fn sound_server(named: Option<OsString>, runtime: Option<&Path>) -> Option<PathB
     path.is_absolute().then(|| path.into())
 }
 
+/// Whether this is the half of a sound card that sound comes in at, which is
+/// named like `pcmC0D0c`. The other half ends in a `p`.
+fn records(device: &Path) -> bool {
+    let name = device.file_name().and_then(OsStr::to_str).unwrap_or_default();
+    name.starts_with("pcm") && name.ends_with('c')
+}
+
+/// What is in `dir` by a name that starts like one of these.
+fn named(dir: &str, starts: &[&str]) -> Vec<PathBuf> {
+    let all = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    all.filter(|entry| {
+        let name = entry.file_name();
+        starts.iter().any(|start| name.to_string_lossy().starts_with(start))
+    })
+    .map(|entry| entry.path())
+    .collect()
+}
+
 /// The graphics card, and the controllers.
 fn devices() -> Vec<PathBuf> {
-    let named = |dir: &str, starts: &[&str]| -> Vec<PathBuf> {
-        let all = std::fs::read_dir(dir).into_iter().flatten().flatten();
-        all.filter(|entry| {
-            let name = entry.file_name();
-            starts.iter().any(|start| name.to_string_lossy().starts_with(start))
-        })
-        .map(|entry| entry.path())
-        .collect()
-    };
     let mut devices = named("/dev", &["dri", "nvidia"]);
     let inputs = named("/dev/input", &["event", "js"]);
     let (controllers, others): (Vec<_>, Vec<_>) =
@@ -558,7 +578,8 @@ mod tests {
         std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755)).unwrap();
         let args = vec!["--assetsDir".into(), paths.assets().display().to_string()];
         let plan = LaunchPlan { java, args, game_dir };
-        let (mut command, _beside) = command(paths, &instance, &plan, |_, _| {}).await.unwrap();
+        let (mut command, _beside) =
+            command(paths, &instance, &plan, |_, _| {}, || {}).await.unwrap();
         let out = command.output().await.unwrap();
         Some(String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned())
     }
@@ -669,6 +690,13 @@ mod tests {
         ] {
             assert_eq!(sound_server(named.map(OsString::from), runtime), server.map(PathBuf::from));
         }
+    }
+
+    #[test]
+    fn the_half_of_a_sound_card_that_records_is_told_from_the_rest() {
+        let is = |name: &str| records(&Path::new("/dev/snd").join(name));
+        assert!(is("pcmC0D0c") && is("pcmC1D12c"));
+        assert!(!is("pcmC0D0p") && !is("controlC0") && !is("seq") && !is("timer"));
     }
 
     #[test]

@@ -59,6 +59,7 @@ const OVERRIDE_SECTION: Record<keyof InstanceOverrides, string> = {
   javaPath: "Java & performance",
   allowLog4shell: "Java & performance",
   allowUnsandboxed: "Java & performance",
+  allowMicrophone: "Java & performance",
   width: "Window",
   height: "Window",
   fullscreen: "Window",
@@ -635,6 +636,8 @@ export default function SettingsTab({ instance }: { instance: Instance }) {
             instance={instance}
             allowed={overrides.allowUnsandboxed ?? false}
             onChange={(allowed) => set("allowUnsandboxed", allowed || null)}
+            microphone={overrides.allowMicrophone ?? false}
+            onMicrophone={(allowed) => set("allowMicrophone", allowed || null)}
           />
         </section>
 

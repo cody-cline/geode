@@ -137,7 +137,10 @@ library with no webview in its dependency tree at all.
   - *Sound* goes through `launch/sound.rs`, never straight to the sound server.
     That server can be told to load a plug-in, and it is not in the sandbox:
     PipeWire took any path for one as late as 1.4. PipeWire's own socket is
-    not given at all.
+    not given at all. The same place refuses the microphone, and whatever else
+    could be recorded, until `allow_microphone` is on; a mod that asks is told
+    of in the log and in the window. Neither holds for a sound server on
+    another computer, which the game reaches by itself.
   - *The screen* has another number inside than outside. X11 also listens at a
     name that is in no folder, which `sandbox/` forbids, and a program that is
     refused there never tries the file.
@@ -152,15 +155,21 @@ library with no webview in its dependency tree at all.
     imported pack can bring both. Which sockets and folders are given is
     decided from Geode's own environment.
 
-  What it does not stop: the network, the microphone, and the session the game
-  was handed to sign in with. On an X11 desktop any program can read what is
-  typed into the others and type for them. Under Wayland the same holds only
-  among programs that still use X11, and that is every Minecraft before 26.4,
-  the first that asks for Wayland by itself. The before-launch and after-exit
-  hooks run outside: they are the player's own commands, and no pack can set
-  one. Nor can the window alone, since it shows text from strangers.
+  What it does not stop: the network, and the session the game was handed to
+  sign in with. On an X11 desktop any
+  program can read what is typed into the others and type for them. Under
+  Wayland the same holds only among programs that still use X11, and that is
+  every Minecraft before 26.3, the first that prefers Wayland by itself, and
+  that one too where the desktop has no `fifo-v1`. Nothing closes this without a
+  cost: an X11 server of the game's own cuts copy and paste off both ways, a key
+  that X11 does not trust comes without OpenGL, and SDL stays with X11 on a
+  desktop without `fifo-v1` because Wayland is slower there. The before-launch
+  and after-exit hooks run outside: they are the player's own commands, and no
+  pack can set one. Nor can the window alone, since it shows text from
+  strangers.
   `needs_a_yes`, on an instance's settings and on a server's, says what to ask
-  before a hook is set or changed or a sandbox is turned off, and the app asks
+  before a hook is set or changed, a sandbox is turned off, or the microphone
+  is opened to what is in one, and the app asks
   it in a system dialog the window cannot answer (`desktop.rs`). Without a yes
   nothing in that save is written. `geoded` has no window and does not ask:
   whoever holds its token may change this. Not working in there: links in chat

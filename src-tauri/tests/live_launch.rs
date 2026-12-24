@@ -515,3 +515,105 @@ async fn a_running_game_cannot_get_out() {
     assert!(playing.until(SUCCESS_MARKERS).await.is_some(), "and it did not run: {lines:#?}");
     assert!(playing.stop().await);
 }
+
+/// Who may record, tried with a sound server and a microphone of its own, so
+/// that nothing is heard and nobody is listened to.
+///
+/// Needs PipeWire with its PulseAudio half, WirePlumber and `pactl`.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "starts a sound server"]
+async fn a_game_gets_the_microphone_only_when_it_may() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // Short, because this is where sockets go.
+    let dir = std::env::temp_dir().join(format!("snd-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // With none of the real speakers and microphones in it.
+    let quiet = "wireplumber.profiles = { main = { monitor.alsa = disabled, monitor.bluez = disabled, \
+                 monitor.alsa-midi = disabled, monitor.bluez-midi = disabled, \
+                 monitor.v4l2 = disabled, monitor.libcamera = disabled } }";
+    let settings = dir.join("config/wireplumber/wireplumber.conf.d");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(settings.join("quiet.conf"), quiet).unwrap();
+    let script = "trap 'kill 0' EXIT
+        pipewire & sleep 1; wireplumber & pipewire-pulse & sleep 2
+        pactl load-module module-null-sink sink_name=quiet
+        pactl load-module module-pipe-source source_name=pretend file=$XDG_RUNTIME_DIR/tone
+        yes abcdefgh > tone & pactl set-default-sink quiet && pactl set-default-source pretend
+        sleep 1; touch ready; cat";
+    let mut sound = tokio::process::Command::new("dbus-run-session")
+        .args(["--", "setsid", "--wait", "sh", "-c", script])
+        .current_dir(&dir)
+        .env_clear()
+        .envs(["PATH", "LANG"].map(|name| (name, std::env::var(name).unwrap_or_default())))
+        .env("XDG_RUNTIME_DIR", &dir)
+        .env("XDG_CONFIG_HOME", dir.join("config"))
+        .env("XDG_STATE_HOME", dir.join("state"))
+        .env("HOME", &dir)
+        // It ends when this does, which a test that fails lets go of too.
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    for _ in 0..100 {
+        if dir.join("ready").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(dir.join("ready").exists(), "there is no sound server to try this with");
+    std::env::set_var("PULSE_SERVER", format!("unix:{}", dir.join("pulse/native").display()));
+
+    let paths = Paths { root: dir.join("geode") };
+    paths.ensure_all().await.unwrap();
+    // A game as far as its sandbox goes. It plays something that ends, then
+    // says how much it recorded in a second that was not silence.
+    let java = dir.join("java");
+    std::fs::write(
+        &java,
+        "#!/bin/sh\nhead -c 40000 /dev/urandom | pacat --raw && echo played\n\
+         echo recorded $(timeout 2 parec --raw | tr -d '\\0' | head -c 1000 | wc -c)\n\
+         head -c 40000 /dev/urandom | pacat --raw && echo played again\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut said = Vec::new();
+    for allowed in [None, Some(false), Some(true)] {
+        let mut instance =
+            Instance::new("Voice".into(), "1.21.1".into(), Loader::Vanilla, String::new());
+        instance.overrides.allow_microphone = allowed;
+        let plan = geode_lib::launch::LaunchPlan {
+            java: java.clone(),
+            args: Vec::new(),
+            game_dir: paths.game_dir(&instance.id),
+        };
+        let heard = Arc::new(Recorder::default());
+        let sink: EventSink = heard.clone();
+        let games = GameRegistry::default();
+        let pid = geode_lib::launch::spawn(&sink, &paths, &instance, plan, games.clone()).await.unwrap();
+        let id = instance.id.clone();
+        let playing = Playing { games, id, pid, since: Instant::now(), heard, _screen: None };
+        playing.until(&["played again"]).await;
+        let asked = playing.heard.topics().iter().filter(|topic| *topic == "geode://microphone-refused").count();
+        said.push((allowed, playing.lines(), asked));
+    }
+    std::env::remove_var("PULSE_SERVER");
+    drop(sound.stdin.take());
+    let _ = sound.wait().await;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    for (allowed, lines, asked) in said {
+        println!("== allowed: {allowed:?}\n{}", lines.join("\n"));
+        let has = |line: &str| lines.iter().any(|one| one == line);
+        assert!(has("played") && has("played again"), "it cannot play");
+        let may = allowed == Some(true);
+        assert_eq!(has("recorded 1000"), may);
+        assert_eq!(has("recorded 0"), !may);
+        assert_eq!(asked, usize::from(!may), "how often somebody is told");
+        assert_eq!(lines.iter().any(|line| line.contains("asked for the microphone")), !may);
+    }
+}

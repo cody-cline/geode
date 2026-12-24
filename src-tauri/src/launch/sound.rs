@@ -1,10 +1,14 @@
-//! Sound for a sandboxed game, less the one thing that would let it out.
+//! Sound for a sandboxed game, less the one thing that would let it out, and
+//! less the microphone until somebody has allowed it.
 //!
 //! Whoever can play a sound can also ask the sound server to load a plug-in,
 //! by the name of a file anywhere on the computer. The sound server is not in
 //! the sandbox, so a mod that puts such a file in its own folder and asks is
 //! not in it any more either. PipeWire took any path until some time after
 //! 1.4. So the game talks to Geode, which passes everything on but that.
+//!
+//! The same server hands out the microphone, and what the computer is playing,
+//! to anybody who asks. No Minecraft does, only a mod.
 
 use std::io::{Error, ErrorKind, Result};
 use std::path::PathBuf;
@@ -13,7 +17,9 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::task::JoinSet;
 
-/// PulseAudio's numbers for the two commands looked at here.
+/// PulseAudio's numbers for the commands looked at here.
+const CREATE_RECORD_STREAM: u32 = 5;
+const DELETE_RECORD_STREAM: u32 = 6;
 const AUTH: u32 = 8;
 const LOAD_MODULE: u32 = 51;
 
@@ -21,17 +27,23 @@ const LOAD_MODULE: u32 = 51;
 const LONGEST: u32 = 16 * 1024 * 1024;
 const COMMAND: u32 = u32::MAX;
 
-/// Pass on whatever connects to `game` to the sound server at `server`.
-pub async fn pass_on(game: UnixListener, server: PathBuf) {
+/// Pass on whatever connects to `game` to the sound server at `server`. With
+/// `refuse` it gets nothing to record from, and that is called when it asks.
+pub async fn pass_on(
+    game: UnixListener,
+    server: PathBuf,
+    refuse: Option<impl Fn() + Send + Sync + 'static>,
+) {
+    let refuse = std::sync::Arc::new(refuse);
     let mut open = JoinSet::new();
     while let Ok((game, _)) = game.accept().await {
         while open.try_join_next().is_some() {}
-        let server = server.clone();
+        let (server, refuse) = (server.clone(), refuse.clone());
         open.spawn(async move {
             let (mut said, mut heard) = game.into_split();
             let (mut answers, mut server) = UnixStream::connect(server).await?.into_split();
             tokio::select! {
-                over = pass_commands(&mut said, &mut server) => over,
+                over = pass_commands(&mut said, &mut server, refuse.as_ref().as_ref()) => over,
                 over = tokio::io::copy(&mut answers, &mut heard) => over.map(drop),
             }
         });
@@ -42,6 +54,7 @@ pub async fn pass_on(game: UnixListener, server: PathBuf) {
 async fn pass_commands(
     game: &mut (impl AsyncRead + Unpin),
     server: &mut (impl AsyncWrite + Unpin),
+    refuse: Option<&impl Fn()>,
 ) -> Result<()> {
     loop {
         // How long it is, what it is for, where that goes (twice), and flags.
@@ -74,6 +87,18 @@ async fn pass_commands(
                 [b'L', _, _, _, _, b'L', version, ..] => *version &= 0x3F,
                 _ => return Err(ErrorKind::InvalidData.into()),
             },
+            CREATE_RECORD_STREAM => {
+                if let Some(refuse) = refuse {
+                    refuse();
+                    // It asks to stop a recording there never was instead, and
+                    // is told that there is no such thing. So only recording
+                    // fails, where hanging up would end the game's sound too.
+                    let which = rest.first_chunk::<5>().ok_or(ErrorKind::InvalidData)?;
+                    let stop = [b"L", &DELETE_RECORD_STREAM.to_be_bytes()[..], which, b"L", &[0xFF; 4]];
+                    body = stop.concat();
+                    head[..4].copy_from_slice(&(body.len() as u32).to_be_bytes());
+                }
+            }
             _ => {}
         }
         server.write_all(&head).await?;
@@ -98,8 +123,28 @@ mod tests {
     /// What reaches the sound server of `said`.
     async fn passed(said: &[u8]) -> Vec<u8> {
         let mut heard = Vec::new();
-        let _ = pass_commands(&mut &said[..], &mut heard).await;
+        let _ = pass_commands(&mut &said[..], &mut heard, None::<&fn()>).await;
         heard
+    }
+
+    /// The rest of its sound goes on, or a voice chat mod would end it all by
+    /// asking.
+    #[tokio::test]
+    async fn a_game_that_may_not_record_still_plays() {
+        let asked = std::cell::Cell::new(0);
+        let play = command(3, b"\0\0\0\0");
+        let record = command(CREATE_RECORD_STREAM, b"Bwhat it wants to record");
+        let sound = frame(0, 0, &[1; 5000]);
+        let said = [&play[..], &record, &sound].concat();
+        let mut heard = Vec::new();
+        let refuse = || asked.set(asked.get() + 1);
+        let _ = pass_commands(&mut &said[..], &mut heard, Some(&refuse)).await;
+
+        // The same number, or the answer would be to something else it asked.
+        let stop = command(DELETE_RECORD_STREAM, b"L\xFF\xFF\xFF\xFF");
+        assert_eq!(heard, [&play[..], &stop, &sound].concat());
+        assert_eq!(asked.get(), 1);
+        assert_eq!(passed(&said).await, said, "and one that may is passed on as it is");
     }
 
     #[tokio::test]
