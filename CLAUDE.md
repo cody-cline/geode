@@ -258,8 +258,9 @@ and macOS only once somebody turns it on (`SANDBOXED_UNLESS_SAID` in
 `instance/mod.rs`), because nobody has played for long in one there. A computer
 that cannot sandbox still starts the server, and says so on its page and in its
 console. The off switch, `allow_unsandboxed`, is never set by a pack or a
-transfer, and neither are the two that open a little: `allow_home_network` on a
-server and `allow_microphone` on an instance.
+transfer, and neither are `allow_home_network` on a server and
+`allow_microphone` on an instance. A game has the microphone until somebody says
+no, because voice chat should just work.
 
 **What runs cannot change what it is made of.** A break-in should be over when
 the server stops, so a server's jars, mods and plugins are only there to be read

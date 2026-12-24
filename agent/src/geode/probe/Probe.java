@@ -105,6 +105,9 @@ public final class Probe {
     /** The word in the agent's argument that asks for {@link Playing}. */
     private static final String PLAYING = "playing";
 
+    /** And the one beside it that asks for {@link Unheard}. */
+    private static final String UNHEARD = "unheard";
+
     private static boolean debug;
     private static Path out;
 
@@ -128,6 +131,9 @@ public final class Probe {
             }
         }
         if (asked.contains(PLAYING) && hookOnBootstrap(inst)) {
+            if (asked.contains(UNHEARD)) {
+                inst.addTransformer(new Unheard(), false);
+            }
             inst.addTransformer(new Playing(), true);
             try {
                 inst.retransformClasses(ProcessBuilder.class, DatagramSocket.class);
@@ -151,7 +157,8 @@ public final class Probe {
                 if ("debug".equals(part.trim())) {
                     debug = true;
                 } else if (!part.trim().isEmpty() && !SHIELD.equals(part.trim())
-                        && !CONTAINED.equals(part.trim()) && !PLAYING.equals(part.trim())) {
+                        && !CONTAINED.equals(part.trim()) && !PLAYING.equals(part.trim())
+                        && !UNHEARD.equals(part.trim())) {
                     path = part.trim();
                 }
             }
@@ -387,6 +394,66 @@ public final class Probe {
                 return null;
             }
         }
+    }
+
+    /**
+     * Has the two ways a mod records find no microphone: OpenAL, which the game
+     * plays its sound with, and what Java has for it.
+     *
+     * <p>Only for a mod that asks the way mods do. One with a library of its own
+     * goes past it, so this is not what keeps a game from listening where the
+     * system can do that.
+     */
+    private static final class Unheard implements ClassFileTransformer {
+        public byte[] transform(ClassLoader loader, String name, Class<?> beingRedefined,
+                                ProtectionDomain domain, byte[] bytes) {
+            try {
+                return name != null && (name.equals("org/lwjgl/openal/ALC11")
+                        || name.equals("com/sun/media/sound/DirectAudioDevice$DirectDL"))
+                        ? withoutAMicrophone(bytes) : null;
+            } catch (Throwable t) {
+                moan("could not take the microphone from " + name, t);
+                return new byte[0];
+            }
+        }
+    }
+
+    private static byte[] withoutAMicrophone(byte[] bytes) {
+        ClassReader reader = new ClassReader(bytes);
+        ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
+        reader.accept(new ClassVisitor(Opcodes.ASM9, writer) {
+            @Override
+            public MethodVisitor visitMethod(int access, String name, String descriptor,
+                                             String signature, String[] exceptions) {
+                MethodVisitor mv = super.visitMethod(access, name, descriptor, signature, exceptions);
+                final String outside = "geode/probe/Outside";
+                if (name.endsWith("alcCaptureOpenDevice") && (access & Opcodes.ACC_NATIVE) == 0) {
+                    // No device: a null, which since LWJGL 3 is a number.
+                    boolean number = descriptor.endsWith("J");
+                    mv.visitCode();
+                    mv.visitMethodInsn(Opcodes.INVOKESTATIC, outside, "unheard", "()V", false);
+                    mv.visitInsn(number ? Opcodes.LCONST_0 : Opcodes.ACONST_NULL);
+                    mv.visitInsn(number ? Opcodes.LRETURN : Opcodes.ARETURN);
+                    mv.visitMaxs(0, 0);
+                    mv.visitEnd();
+                    return null;
+                }
+                if (!name.equals("implOpen")) {
+                    return mv;
+                }
+                return new MethodVisitor(Opcodes.ASM9, mv) {
+                    @Override
+                    public void visitCode() {
+                        super.visitCode();
+                        super.visitVarInsn(Opcodes.ALOAD, 0);
+                        super.visitFieldInsn(Opcodes.GETFIELD,
+                                "com/sun/media/sound/DirectAudioDevice$DirectDL", "isSource", "Z");
+                        super.visitMethodInsn(Opcodes.INVOKESTATIC, outside, "opened", "(Z)V", false);
+                    }
+                };
+            }
+        }, 0);
+        return writer.toByteArray();
     }
 
     /** The methods that open what they are given, and as what it is handed on. */

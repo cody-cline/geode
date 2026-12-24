@@ -97,6 +97,10 @@ through `DatagramSocket` and through a channel, because voice chat mods talk tha
 way, and what comes back is said to be from the address that was asked. A mod
 that connects by other means does not get there.
 
+The word `unheard` beside it is for a game that may not use the microphone. Both
+ways to record in Java, OpenAL's and its own, then find none, and the log says so
+once.
+
 ## Before Brigadier
 
 Brigadier arrived in Minecraft 1.13, and proxies in the BungeeCord line never

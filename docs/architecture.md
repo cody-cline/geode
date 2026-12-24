@@ -140,9 +140,9 @@ library with no webview in its dependency tree at all.
     That server can be told to load a plug-in, and it is not in the sandbox:
     PipeWire took any path for one as late as 1.4. PipeWire's own socket is
     not given at all. The same place refuses the microphone, and whatever else
-    could be recorded, until `allow_microphone` is on; a mod that asks is told
-    of in the log and in the window. Neither holds for a sound server on
-    another computer, which the game reaches by itself.
+    could be recorded, once `allow_microphone` is `false`; a mod that asks is
+    told of in the log. Neither holds for a sound server on another computer,
+    which the game reaches by itself.
   - *The screen* has another number inside than outside. X11 also listens at a
     name that is in no folder, which `sandbox/` forbids, and a program that is
     refused there never tries the file.
@@ -171,11 +171,11 @@ library with no webview in its dependency tree at all.
   pack can set one. Nor can the window alone, since it shows text from
   strangers.
   `needs_a_yes`, on an instance's settings and on a server's, says what to ask
-  before a hook is set or changed, a sandbox is turned off, or the microphone
-  or the devices at home are opened to what is in one, and the app asks
-  it in a system dialog the window cannot answer (`desktop.rs`). Without a yes
-  nothing in that save is written. `geoded` has no window and does not ask:
-  whoever holds its token may change this. Not working in there: links in chat
+  before a hook is set or changed, a sandbox is turned off, or the devices at
+  home are opened to what is in one, and the app asks it in a system dialog the
+  window cannot answer (`desktop.rs`). Without a yes nothing in that save is
+  written. `geoded` has no window and does not ask: whoever holds its token may
+  change this. Not working in there: links in chat
   in 1.12.2 and older, where Java asks the message bus whether there is a
   browser, dragging a file onto the window, an input method that needs the
   message bus, and a `-javaagent` or any other file named by a path outside the
@@ -185,7 +185,7 @@ library with no webview in its dependency tree at all.
   off until somebody turns it on for an instance, because nobody has played for
   long in one: `SANDBOXED_UNLESS_SAID` in `instance/mod.rs` is the line to
   change. The game gets the same folders, and the jars in `mods/` only to read.
-  Four things are arranged differently:
+  Five things are arranged differently:
   - *Skins* are downloaded into the middle of the assets, which every instance
     reads. So a game is told of an assets folder of its own, with links to the
     shared ones and a real `skins` in it.
@@ -200,9 +200,17 @@ library with no webview in its dependency tree at all.
     game, so on one computer nobody hears the other player in one of those.
   - *The mouse* cannot be held by a program in a container on Windows, and a
     game is lent it: `lend_the_mouse` there.
+  - *The microphone* is given to a game on both unless `allow_microphone` is
+    `false`. macOS asks the player as well, about Geode, because Geode is what
+    started the game: `Info.plist` says what for and `Entitlements.plist` lets it
+    ask at all. Without the rule in `sandbox/macos.rs` a game in there records
+    silence. Windows gives a container the microphone whatever it is told, and
+    has no switch for one program. So there it is only the agent that says no
+    (`Unheard`), to the two ways a mod has of recording in Java. That is every
+    voice chat mod looked at, and not one with a library of its own.
 
-  Neither has the microphone, so no voice chat, and neither takes a wrapper
-  command: the launch is refused rather than started without it.
+  Neither takes a wrapper command: the launch is refused rather than started
+  without it.
 - **`instance/`** owns instance CRUD and what an instance holds: `content.rs`
   (tracked content records, `Origin` for whose mod it is, `Sharing` marks),
   `jar.rs` (reading a jar for its name and which `Side` it runs on),

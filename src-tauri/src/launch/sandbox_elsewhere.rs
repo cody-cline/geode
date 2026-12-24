@@ -24,8 +24,8 @@ use crate::sandbox::Reach;
 pub type Beside = JoinSet<()>;
 
 /// The game, set up to run with nothing but this instance to reach, and what
-/// has to go on beside it. Nothing here hears it ask for the microphone, which
-/// it never gets.
+/// has to go on beside it. When it may not have the microphone, `Outside` is
+/// what refuses it and says so.
 pub async fn command(
     paths: &Paths,
     instance: &Instance,
@@ -49,7 +49,9 @@ pub async fn command(
     let own_assets = assets(paths, &paths.instance(&instance.id).join("assets")).await?;
     let asks = paths.instance(&instance.id).join("asks");
     tokio::fs::write(&asks, "").await?;
-    let (agent, playing) = crate::server::probe::boxed_arg(paths, "playing").await?;
+    let may_record = instance.overrides.may_record();
+    let asked = if may_record { "playing" } else { "playing,unheard" };
+    let (agent, playing) = crate::server::probe::boxed_arg(paths, asked).await?;
 
     let mut reach = Reach::default()
         .write(&plan.game_dir)
@@ -66,6 +68,10 @@ pub async fn command(
         .fixed_jars(plan.game_dir.join(ContentKind::Mod.folder()))
         .through_links(&plan.game_dir, &paths.root, "the game", |line| say(line, "INFO"))?
         .plays();
+    #[cfg(target_os = "macos")]
+    if may_record {
+        reach = reach.records();
+    }
     for (name, value) in &instance.overrides.env {
         reach = reach.told(name, value);
     }

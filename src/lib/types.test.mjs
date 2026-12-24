@@ -36,8 +36,6 @@ test("whether a game's sandbox is on by default reaches the frontend", async () 
   const rust = await readFile(new URL("../../src-tauri/src/commands.rs", import.meta.url), "utf8");
   assert.match(types, /sandboxIsNew: boolean;/);
   assert.match(rust, /pub sandbox_is_new: bool,/);
-  assert.match(types, /sandboxHasMicrophone: boolean;/);
-  assert.match(rust, /pub sandbox_has_microphone: bool,/);
 
   const tab = await readFile(new URL("../views/instance/SettingsTab.tsx", import.meta.url), "utf8");
   assert.ok(

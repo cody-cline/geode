@@ -207,7 +207,7 @@ pub async fn command(
         }
     }
 
-    let microphone = instance.overrides.allow_microphone.unwrap_or_default();
+    let microphone = instance.overrides.may_record();
     match sound_server(env("PULSE_SERVER"), runtime.as_deref()) {
         Some(server) if server.exists() => {
             // Beside the real one, because a socket's path has to be short.

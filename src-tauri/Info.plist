@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Added to the one the bundler writes. macOS asks about a game under the name
+     of the program that started it, and ends one that asks for the microphone
+     when that program does not say what it is for. -->
+<plist version="1.0">
+<dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>So that other players can hear you, if you play with a voice chat mod.</string>
+</dict>
+</plist>

@@ -64,8 +64,8 @@ const RULES: &str = r#"(version 1)
   (global-name "com.apple.FontObjectsServer"))
 "#;
 
-/// The rest of what a game is made of. Not here, and so refused: the
-/// microphone, the camera, and opening anything, which would open it outside.
+/// The rest of what a game is made of. Not here, and so refused: the camera,
+/// and opening anything, which would open it outside.
 const PLAYS: &str = r#"
 (system-graphics)
 (allow hid-control)
@@ -116,6 +116,9 @@ const PLAYS: &str = r#"
   (global-name "com.apple.audioanalyticsd"))
 "#;
 
+/// The microphone, which in here is silent without it.
+const RECORDS: &str = "(allow device-microphone)\n";
+
 pub async fn unavailable() -> Option<&'static str> {
     let mut trial = command(Path::new("/usr/bin/true"), &Reach::default());
     trial
@@ -133,6 +136,9 @@ pub fn command(program: &Path, reach: &Reach) -> Command {
     let mut rules = RULES.to_string();
     if reach.plays {
         rules.push_str(PLAYS);
+    }
+    if reach.records {
+        rules.push_str(RECORDS);
     }
     let mut names = (0..).map(|nth| format!("P{nth}"));
     let mut allow = |what: &str, path: &Path| {

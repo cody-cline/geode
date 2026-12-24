@@ -13,6 +13,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
+import javax.sound.sampled.LineUnavailableException;
+
 /**
  * What a game in Geode's sandbox on Windows or a Mac asks of what is outside.
  *
@@ -81,6 +83,25 @@ public final class Outside {
     /** The same for what <code>java.awt.Desktop</code> is given. */
     public static void open(Object what) {
         open((CharSequence) String.valueOf(what instanceof File ? ((File) what).toURI() : what));
+    }
+
+    private static boolean told;
+
+    /** Say, once, that something wanted to record and got nothing. */
+    public static void unheard() {
+        if (!told) {
+            told = true;
+            System.err.println("Something in this game asked for the microphone, which is off in "
+                    + "this instance's Settings, and did not get it.");
+        }
+    }
+
+    /** One of Java's own lines is being opened: to play, or it is refused. */
+    public static void opened(boolean plays) throws LineUnavailableException {
+        if (!plays) {
+            unheard();
+            throw new LineUnavailableException("the microphone is off in Geode");
+        }
     }
 
     /** Where to connect to instead, when this is an address of this computer. */
