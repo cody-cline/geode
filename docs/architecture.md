@@ -133,7 +133,7 @@ library with no webview in its dependency tree at all.
   `sandbox/`). It can change its own `.minecraft`, except for the jars that are in
   `mods/` when it starts, and a home folder of its own,
   `instances/<id>/home`; it can read what every instance is started from; and
-  it has the graphics card, the controllers, the sound and the screen. Five
+  it has the graphics card, the controllers, the sound and the screen. Six
   things are arranged differently from the obvious way, each because the
   obvious way was a way out:
   - *Sound* goes through `launch/sound.rs`, never straight to the sound server.
@@ -157,6 +157,14 @@ library with no webview in its dependency tree at all.
     the dots (`launch/screenshot.rs`), in `cache/opened/`, where no game
     reaches. One at a time, twenty in ten minutes, and what is asked for too
     soon is dropped.
+  - *A window to pick a file in* would show what is in the sandbox. So when a
+    mod asks LWJGL for one, through tinyfd or since 26.3 through SDL, the agent
+    asks Geode (`Outside.picked` in `agent/`), and the system shows its own
+    (`launch/files.rs`). The game gets a copy of what was picked, to read. What
+    it saves it writes in its own home, and Geode copies that to where the
+    player said, each time the game is done writing. A mod chooses the title,
+    the name of a new file and which files are shown, but no folder outside its
+    own to start in. One window at a time.
   - *Discord* does not hear from a game, because it also tells whoever asks who
     is signed in, and passes invitations on. A mod that shows what is being
     played talks to `launch/discord.rs`, and Geode shows it: two lines, a time,
@@ -191,7 +199,9 @@ library with no webview in its dependency tree at all.
   `obs-vkcapture` plug-in, whose socket has a name that is in no folder. OBS
   records the window all the same. What a mod starts ends with the game, here and
   on Windows, so the window that Crash Assistant shows after a crash does not
-  come.
+  come. Nor does a mod's window to pick a folder in, or a file by other means
+  than those two, as Axiom had before 26.3 and WorldEdit has: it does not open,
+  or shows what the game can see.
 
   On Windows and macOS (`launch/sandbox_elsewhere.rs`) the same is there and is
   off until somebody turns it on for an instance, because nobody has played for
@@ -201,8 +211,9 @@ library with no webview in its dependency tree at all.
   - *Skins* are downloaded into the middle of the assets, which every instance
     reads. So a game is told of an assets folder of its own, with links to the
     shared ones and a real `skins` in it.
-  - *Opening a page or a folder* goes to Geode through a file that the agent
-    writes (`Outside` in `agent/`), under the same rules as on Linux.
+  - *Opening a page or a folder*, and picking a file, goes to Geode through a
+    file that the agent writes (`Outside` in `agent/`), under the same rules as
+    on Linux.
   - *Discord* has the same stand-in as on Linux. On a Mac it listens in the
     game's folder for temporary files. On Windows mods stop at the first of
     Discord's names, which is Discord, so the agent has them look for a name of
@@ -227,6 +238,9 @@ library with no webview in its dependency tree at all.
     a PlayStation controller shows as an Xbox one, its middle button is not
     there, and its directional pad does nothing while two ways are pressed. What
     Minecraft 1.12.2 and older had for controllers, LWJGL 2's own, finds none.
+    And an older Windows can keep them all from a container: Server 2022 does,
+    and 2025 and Windows 11 do not. Nobody has tried Windows 10, which is older
+    still.
   - *The microphone* is given to a game on both unless `allow_microphone` is
     `false`. macOS asks the player as well, about Geode, because Geode is what
     started the game: `Info.plist` says what for and `Entitlements.plist` lets it
