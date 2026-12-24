@@ -16,7 +16,7 @@ use crate::events::{self, EventSink};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{broadcast, mpsc};
 
-use crate::error::{Error, Result};
+use crate::error::{Context, Error, Result};
 use crate::instance::content::ContentKind;
 use crate::instance::modpack::CLIENT_FILES;
 use crate::instance::nothing_hidden;
@@ -1159,7 +1159,9 @@ async fn start_again(
     // Last, because everything above may still move or fetch a file, and what
     // is there now is what the server loads, and what goes to players while it
     // runs.
-    let moved_aside = super::held_back::starting(&paths.server_run(id)).await?;
+    let moved_aside = super::held_back::starting(&paths.server_run(id))
+        .await
+        .ctx("looking for what the server added by itself")?;
     say_held(
         sink,
         id,

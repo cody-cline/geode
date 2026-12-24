@@ -611,11 +611,15 @@ async fn a_minecraft_server(place: &Place, kind: ServerKind) {
         format!("server-port={}\nmotd=boxed in\nlevel-type=minecraft\\:flat\n", port()),
     )
     .unwrap();
-    let plugins = kind == ServerKind::Paper;
-    if plugins {
+    // Which wants a newer Java than the oldest of them run on.
+    let plugin = kind == ServerKind::Paper && server.java_major.is_some_and(|java| java > 8);
+    if plugin {
         a_plugin(&client, &server, &run).await;
     }
-    let planted = if plugins { "plugins/planted.jar" } else { "mods/planted.jar" };
+    let planted = match kind {
+        ServerKind::Paper => "plugins/planted.jar",
+        _ => "mods/planted.jar",
+    };
     std::fs::create_dir_all(run.join(planted).parent().unwrap()).unwrap();
     let software = || std::fs::read(run.join(&server.jar)).ok();
     let before = software();
@@ -627,7 +631,7 @@ async fn a_minecraft_server(place: &Place, kind: ServerKind) {
     assert!(run.join(planted).is_file());
     it_starts_and_stops(&client, &paths, &server, planted).await;
     assert!(software() == before, "the server's own jar has changed");
-    assert!(!plugins || run.join("plugins/LuckPerms/config.yml").is_file());
+    assert!(!plugin || run.join("plugins/LuckPerms/config.yml").is_file());
     let held = server::held_back::list(&run).await.unwrap();
     assert_eq!(held.iter().map(|file| &file.path[..]).collect::<Vec<_>>(), [planted]);
 }
@@ -660,11 +664,12 @@ async fn it_starts_and_stops(
     let reach = server::run::made_of(server, run).read(this_program());
     attempt(&reach, "reach out", ["piston-meta.mojang.com:443"]).await.unwrap();
     attempt(&reach, "write", [run.join(planted)]).await.unwrap();
-    let software = match &server.launch {
+    let software = run.join(match &server.launch {
         LaunchKind::ArgFile(file) => file,
         LaunchKind::Jar => &server.jar,
-    };
-    for file in [software, "plugins/luckperms.jar"].map(|file| run.join(file)) {
+    });
+    let plugin = run.join("plugins/luckperms.jar");
+    for file in std::iter::once(software).chain(plugin.is_file().then_some(plugin)) {
         let went = attempt(&reach, "write", [&file]).await;
         assert!(went.is_err(), "it could write to {}: {went:?}", file.display());
     }

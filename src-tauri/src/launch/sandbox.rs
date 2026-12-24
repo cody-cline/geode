@@ -610,6 +610,13 @@ mod tests {
             script.push_str(&format!("cat {}\n", put(path)));
         }
         let library = put(paths.libraries().join("library"));
+        let one = put(paths.game_dir("own").join("mods/one.jar"));
+        script.push_str(&format!(
+            "echo x > {one} && echo changed a mod\n\
+             rm {one} && echo changed a mod\n\
+             mv mods others && echo changed a mod\n\
+             mkdir mods/.cache && echo x > mods/.cache/two.jar && echo has its cache\n"
+        ));
         script.push_str(&format!(
             "echo x > {library} && echo changed a library\n\
              ls {} && echo saw the home folder\n\
@@ -622,7 +629,8 @@ mod tests {
         let Some(said) = play(&scratch, &script, |_| {}).await else {
             return;
         };
-        for bad in ["secret", "changed a library", "saw the home", "message bus", "can type"] {
+        assert!(said.contains("has its cache"), "{said}");
+        for bad in ["secret", "changed a mod", "changed a library", "saw the home", "message bus", "can type"] {
             assert!(!said.contains(bad), "{bad}: {said}");
         }
         let home = paths.instance_home("own");

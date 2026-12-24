@@ -190,18 +190,25 @@ const MADE: [&str; 9] = [
 
 /// Whether this path in `run/` is a jar the server software made or fetched.
 fn made(rel: &Path) -> bool {
-    MADE.iter().any(|folder| rel.starts_with(folder)) && is_jar(rel) && !watches(rel)
+    let name = shown(rel);
+    MADE.iter().any(|folder| rel.starts_with(folder))
+        && (is_content_file(&name, ContentKind::Mod) || is_zip(&name) && name.starts_with("mods/1."))
+        && !watches(rel)
 }
 
-fn is_jar(rel: &Path) -> bool {
-    rel.file_name()
-        .is_some_and(|name| is_content_file(&name.to_string_lossy(), ContentKind::Mod))
+/// Up to 1.12.2 Forge took one for a mod as well, in `mods/` and in the folder
+/// in there with the game's version for a name. Anywhere else it is a mod's own
+/// data.
+fn is_zip(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".zip")
 }
 
 /// Whether this path in `run/` is a mod, a plugin or a client file.
 fn watches(rel: &Path) -> bool {
+    let name = shown(rel);
     rel.starts_with(CLIENT_FILES)
-        || (JARS.iter().any(|folder| rel.parent() == Some(Path::new(folder))) && is_jar(rel))
+        || (JARS.iter().any(|folder| rel.parent() == Some(Path::new(folder)))
+            && (is_content_file(&name, ContentKind::Mod) || is_zip(&name)))
 }
 
 /// Whether the server loads it, and not only its players.
@@ -692,12 +699,14 @@ mod tests {
         write(&run, "client-mods/planted.jar", "planted");
         write(&run, "client-files/options.txt", "fov:2");
         write(&run, "client-files/resourcepacks/planted.zip", "planted");
+        write(&run, "mods/planted.ZIP", "planted");
         let all = [
             "client-files/options.txt",
             "client-files/resourcepacks/planted.zip",
             "client-mods/planted.jar",
             "mods/lithium.jar",
             "mods/off.jar.disabled",
+            "mods/planted.ZIP",
             "mods/planted.jar",
         ];
         assert_eq!(held(&run).await, all);
@@ -856,6 +865,7 @@ mod tests {
         write(&run, ".fabric/server/game.jar", "planted");
         write(&run, "libraries/a/new.jar", "planted too");
         write(&run, ".fabric/notes.txt", "notes");
+        write(&run, "mods/map/tiles.zip", "a mod's own");
         let both = [".fabric/server/game.jar", "libraries/a/new.jar"];
         assert_eq!(stopped(&run).await.unwrap(), both);
         assert_eq!(held(&run).await, both);
@@ -868,6 +878,11 @@ mod tests {
         assert!(stopped(&run).await.unwrap().is_empty());
         assert!(starting(&run).await.unwrap().is_empty());
         assert!(run.join(".fabric/server/game.jar").exists());
+
+        // What Forge would load of it, when it was that old.
+        ready(&run).await.unwrap();
+        write(&run, "mods/1.12.2/planted.zip", "planted there");
+        assert_eq!(stopped(&run).await.unwrap(), ["mods/1.12.2/planted.zip"]);
     }
 
     /// Geode was updated while a server ran, or was not there to see it stop,

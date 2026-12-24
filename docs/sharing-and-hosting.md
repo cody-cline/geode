@@ -411,33 +411,37 @@ connects straight to the admin's machine. Nothing sits in the middle.
   still dropped when the server loads, so those jars read as untracked again;
   the only reason `left_by_dont_share` now asks anything else is that a record
   holding one of today's choices and nothing more looks exactly like one.
-- **What a running server puts there itself waits for the admin.** A server can
-  write anywhere in its `run/`, so somebody who broke into one could put a jar
-  in `mods/` and every player would have it with the next update. The folders
-  cannot be closed to the server, because some mods keep a cache in `mods/`. So
-  just before a server starts, Geode writes down the name and SHA-256 of every
-  file in `mods/`, `client-mods/` and `client-files/` that it could send
-  (`server/held_back.rs`), and until it has seen the server stop only those go,
-  plus what Geode puts there itself meanwhile: an install, an update, a mod
-  turned off or moved, a file added through the Content tab. Anything else is
-  held back. `server_mods` and `settings_sent` both leave it out, so it is in no
-  pack, revision, count or preview.
+- **What a running server puts there itself waits for the admin.** The jars that
+  are in a server's folders when it starts, and its `client-files/`, it can only
+  read (`run::made_of`). But it can add to the folders, because some mods keep a
+  cache in `mods/`, so somebody who broke into one could put a jar in there and
+  every player would have it with the next update. So just before a server
+  starts, Geode writes down the name and SHA-256 of every file in `mods/`,
+  `client-mods/`, `plugins/` and `client-files/` (`server/held_back.rs`), and
+  until it has seen the server stop only those go to players, plus what Geode
+  puts there itself meanwhile: an install, an update, a mod turned off or moved,
+  a file added through the Content tab. Anything else is held back.
+  `server_mods` and `settings_sent` both leave it out, so it is in no pack,
+  revision, count or preview. Nor does the server load it: what is held back in
+  `mods/` or `plugins/` is moved to `held-back/` when it next starts.
 
-  The Content tab lists what is held, and sending it is the admin's to say yes
+  The Content tab lists what is held, and allowing it is the admin's to say yes
   to in a dialog of the system's own (`desktop::ask_to`), which names every
   file: the window shows text from strangers, so a click in it is not enough.
   The yes is for what the file holds, so one that changes again is held again. A
   jar the admin drops into the folder while the server is stopped goes to
   players as it always did. One dropped in while it runs is asked about, since
-  nothing on the disk says who put it there.
+  nothing on the disk says who put it there. That goes for a plugin's own update
+  in `plugins/update/` too, and an allowed one Geode puts in place itself.
 
   The list is `held-back.json`, beside `run/` where the server cannot write, and
-  it travels when a server is moved or copied. A backup taken while the server
-  runs is looked through too, so that restoring it later does not turn what the
-  server had put there into the admin's. A host holds files back the same way
-  and says so in its log, and has no way to let one through: `geoded` sends no
-  packs, so that waits until the server is back in the app. A server from before
-  this has no list and sends what it has, until it is next started.
+  it travels with `held-back/` when a server is moved or copied. A backup taken
+  while the server runs is looked through too, so that restoring it later does
+  not turn what the server had put there into the admin's. A host holds files
+  back the same way and says so in its console, and has no button to let one
+  through: there the admin moves the file back out of `held-back/` while the
+  server is stopped. A server from before this has no list and sends what it
+  has, until it is next started.
 
   If Geode is killed while a server runs, nothing says when that server stopped,
   so what it was started with goes on being all that is sent until it has been
@@ -445,9 +449,10 @@ connects straight to the admin's machine. Nothing sits in the middle.
 
   What this does not stop, in a server somebody has broken into: its `config/`
   files, which the server writes all the time and which go to players as they
-  are if the admin sends them; a mod deleted or damaged, which players then lose
-  with their next update; and a server with its sandbox turned off, or on a
-  computer with none, which can write to the list itself. On Linux and macOS a
+  are if the admin sends them; what plugins download into folders of their own
+  and load again, as LuckPerms does with its libraries; and a server with its
+  sandbox turned off, or on a computer with none, which can change its own jars
+  and the list itself. On Linux and macOS a
   program the server started can also go on running once the server has stopped
   by itself, sandbox or not, and what that writes to the folders after that
   looks like the admin's own.
