@@ -377,7 +377,8 @@ pub fn helper() {
     system::helper();
 }
 
-#[cfg(any(windows, test))]
+// Its test needs 127.0.0.2, which a Mac does not have.
+#[cfg(any(windows, all(test, target_os = "linux")))]
 mod datagrams;
 
 #[cfg(target_os = "linux")]
