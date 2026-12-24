@@ -1,0 +1,121 @@
+run New-Item -ItemType Directory -Force "$env:OUT\her files\A folder" | Out-Null; [IO.File]::WriteAllText("$env:OUT\her files\pack.mcmeta", '{"pack":{"pack_format":34,"min_format":1,"max_format":999,"supported_formats":[1,999],"description":"dropped"}}'); Compress-Archive "$env:OUT\her files\pack.mcmeta" "$env:OUT\her files\Dropped päck.zip" -Force; Copy-Item "$env:OUT\her files\Dropped päck.zip" "$env:OUT\her files\Second.zip"; (Get-ChildItem "$env:OUT\her files").Name
+echo 1.21.1 boxed
+option guiScale:2
+answer yes
+answer no
+answer no
+game A vanilla 1.21.1 boxed
+wait A 200 textures/atlas/gui.png-atlas
+sleep 14
+front
+click 324 404
+sleep 3
+click 268 337
+sleep 3
+run powershell -NoProfile -ExecutionPolicy Bypass -File C:\try\scripts\shot.ps1 A-0-packs
+drag her files/Dropped päck.zip|her files/Second.zip
+sleep 4
+run powershell -NoProfile -ExecutionPolicy Bypass -File C:\try\scripts\shot.ps1 A-1-asked
+click 324 300
+sleep 3
+run powershell -NoProfile -ExecutionPolicy Bypass -File C:\try\scripts\shot.ps1 A-2-after
+run Get-ChildItem "$env:GEODE_HOME\instances\*\.minecraft\resourcepacks" | ForEach-Object FullName; Get-ChildItem -Recurse "$env:GEODE_HOME\instances\*\picked" | ForEach-Object FullName
+echo no this time
+drag her files/Second.zip
+sleep 3
+echo a folder
+drag her files/A folder
+sleep 3
+run powershell -NoProfile -ExecutionPolicy Bypass -File C:\try\scripts\shot.ps1 A-3-last
+bad A
+stop A
+echo 1.21.1 free
+option guiScale:2
+answer yes
+answer no
+answer no
+game F vanilla 1.21.1 free
+wait F 200 textures/atlas/gui.png-atlas
+sleep 14
+front
+click 324 404
+sleep 3
+click 268 337
+sleep 3
+run powershell -NoProfile -ExecutionPolicy Bypass -File C:\try\scripts\shot.ps1 F-0-packs
+drag her files/Dropped päck.zip|her files/Second.zip
+sleep 4
+run powershell -NoProfile -ExecutionPolicy Bypass -File C:\try\scripts\shot.ps1 F-1-asked
+click 324 300
+sleep 3
+run powershell -NoProfile -ExecutionPolicy Bypass -File C:\try\scripts\shot.ps1 F-2-after
+run Get-ChildItem "$env:GEODE_HOME\instances\*\.minecraft\resourcepacks" | ForEach-Object FullName; Get-ChildItem -Recurse "$env:GEODE_HOME\instances\*\picked" | ForEach-Object FullName
+echo no this time
+drag her files/Second.zip
+sleep 3
+echo a folder
+drag her files/A folder
+sleep 3
+run powershell -NoProfile -ExecutionPolicy Bypass -File C:\try\scripts\shot.ps1 F-3-last
+bad F
+stop F
+echo 26.4.1 boxed
+option guiScale:2
+answer yes
+answer no
+answer no
+game B vanilla 26.4.1 boxed
+wait B 200 textures/atlas/gui.png-atlas
+sleep 14
+front
+click 324 428
+sleep 3
+click 268 337
+sleep 3
+run powershell -NoProfile -ExecutionPolicy Bypass -File C:\try\scripts\shot.ps1 B-0-packs
+drag her files/Dropped päck.zip|her files/Second.zip
+sleep 4
+run powershell -NoProfile -ExecutionPolicy Bypass -File C:\try\scripts\shot.ps1 B-1-asked
+click 324 300
+sleep 3
+run powershell -NoProfile -ExecutionPolicy Bypass -File C:\try\scripts\shot.ps1 B-2-after
+run Get-ChildItem "$env:GEODE_HOME\instances\*\.minecraft\resourcepacks" | ForEach-Object FullName; Get-ChildItem -Recurse "$env:GEODE_HOME\instances\*\picked" | ForEach-Object FullName
+echo no this time
+drag her files/Second.zip
+sleep 3
+echo a folder
+drag her files/A folder
+sleep 3
+run powershell -NoProfile -ExecutionPolicy Bypass -File C:\try\scripts\shot.ps1 B-3-last
+bad B
+stop B
+echo 26.4.1 free
+option guiScale:2
+answer yes
+answer no
+answer no
+game G vanilla 26.4.1 free
+wait G 200 textures/atlas/gui.png-atlas
+sleep 14
+front
+click 324 428
+sleep 3
+click 268 337
+sleep 3
+run powershell -NoProfile -ExecutionPolicy Bypass -File C:\try\scripts\shot.ps1 G-0-packs
+drag her files/Dropped päck.zip|her files/Second.zip
+sleep 4
+run powershell -NoProfile -ExecutionPolicy Bypass -File C:\try\scripts\shot.ps1 G-1-asked
+click 324 300
+sleep 3
+run powershell -NoProfile -ExecutionPolicy Bypass -File C:\try\scripts\shot.ps1 G-2-after
+run Get-ChildItem "$env:GEODE_HOME\instances\*\.minecraft\resourcepacks" | ForEach-Object FullName; Get-ChildItem -Recurse "$env:GEODE_HOME\instances\*\picked" | ForEach-Object FullName
+echo no this time
+drag her files/Second.zip
+sleep 3
+echo a folder
+drag her files/A folder
+sleep 3
+run powershell -NoProfile -ExecutionPolicy Bypass -File C:\try\scripts\shot.ps1 G-3-last
+bad G
+stop G

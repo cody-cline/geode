@@ -74,7 +74,15 @@ impl Events for Said {
         }
     }
     // PICKED
+    // ASK
+    fn ask(&self, title: &str, text: &str, yes: &str, said: tokio::sync::oneshot::Sender<bool>) {
+        let next = ANSWERS.lock().unwrap().pop_front().unwrap_or_default();
+        println!("         asked {title:?} {text:?} [{yes}], and says {next}");
+        std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(1500)); said.send(next) });
+    }
+    // ASKED
 }
+static ANSWERS: Mutex<std::collections::VecDeque<bool>> = Mutex::new(std::collections::VecDeque::new());
 
 /// What somebody picks next, window by window.
 static PICKS: Mutex<std::collections::VecDeque<Vec<PathBuf>>> = Mutex::new(std::collections::VecDeque::new());
@@ -135,6 +143,7 @@ async fn main() {
             "echo" => {}
             // "pick <file>|<file>", or "pick" for a window that is closed again.
             "pick" => PICKS.lock().unwrap().push_back(rest.split('|').filter(|it| !it.is_empty()).map(|it| out.join(it)).collect()),
+            "answer" => ANSWERS.lock().unwrap().push_back(rest == "yes"),
             "alone" => ALONE.store(true, std::sync::atomic::Ordering::Relaxed),
             "prop" => next.props.push(rest.into()),
             "option" => next.options.push(rest.into()),
@@ -413,6 +422,11 @@ async fn main() {
             "type" => hands::text(rest),
             "click" => hands::click(words[0].parse().unwrap(), words[1].parse().unwrap()),
             "move" => hands::shift(words[0].parse().unwrap(), words[1].parse().unwrap()),
+            // "drag <file>|<file>": with the mouse, onto the middle of the game.
+            "drag" => {
+                let files: Vec<_> = rest.split('|').map(|it| out.join(it).display().to_string()).collect();
+                println!("         {}", tokio::task::block_in_place(|| hands::drag(&files)));
+            }
             "rect" => println!("         {}", hands::rect()),
             "windows" => println!("         {}", hands::windows().join(" | ")),
             // What a person would try with the game in front of them. With "links" it
@@ -644,8 +658,21 @@ async fn a_mod(client: &reqwest::Client, beside: &Path, one: &str, loader: &str,
     std::fs::write(to.join(file["filename"].as_str().unwrap()), jar).unwrap();
 }
 
+/// Drags files onto the middle of `rect`, by a program that has them in a window.
+fn dragged(rect: &str, mut by: std::process::Command, files: &[String]) -> String {
+    let n: Vec<i32> = rect.split(|c: char| !c.is_ascii_digit() && c != '-').filter_map(|it| it.parse().ok()).collect();
+    let at = if cfg!(target_os = "linux") { [n[1], n[2], n[4], n[5]] } else { [n[0], n[1], n[2], n[3]] };
+    let done = by.args([at[0] + at[2] / 2, at[1] + at[3] / 2].map(|it| it.to_string())).args(files).output().unwrap();
+    format!("{at:?} {}", String::from_utf8_lossy(&[done.stdout, done.stderr].concat()).trim().replace('\n', " / "))
+}
+
 #[cfg(target_os = "linux")]
 mod hands {
+    pub fn drag(files: &[String]) -> String {
+        let mut by = std::process::Command::new("python3");
+        by.arg("/home/codyc/.cache/geode-agents/voice-tmp/run/drag.py");
+        crate::dragged(&rect(), by, files)
+    }
     fn xdotool(args: &[&str]) -> String {
         let out = std::process::Command::new("xdotool").args(args).output().unwrap();
         String::from_utf8_lossy(&out.stdout).trim().to_string()
@@ -731,6 +758,11 @@ mod hands {
                 unsafe { PostMessageW(it, WM_CLOSE, 0, 0) };
             }
         }
+    }
+    pub fn drag(files: &[String]) -> String {
+        let mut by = std::process::Command::new(std::path::Path::new(&std::env::var_os("JAVA_HOME_17_X64").unwrap()).join("bin/java.exe"));
+        by.arg(r"C:\try\Drag.java");
+        crate::dragged(&rect(), by, files)
     }
     pub fn front() -> String {
         let it = window();
@@ -910,6 +942,7 @@ mod hands {
             let said = match what {
                 "front" => front(),
                 "rect" => rect(),
+                "drag" => drag(&rest.split('|').map(String::from).collect::<Vec<_>>()),
                 "windows" => windows().join("\x1f"),
                 "key" => { let (name, how) = rest.split_once(' ').unwrap(); key(name, how.parse().ok()); String::new() }
                 "text" => { text(rest); String::new() }
@@ -919,6 +952,13 @@ mod hands {
             };
             println!("{}", said.replace('\n', " "));
         }
+    }
+    pub fn drag(files: &[String]) -> String {
+        if let Some(said) = away(&format!("drag {}", files.join("|"))) { return said; }
+        let home = std::env::var_os("JAVA_HOME_21_arm64").or_else(|| std::env::var_os("JAVA_HOME_21_X64")).unwrap();
+        let mut by = std::process::Command::new(std::path::Path::new(&home).join("bin/java"));
+        by.arg("/tmp/try/Drag.java");
+        crate::dragged(&rect(), by, files)
     }
     pub fn front() -> String {
         if let Some(said) = away("front") { return said; }

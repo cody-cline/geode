@@ -1,0 +1,61 @@
+run mkdir -p "$OUT/her files/A folder" && cd "$OUT/her files" && rm -f *.zip && echo '{"pack":{"pack_format":34,"min_format":1,"max_format":999,"supported_formats":[1,999],"description":"dropped"}}' > pack.mcmeta && zip -q "Dropped päck.zip" pack.mcmeta && cp "Dropped päck.zip" "Second.zip" && ls
+echo 1.21.1 boxed
+option guiScale:2
+answer yes
+answer no
+answer no
+game A vanilla 1.21.1 boxed
+wait A 200 textures/atlas/gui.png-atlas
+sleep 14
+run for w in $(xdotool search --name Minecraft); do xprop -id $w -f WM_STATE 32c -set WM_STATE 1; done
+click 324 404
+sleep 3
+click 268 337
+sleep 3
+run import -window root $OUT/A-0-packs.png
+drag her files/Dropped päck.zip|her files/Second.zip
+sleep 4
+run import -window root $OUT/A-1-asked.png
+click 324 300
+sleep 3
+run import -window root $OUT/A-2-after.png
+run ls "$GEODE_HOME"/instances/try-[ab]/.minecraft/resourcepacks/
+echo no this time
+drag her files/Second.zip
+sleep 3
+echo a folder
+drag her files/A folder
+sleep 3
+run import -window root $OUT/A-3-last.png
+bad A
+stop A
+echo 26.4.1 boxed
+option guiScale:2
+answer yes
+answer no
+answer no
+game B vanilla 26.4.1 boxed
+wait B 200 textures/atlas/gui.png-atlas
+sleep 14
+run for w in $(xdotool search --name Minecraft); do xprop -id $w -f WM_STATE 32c -set WM_STATE 1; done
+click 324 428
+sleep 3
+click 268 337
+sleep 3
+run import -window root $OUT/B-0-packs.png
+drag her files/Dropped päck.zip|her files/Second.zip
+sleep 4
+run import -window root $OUT/B-1-asked.png
+click 324 300
+sleep 3
+run import -window root $OUT/B-2-after.png
+run ls "$GEODE_HOME"/instances/try-[ab]/.minecraft/resourcepacks/
+echo no this time
+drag her files/Second.zip
+sleep 3
+echo a folder
+drag her files/A folder
+sleep 3
+run import -window root $OUT/B-3-last.png
+bad B
+stop B

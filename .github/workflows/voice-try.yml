@@ -71,8 +71,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { on: windows-2022, scripts: 'pads-shake pads-ct21 pads-ct20', pads: dualshock }
-          - { on: windows-2025, scripts: 'pads-shake pads-ct21 pads-ct20', pads: dualshock }
+          - { on: windows-2022, scripts: 'drag-win' }
+          - { on: windows-2025, scripts: 'drag-win' }
     runs-on: ${{ matrix.on }}
     timeout-minutes: 120
     env:
@@ -273,7 +273,7 @@ jobs:
           codesign --verify --strict --verbose=2 "$app" 2>&1
   picks:
     if: contains(github.event.head_commit.message, '[picks]')
-    strategy: { fail-fast: false, matrix: { on: [macos-15-intel, macos-15] } }
+    strategy: { fail-fast: false, matrix: { on: [macos-15-intel, macos-15, windows-2022, windows-2025] } }
     runs-on: ${{ matrix.on }}
     timeout-minutes: 60
     steps:
@@ -281,10 +281,10 @@ jobs:
       - run: mkdir ../dist && echo x > ../dist/index.html
         shell: bash
       - run: cargo test --test pick_try --no-run
-      - run: ../.github/try/picks.sh
+      - run: ../.github/try/picks.sh ask
         if: runner.os == 'macOS'
         timeout-minutes: 10
-      - run: ..\.github\try\picks.ps1
+      - run: ..\.github\try\picks.ps1 ask
         if: runner.os == 'Windows'
         shell: pwsh
         timeout-minutes: 10
@@ -452,7 +452,7 @@ jobs:
       - run: cargo test --no-default-features --test game_try --no-run
       - uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925
         continue-on-error: true
-      - run: ../.github/try/game.sh voice-mac discord-mac picks-26.4.1
+      - run: ../.github/try/game.sh drag-mac
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:

@@ -1,0 +1,91 @@
+run mkdir -p "$OUT/her files/A folder" && cd "$OUT/her files" && rm -f *.zip && echo '{"pack":{"pack_format":34,"min_format":1,"max_format":999,"supported_formats":[1,999],"description":"dropped"}}' > pack.mcmeta && zip -q "Dropped päck.zip" pack.mcmeta && cp "Dropped päck.zip" "Second.zip" && ls
+echo 1.21.1 boxed
+option guiScale:2
+answer yes
+answer no
+answer no
+game A vanilla 1.21.1 boxed
+wait A 200 textures/atlas/gui.png-atlas
+sleep 14
+front
+click 324 404
+sleep 3
+click 268 337
+sleep 3
+run screencapture -x "$OUT/A-0-packs.png"
+drag her files/Dropped päck.zip|her files/Second.zip
+sleep 4
+run screencapture -x "$OUT/A-1-asked.png"
+click 324 300
+sleep 3
+run screencapture -x "$OUT/A-2-after.png"
+run ls "$GEODE_HOME"/instances/*/.minecraft/resourcepacks/ "$GEODE_HOME"/instances/*/picked
+echo no this time
+drag her files/Second.zip
+sleep 3
+echo a folder
+drag her files/A folder
+sleep 3
+run screencapture -x "$OUT/A-3-last.png"
+bad A
+stop A
+echo 26.4.1 boxed
+option guiScale:2
+answer yes
+answer no
+answer no
+game B vanilla 26.4.1 boxed
+wait B 200 textures/atlas/gui.png-atlas
+sleep 14
+front
+click 324 428
+sleep 3
+click 268 337
+sleep 3
+run screencapture -x "$OUT/B-0-packs.png"
+drag her files/Dropped päck.zip|her files/Second.zip
+sleep 4
+run screencapture -x "$OUT/B-1-asked.png"
+click 324 300
+sleep 3
+run screencapture -x "$OUT/B-2-after.png"
+run ls "$GEODE_HOME"/instances/*/.minecraft/resourcepacks/ "$GEODE_HOME"/instances/*/picked
+echo no this time
+drag her files/Second.zip
+sleep 3
+echo a folder
+drag her files/A folder
+sleep 3
+run screencapture -x "$OUT/B-3-last.png"
+bad B
+stop B
+echo 26.4.1 free
+option guiScale:2
+answer yes
+answer no
+answer no
+game G vanilla 26.4.1 free
+wait G 200 textures/atlas/gui.png-atlas
+sleep 14
+front
+click 324 428
+sleep 3
+click 268 337
+sleep 3
+run screencapture -x "$OUT/G-0-packs.png"
+drag her files/Dropped päck.zip|her files/Second.zip
+sleep 4
+run screencapture -x "$OUT/G-1-asked.png"
+click 324 300
+sleep 3
+run screencapture -x "$OUT/G-2-after.png"
+run ls "$GEODE_HOME"/instances/*/.minecraft/resourcepacks/ "$GEODE_HOME"/instances/*/picked
+echo no this time
+drag her files/Second.zip
+sleep 3
+echo a folder
+drag her files/A folder
+sleep 3
+run screencapture -x "$OUT/G-3-last.png"
+bad G
+stop G

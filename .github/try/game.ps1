@@ -42,7 +42,7 @@ $shots = Start-Job {
     Start-Sleep 5
   }
 }
-Copy-Item -Recurse "$PSScriptRoot\scripts" C:\try\scripts -Force
+Copy-Item -Recurse "$PSScriptRoot\scripts" C:\try\scripts -Force; Copy-Item "$PSScriptRoot\Drag.java" C:\try
 $exe = (Get-ChildItem target\debug -Recurse -Filter game_try-*.exe | Sort-Object LastWriteTime | Select-Object -Last 1).FullName
 foreach ($one in $Scripts -split ' ') {
   "######## $one $(Get-Date -Format HH:mm:ss)"

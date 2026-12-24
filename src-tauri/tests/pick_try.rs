@@ -25,11 +25,25 @@ fn main() {
         kinds: vec!["txt".into(), "json".into()],
         label: "Settings (.txt)".into(),
     };
+    let (args_ask, asked_in) = (args[0] == "ask", window.folder.clone().unwrap_or_default());
     let sink = geode_lib::desktop::sink(app.handle().clone());
     let handle = app.handle().clone();
     tauri::async_runtime::spawn(async move {
         let wait = std::env::var("PICK_WAIT").ok().and_then(|it| it.parse().ok()).unwrap_or(0);
         tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+        // ASK
+        if args_ask {
+            for _ in 0..3 {
+                let (said, answer) = tokio::sync::oneshot::channel();
+                let from = std::time::Instant::now();
+                sink.ask("Give the game this file?", &format!("{}/one.txt\n\nThe game gets a copy. Choose Cancel if you did not just drop this on it.", asked_in.display()), "Give a copy", said);
+                println!("said {:?} after {:?}", answer.await, from.elapsed());
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            handle.exit(0);
+            return;
+        }
+        // ASKED
         for turn in 0..2 {
             let (picked, files) = tokio::sync::oneshot::channel();
             let again = geode_lib::events::FileWindow { title: format!("{} {turn}", window.title), kinds: window.kinds.clone(), label: window.label.clone(), folder: window.folder.clone(), name: window.name.clone(), ..window };

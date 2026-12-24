@@ -154,7 +154,7 @@ public final class Outside {
         }
     }
 
-    /** What the last window to pick files in was asked for under. */
+    /** What files were asked for under the last time. */
     private static long asks = System.currentTimeMillis();
 
     /**
@@ -184,8 +184,25 @@ public final class Outside {
         }
     }
 
-    /** What SDL's callback was given last, which is to be there while it looks. */
-    private static volatile Object given;
+    /** What a callback was given last, which is to be there while it looks. */
+    private static final ThreadLocal<Object> GIVEN = new ThreadLocal<Object>();
+
+    /** Where each of these names is, and a zero after the last. */
+    private static long list(ClassLoader lwjgl, String[] all) throws Exception {
+        Method address = Class.forName("org.lwjgl.system.MemoryUtil", true, lwjgl)
+                .getMethod("memAddress", ByteBuffer.class);
+        ByteBuffer list = ByteBuffer.allocateDirect(8 * all.length + 8);
+        ByteBuffer[] names = new ByteBuffer[all.length];
+        list.order(ByteOrder.nativeOrder());
+        for (int i = 0; i < all.length; i++) {
+            byte[] name = (all[i] + "\0").getBytes("UTF-8");
+            names[i] = ByteBuffer.allocateDirect(name.length);
+            names[i].put(name).flip();
+            list.putLong(8 * i, (Long) address.invoke(null, names[i]));
+        }
+        GIVEN.set(new Object[] {list, names});
+        return (Long) address.invoke(null, list);
+    }
 
     /** SDL goes on at once, and calls back with the answer from wherever it is. */
     private static void shown(final ClassLoader lwjgl, String how, final Object[] told)
@@ -225,22 +242,9 @@ public final class Outside {
                 try {
                     String files = asked == null ? null : answer(asked);
                     String[] all = files == null ? new String[0] : files.split("\\|");
-                    Method address = Class.forName("org.lwjgl.system.MemoryUtil", true, lwjgl)
-                            .getMethod("memAddress", ByteBuffer.class);
-                    // Where each of the names is, and a zero after the last.
-                    ByteBuffer list = ByteBuffer.allocateDirect(8 * all.length + 8);
-                    ByteBuffer[] names = new ByteBuffer[all.length];
-                    list.order(ByteOrder.nativeOrder());
-                    for (int i = 0; i < all.length; i++) {
-                        byte[] name = (all[i] + "\0").getBytes("UTF-8");
-                        names[i] = ByteBuffer.allocateDirect(name.length);
-                        names[i].put(name).flip();
-                        list.putLong(8 * i, (Long) address.invoke(null, names[i]));
-                    }
-                    given = new Object[] {list, names};
                     Class.forName("org.lwjgl.sdl.SDL_DialogFileCallbackI", true, lwjgl)
                             .getMethod("invoke", long.class, long.class, int.class)
-                            .invoke(told[named], told[named + 1], address.invoke(null, list), -1);
+                            .invoke(told[named], told[named + 1], list(lwjgl, all), -1);
                 } catch (Throwable t) {
                     // Then it is as if somebody had closed the window.
                 }
@@ -248,6 +252,134 @@ public final class Outside {
         };
         waits.setDaemon(true);
         waits.start();
+    }
+
+    /** What hears of files that were dropped on the game. */
+    private interface Drop {
+        void of(String[] files) throws Exception;
+    }
+
+    /**
+     * Whether any of these is not for the game to read. Geode then asks whether
+     * it may have a copy: see <code>launch/files.rs</code>. The game goes on
+     * meanwhile, and <code>drop</code> hears of them once somebody has answered.
+     */
+    private static boolean outside(List<String> files, final Drop drop) throws Exception {
+        final List<String> own = new ArrayList<String>();
+        final StringBuilder line = next("drop");
+        for (String file : files) {
+            if (new File(file).canRead()) {
+                own.add(file);
+            } else {
+                add(line, "file", file);
+            }
+        }
+        if (own.size() == files.size()) {
+            return false;
+        }
+        Thread waits = new Thread("Geode's dropped files") {
+            @Override
+            public void run() {
+                try {
+                    String copies = answer(line.toString());
+                    if (copies != null) {
+                        own.addAll(Arrays.asList(copies.split("\\|")));
+                    }
+                    if (!own.isEmpty()) {
+                        drop.of(own.toArray(new String[0]));
+                    }
+                } catch (Throwable t) {
+                    // Then it is as if nothing had been dropped.
+                }
+            }
+        };
+        waits.setDaemon(true);
+        waits.start();
+        return true;
+    }
+
+    /** Files that were dropped on the game, which GLFW would tell <code>callback</code> of. */
+    public static void dropped(final Object callback, final long window, int count, long names)
+            throws Exception {
+        final ClassLoader lwjgl = callback.getClass().getClassLoader();
+        final Method tell = Class.forName("org.lwjgl.glfw.GLFWDropCallbackI", true, lwjgl)
+                .getMethod("invoke", long.class, int.class, long.class);
+        Method name = Class.forName("org.lwjgl.glfw.GLFWDropCallback", true, lwjgl)
+                .getMethod("getName", long.class, int.class);
+        List<String> files = new ArrayList<String>();
+        for (int i = 0; i < count; i++) {
+            files.add((String) name.invoke(null, names, i));
+        }
+        boolean waits = outside(files, new Drop() {
+            public void of(String[] files) throws Exception {
+                tell.invoke(callback, window, files.length, list(lwjgl, files));
+            }
+        });
+        if (!waits) {
+            tell.invoke(callback, window, count, names);
+        }
+    }
+
+    /** SDL's events for a file that was dropped, for the last of them, and one that a game leaves alone. */
+    private static final int FILE = 0x1000;
+    private static final int LAST = 0x1003;
+    private static final int OVER_IT = 0x1004;
+
+    /** The files dropped so far that are not for the game to read. */
+    private static final List<String> DROPPED = new ArrayList<String>();
+    private static Method type;
+
+    /** The same from SDL, which has an event for each file: what the game polled, if <code>any</code>. */
+    public static boolean polled(boolean any, final Object event) {
+        try {
+            if (!any || event == null) {
+                return any;
+            }
+            if (type == null) {
+                type = event.getClass().getMethod("type");
+            }
+            int what = (Integer) type.invoke(event);
+            if (what != FILE && what != LAST) {
+                return true;
+            }
+            Object drop = call(event, "drop");
+            String file = what == FILE ? (String) call(drop, "dataString") : null;
+            if (file != null && !new File(file).canRead()) {
+                DROPPED.add(file);
+                call(event, "type", OVER_IT);
+            } else if (what == LAST && !DROPPED.isEmpty()) {
+                List<String> files = new ArrayList<String>(DROPPED);
+                DROPPED.clear();
+                final int window = (Integer) call(drop, "windowID");
+                outside(files, new Drop() {
+                    public void of(String[] files) throws Exception {
+                        for (String file : files) {
+                            push(event.getClass(), FILE, window, file);
+                        }
+                        push(event.getClass(), LAST, window, null);
+                    }
+                });
+            }
+        } catch (Throwable t) {
+            // Then the game hears of it as it did before.
+        }
+        return any;
+    }
+
+    private static void push(Class<?> events, int what, int window, String file) throws Exception {
+        ClassLoader lwjgl = events.getClassLoader();
+        Object event = events.getMethod("create").invoke(null);
+        call(event, "type", what);
+        Object drop = call(event, "drop");
+        call(drop, "windowID", window);
+        if (file != null) {
+            // Never freed, because nobody can say when the game has read it.
+            Object name = Class.forName("org.lwjgl.system.MemoryUtil", true, lwjgl)
+                    .getMethod("memUTF8", CharSequence.class).invoke(null, file);
+            drop.getClass().getMethod("data", ByteBuffer.class).invoke(drop, name);
+        }
+        Class.forName("org.lwjgl.sdl.SDLEvents", true, lwjgl).getMethod("SDL_PushEvent", events)
+                .invoke(null, event);
     }
 
     private static Object property(Class<?> all, String kind, Object of, String name,
@@ -262,10 +394,15 @@ public final class Outside {
                 : of.getClass().getMethod(name, int.class).invoke(of, with);
     }
 
+    /** The start of a line that asks for files, and is answered under a number of its own. */
+    private static synchronized StringBuilder next(String what) {
+        return new StringBuilder(what + "?id=" + ++asks);
+    }
+
     /** The start of a line that asks for a window. */
-    private static synchronized StringBuilder ask(Object title, Object path, boolean save, Object many)
+    private static StringBuilder ask(Object title, Object path, boolean save, Object many)
             throws Exception {
-        StringBuilder line = new StringBuilder("pick?id=" + ++asks);
+        StringBuilder line = next("pick");
         add(line, "save", save ? 1 : null);
         add(line, "many", Boolean.TRUE.equals(many) ? 1 : null);
         add(line, "title", title);

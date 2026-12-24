@@ -24,7 +24,7 @@ exe=$(ls -t $(find target/debug -type f -perm +111 -name 'game_try-*' | grep -v 
     end if
   end repeat
 end tell' 2>/dev/null | grep . | sed "s/^/$(date +%H:%M:%S) allowed: /" >> /tmp/try/out/allowed.txt; sleep 2; done ) & allow=$!
-rm -f /tmp/try/hands.*; mkfifo /tmp/try/hands.in /tmp/try/hands.out
+cp ../.github/try/Drag.java /tmp/try/; rm -f /tmp/try/hands.*; mkfifo /tmp/try/hands.in /tmp/try/hands.out
 "$exe" hands < /tmp/try/hands.in > /tmp/try/hands.out 2>/tmp/try/hands.txt & helping=$!
 for one in "$@"; do
   echo "######## $one $(date +%H:%M:%S)"

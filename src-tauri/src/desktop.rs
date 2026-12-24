@@ -11,15 +11,15 @@ use std::sync::Arc;
 
 use tauri::{AppHandle, Emitter};
 #[cfg(not(target_os = "macos"))]
-use tauri_plugin_dialog::{DialogExt, FilePath};
-use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_dialog::FilePath;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tokio::sync::oneshot;
 
 use crate::error::{Error, Result};
 use crate::events::{EventSink, Events, FileWindow};
 use crate::tray;
 
-/// Whether a window to pick files in is up, of which there is never a second.
+/// Whether a window is up that a game asked for, of which there is never a second.
 /// Not `tray::DIALOG_UP`: a mod asks for these, and must not be what keeps
 /// somebody from Geode's own.
 static PICKING: AtomicBool = AtomicBool::new(false);
@@ -92,6 +92,19 @@ impl Events for Desktop {
                 }
             }
         }
+    }
+
+    fn ask(&self, title: &str, text: &str, yes: &str, said: oneshot::Sender<bool>) {
+        if PICKING.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        #[cfg(windows)]
+        may_come_to_the_front();
+        let buttons = MessageDialogButtons::OkCancelCustom(yes.into(), "Cancel".into());
+        self.0.dialog().message(text).title(title).buttons(buttons).show(move |yes| {
+            PICKING.store(false, Ordering::SeqCst);
+            let _ = said.send(yes);
+        });
     }
 }
 
