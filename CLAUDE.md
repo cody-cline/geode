@@ -146,11 +146,12 @@ gated by `tsc` alone, which is strict (`noUnusedLocals`,
 on its own serves a UI with no backend to talk to, which is why the palette
 page at `?palette` exists.
 
-Integration tests live in `src-tauri/tests/`. Six of the files run offline in
-a normal `cargo test` — `pack_host.rs`, `pack_reader.rs` and `host_lock.rs` (the
-process players talk to, the one that opens packs and a locked `geoded`, each
-started for real and asked through `/proc` what it can reach),
-`backup_roundtrip.rs` (five tests that write and
+Integration tests live in `src-tauri/tests/`. Seven of the files run offline in
+a normal `cargo test` — `sandbox.rs` (a program inside the sandbox that tries to
+get out, and with `--ignored` real servers in it), `pack_host.rs`,
+`pack_reader.rs` and `host_lock.rs` (the process players talk to, the one that
+opens packs and a locked `geoded`, each started for real and asked through
+`/proc` what it can reach), `backup_roundtrip.rs` (five tests that write and
 restore a real zip, and an ignored sixth that does it with a file over 4 GiB),
 `header_wire_format.rs` (one that proves a bcrypt CurseForge key reaches the
 socket unmangled) and `curseforge_fingerprints.rs` (24 that pin what a
@@ -241,7 +242,14 @@ not limited. When something does not work in there, find the one path it lacks,
 and never open the folder around it: `servers/<id>/` holds `share.json`, which
 is why the probe has a `probe/` of its own to write in. Nothing inside can make
 a symbolic link, and Geode leans on that, because it goes through `run/` from
-outside. A link in there was made by a person, so it is followed. A computer
+outside. A link in there was made by a person, so it is followed. `sandbox/` has
+a file for each system, and `tests/sandbox.rs` tries to get out of all three; a
+change to one is not done until that has run there. On Windows the sandbox is
+Geode started a second time, so both programs answer `sandbox::helper()` before
+anything else, and a Java in there is told by the probe what it may not ask the
+drive (`contained_arg` in `server/probe.rs`): without that no server starts. A
+proxy has no sandbox on Windows (`ServerKind::sandbox_missing`), and BuildTools
+has one on Linux only (`server/install.rs`). A computer
 that cannot sandbox still starts the server, and says so on its page and in its
 console. The off switch, `allow_unsandboxed`, is never set by a pack or a
 transfer.
@@ -379,7 +387,8 @@ a licensing position as much as a size optimisation — see
 reach, so treat its ceilings, its uniform 401, and its rule that nothing is read
 from disk until a code has matched as load-bearing. It is a process of its own,
 which `share/answers.rs` starts: `geode answer-players`, in a sandbox that holds
-the built packs and nothing else, with no network but the port it is handed.
+the built packs and nothing else, and on Linux with no network but the port it
+is handed.
 Write `answers.rs` as if a stranger were running the other side, because one day
 one may be. It decides everything (which code opens what, how many packs are
 built, how much disk they take), the codes and the certificate's key stay there,
