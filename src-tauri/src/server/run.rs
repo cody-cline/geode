@@ -2594,6 +2594,58 @@ mod tests {
         assert_eq!((&last["done"], &last["error"]), (&true.into(), &why.into()), "{said:?}");
     }
 
+    /// A world on another disk goes on working, by the name the server has for
+    /// it, and a link is not a way to Geode's own files.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_sandboxed_server_reaches_what_was_linked_and_not_the_accounts() {
+        use std::os::unix::fs::symlink;
+
+        if crate::sandbox::unavailable().await.is_some() {
+            return;
+        }
+        let scratch = crate::paths::Scratch::new("run-links");
+        let disk = crate::paths::Scratch::new("run-links-disk");
+        let (geode, disk) = (&scratch.paths.root, &disk.paths.root);
+        let run = scratch.paths.server_run("survival");
+        let shared = scratch.paths.server_run("creative").join("config");
+        for dir in [&run.join("plugins"), &shared, &disk.join("world"), &disk.join("nether")] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("file"), "x").unwrap();
+        }
+        std::fs::write(geode.join("accounts.json"), "x").unwrap();
+        std::fs::write(scratch.paths.server("creative").join("share.json"), "x").unwrap();
+
+        symlink(disk.join("world"), run.join("world")).unwrap();
+        symlink(disk.join("nether"), disk.join("world/DIM-1")).unwrap();
+        symlink("../../../creative/run/config", run.join("plugins/shared")).unwrap();
+        symlink("../../../accounts.json", run.join("accounts")).unwrap();
+        symlink("../../creative", run.join("creative")).unwrap();
+        symlink(geode.parent().unwrap(), run.join("above")).unwrap();
+        symlink("/nowhere", run.join("nowhere")).unwrap();
+
+        let recorder = std::sync::Arc::new(crate::events::Recorder::default());
+        let sink: EventSink = recorder.clone();
+        let reach = Reach::default().write(&run);
+        let reach = reach_through_links(&sink, &scratch.paths, "survival", reach).unwrap();
+        let can = |script: &str| {
+            let mut command = crate::sandbox::command(Path::new("/bin/sh"), &reach);
+            command.args(["-c", script]).current_dir(&run);
+            async move { command.output().await.unwrap().status.success() }
+        };
+        for file in ["world/file", "world/DIM-1/file", "plugins/shared/file"] {
+            assert!(can(&format!("cat {file} && echo y > {file}")).await, "{file} cannot be used");
+        }
+        let above = format!("above/{}/accounts.json", geode.file_name().unwrap().display());
+        for file in ["accounts", "creative/share.json", &above] {
+            assert!(run.join(file).is_file(), "{file} is not there to be reached at all");
+            assert!(!can(&format!("cat {file}")).await, "{file} can be reached");
+        }
+        let said: Vec<_> = recorder.events().iter().map(|(_, e)| e["line"].to_string()).collect();
+        assert_eq!(said.iter().filter(|line| line.contains("can use that too")).count(), 3, "{said:?}");
+        assert_eq!(said.iter().filter(|line| line.contains("cannot follow it")).count(), 3, "{said:?}");
+    }
+
     /// Off means off: the commands Geode learned while the probe was on are a
     /// thing read out of that server, and the setting says the console falls
     /// back to no suggestions from the next start. The file outlived it, so

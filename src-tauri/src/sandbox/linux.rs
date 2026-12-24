@@ -153,7 +153,7 @@ fn build(program: &Path, reach: &Reach, flags: &[&str]) -> Command {
     // SAFETY: nothing but system calls, which is all that is allowed
     // between the fork and the exec.
     unsafe { command.pre_exec(shut_behind) };
-    if let Ok(rules) = no_new_links() {
+    if let Ok(rules) = refused_calls(reach.no_sockets && !can_shut_out_sockets()) {
         command.arg("--seccomp").arg(rules.as_raw_fd().to_string());
         let hand_over = move || {
             // SAFETY: two system calls on a file this closure owns.
@@ -173,6 +173,17 @@ fn build(program: &Path, reach: &Reach, flags: &[&str]) -> Command {
     command
 }
 
+/// Whether Linux can keep a program from the unix sockets that are in no folder.
+///
+/// Hiding folders does not hide those. X11 listens on one, and whoever reaches
+/// it can type into every window. Landlock can forbid them from Linux 6.12 on.
+/// Before that a program that needs no unix sockets is refused all of them,
+/// and for one that does they stay open.
+fn can_shut_out_sockets() -> bool {
+    // SAFETY: with no rules and this flag, it only answers which version it is.
+    unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, 0, 0, 1) >= 6 }
+}
+
 /// Close the ways past bubblewrap that are not in the filesystem.
 fn shut_behind() -> std::io::Result<()> {
     // SAFETY: plain system calls on numbers and one array that outlives
@@ -181,12 +192,8 @@ fn shut_behind() -> std::io::Result<()> {
         // A file some library in Geode left open would still be open
         // inside.
         libc::syscall(libc::SYS_close_range, 3, u32::MAX, libc::CLOSE_RANGE_CLOEXEC);
-        // A unix socket with an abstract name is in no folder, so hiding
-        // folders does not hide it. X11 listens on one, and whoever can
-        // reach that can type into every window. Landlock can forbid them
-        // from Linux 6.12 on; before that this fails and they stay open.
-        // The three are files, network and scope, and the scope is
-        // `LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET`.
+        // See `can_shut_out_sockets`. The three are files, network and
+        // scope, and the scope is `LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET`.
         let rules: [u64; 3] = [0, 0, 1];
         let size = std::mem::size_of_val(&rules);
         let ruleset = libc::syscall(libc::SYS_landlock_create_ruleset, &rules, size, 0);
@@ -216,14 +223,15 @@ fn wait_for_what_is_inside() -> std::io::Result<()> {
     Ok(())
 }
 
-/// A rule for the kernel that what is inside makes no symbolic links.
+/// A rule for the kernel that what is inside makes no symbolic links, and with
+/// `no_sockets` no unix sockets.
 ///
 /// Geode reads and writes the same folders from outside, where a link to
 /// somebody's keys leads to their keys. A program that cannot make one
 /// cannot send Geode anywhere, and a link that is there was put there by a
 /// person. `io_uring` goes too, because it can be asked for the same thing
 /// without a system call to refuse.
-fn no_new_links() -> std::io::Result<std::fs::File> {
+fn refused_calls(no_sockets: bool) -> std::io::Result<std::fs::File> {
     use std::io::Write;
 
     #[cfg(target_arch = "x86_64")]
@@ -253,6 +261,15 @@ fn no_new_links() -> std::io::Result<std::fs::File> {
     ];
     for call in calls {
         rules.extend([(IS, 0, 1, *call as u32), (ANSWER, 0, 0, refuse)]);
+    }
+    if no_sockets {
+        rules.extend([
+            (IS, 0, 3, libc::SYS_socket as u32),
+            // The first thing it was given, which is the kind of socket.
+            (LOAD, 0, 0, 16),
+            (IS, 0, 1, libc::AF_UNIX as u32),
+            (ANSWER, 0, 0, refuse),
+        ]);
     }
     rules.push((ANSWER, 0, 0, libc::SECCOMP_RET_ALLOW));
 
@@ -455,11 +472,46 @@ mod tests {
         let ask = format!("import socket; socket.socket(socket.AF_UNIX).connect('\\0{name}')");
         let out = Command::new(python).args(["-c", &ask]).output().await.unwrap();
         assert!(out.status.success(), "it is not there to be reached at all");
-        let out = command(python, &Reach::default()).args(["-c", &ask]).output().await.unwrap();
+
+        // Linux before 6.12 has no way to say so for the first of these.
+        let reach = Reach { no_sockets: true, ..Reach::default() };
+        for reach in [Reach::default(), reach].iter().skip(usize::from(!can_shut_out_sockets())) {
+            let out = command(python, reach).args(["-c", &ask]).output().await.unwrap();
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(said.contains("PermissionError"), "{said}");
+        }
+    }
+
+    /// And the way it is done where Linux is older, which on this computer may
+    /// be nowhere: the same rule, asked of the sockets a server does need too.
+    #[tokio::test]
+    async fn a_program_refused_unix_sockets_still_has_the_network() {
+        use std::process::Stdio;
+
+        let python = Path::new("/usr/bin/python3");
+        if unavailable().await.is_some() || !python.exists() {
+            return;
+        }
+        let rules = refused_calls(true).unwrap();
+        let out = Command::new("bwrap")
+            .args(["--ro-bind", "/", "/", "--seccomp", "0", "--", "/usr/bin/python3", "-c"])
+            .arg(
+                "import socket as s\n\
+                 s.socket(s.AF_INET); s.socket(s.AF_INET6); s.socketpair()\n\
+                 try: s.socket(s.AF_UNIX)\n\
+                 except PermissionError: print('refused')",
+            )
+            .stdin(Stdio::from({
+                use std::io::Seek;
+                let mut rules = rules;
+                rules.rewind().unwrap();
+                rules
+            }))
+            .output()
+            .await
+            .unwrap();
         let said = String::from_utf8_lossy(&out.stderr);
-        // Linux before 6.12 has no way to say so.
-        let old = unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, 0, 0, 1) } < 6;
-        assert_eq!(said.contains("PermissionError"), !old, "{said}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "refused\n", "{said}");
     }
 
     /// A Java is given the folder it is in. A script that is only called
