@@ -280,7 +280,7 @@ fn hold(order: &mut Order) -> Result<u32> {
         }
     }
     let job = job()?;
-    let mut open: Vec<(Talk, u16)> = Vec::new();
+    let mut open: Vec<Door> = Vec::new();
     if order.plays {
         // Neither is worth more than playing without it.
         if let Err(why) = lend_the_mouse() {
@@ -289,7 +289,8 @@ fn hold(order: &mut Order) -> Result<u32> {
         match way_out(order, container, &job) {
             Ok(port) => {
                 order.told.push(("GEODE_LOCALHOST".into(), port.to_string().into()));
-                open.push((Talk::Connections, port));
+                // Which is for the game, and for nobody out here.
+                open.extend(["127.0.0.1", "::1"].map(|at| (Talk::Connections, at, port)));
             }
             Err(why) => crate::ownlog::say(format!(
                 "The game cannot join a server on this computer: {why}"
@@ -467,7 +468,7 @@ fn wait(
     order: &Order,
     container: PSID,
     job: &OwnedHandle,
-    mut open: Vec<(Talk, u16)>,
+    mut open: Vec<Door>,
 ) -> Result<u32> {
     // SAFETY: handles this process owns, and a number that is only an answer.
     unsafe {
@@ -503,8 +504,12 @@ enum Talk {
     Datagrams,
 }
 
+/// What has been opened for this computer, at which of its addresses.
+type Door = (Talk, &'static str, u16);
+
 /// Open every port that is open inside for this computer as well, unless it is
-/// in `open` already.
+/// in `open` already. One that somebody else still has, like the server that ran
+/// here a moment ago, is tried again the next time.
 ///
 /// For the first few of them, because each is one more program running, and
 /// what is inside can open as many ports as it likes.
@@ -512,11 +517,8 @@ enum Talk {
 /// Not for the rest of the network, which reaches the program itself. What
 /// comes through here comes from this computer whatever the program thinks,
 /// and there it would be everybody a server is asked to ban.
-fn doors(order: &Order, container: PSID, job: &OwnedHandle, open: &mut Vec<(Talk, u16)>) {
+fn doors(order: &Order, container: PSID, job: &OwnedHandle, open: &mut Vec<Door>) {
     for (talk, at, port) in listening(job) {
-        if open.contains(&(talk, port)) || open.len() == 16 {
-            continue;
-        }
         // Not when the program said nobody else may have the port, which Java
         // does unless it is told not to. `localhost` is two addresses, and a
         // game with a newer Forge tries only the first one Windows names, as a
@@ -527,17 +529,18 @@ fn doors(order: &Order, container: PSID, job: &OwnedHandle, open: &mut Vec<(Talk
             (Talk::Connections, At::ThisComputer) => (RELAY_HERE, &["::1"]),
             (Talk::Datagrams, _) => (RELAY_DATAGRAMS, &["127.0.0.1", "::1"]),
         };
-        let mut opened = false;
         for &at in addresses {
+            if open.contains(&(talk, at, port)) || open.len() == 32 {
+                continue;
+            }
             let socket = match talk {
                 Talk::Connections => TcpListener::bind((at, port)).map(OwnedSocket::from),
                 Talk::Datagrams => UdpSocket::bind((at, port)).map(OwnedSocket::from),
             };
             let Ok(socket) = socket else { continue };
-            opened |= hand_over(order, container, job, role, &socket, port).is_ok();
-        }
-        if opened {
-            open.push((talk, port));
+            if hand_over(order, container, job, role, &socket, port).is_ok() {
+                open.push((talk, at, port));
+            }
         }
     }
 }
