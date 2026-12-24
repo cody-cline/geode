@@ -5,7 +5,10 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import {
   availableToast,
@@ -223,4 +226,167 @@ test("a build that cannot verify an update is never given a button that installs
     /openUrl\(RELEASES_URL\)/,
     "a build with no key is offered nothing in place of Install",
   );
+});
+
+// scripts/sign-release.mjs, run whole: throwaway keys, the real signer from
+// node_modules, and a stand-in for `gh` that answers from a folder and writes
+// down what it was asked. Linux only, like the script.
+const root = join(import.meta.dirname, "../..");
+const COMMIT = "a".repeat(40);
+const GH = `#!/usr/bin/env node
+const fs = require("fs");
+const args = process.argv.slice(2);
+const dir = process.env.FAKE_GH;
+fs.appendFileSync(dir + "/calls", args.join(" ") + "\\n");
+const answers = JSON.parse(fs.readFileSync(dir + "/answers.json", "utf8"));
+if (args[0] === "api") {
+  const [, , , kind] = args[1].split(/[/?]/);
+  console.log(JSON.stringify(answers[kind]));
+} else if (args[0] === "run") {
+  console.log(JSON.stringify(answers.runs));
+} else if (args[1] === "download") {
+  const to = args[args.indexOf("--dir") + 1];
+  args.forEach((arg, i) => {
+    if (args[i - 1] === "--pattern") fs.copyFileSync(dir + "/draft/" + arg, to + "/" + arg);
+  });
+} else {
+  for (const file of args.filter((arg) => arg.startsWith("/"))) {
+    fs.copyFileSync(file, dir + "/uploaded/" + file.split("/").pop());
+  }
+}
+`;
+
+async function signRelease(t, { change = () => {}, trusts = "right", input = "yes\nsecret\n" } = {}) {
+  const dir = await mkdtemp(join(tmpdir(), "geode-sign-test-"));
+  t.after(() => rm(dir, { recursive: true }));
+  for (const name of ["bin", "draft", "uploaded"]) await mkdir(join(dir, name));
+  await writeFile(join(dir, "bin/gh"), GH);
+  await chmod(join(dir, "bin/gh"), 0o755);
+  for (const name of ["right", "other"]) {
+    const made = spawnSync(
+      join(root, "node_modules/.bin/tauri"),
+      ["signer", "generate", "--ci", "-p", "secret", "-w", join(dir, name)],
+      { encoding: "utf8" },
+    );
+    assert.equal(made.status, 0, made.stderr);
+  }
+
+  const files = [
+    "Geode_0.2.0_amd64.AppImage",
+    "Geode_0.2.0_amd64.deb",
+    "Geode-0.2.0-1.x86_64.rpm",
+    "Geode_0.2.0_x64-setup.exe",
+    "Geode_0.2.0_universal.app.tar.gz",
+  ];
+  for (const name of files) await writeFile(join(dir, "draft", name), `the bytes of ${name}`);
+  await writeFile(join(dir, "draft/geode.pub"), await readFile(join(dir, `${trusts}.pub`)));
+
+  const answers = {
+    releases: [
+      {
+        tag_name: "v0.2.0",
+        draft: true,
+        target_commitish: COMMIT,
+        html_url: "https://github.com/cody-cline/geode/releases/tag/untagged-1",
+        body: "Servers can be run headless.",
+        assets: ["geode.pub", ...files].map((name) => ({
+          name,
+          uploader: { login: "github-actions[bot]" },
+        })),
+      },
+    ],
+    git: [],
+    commits: {
+      sha: COMMIT,
+      commit: { message: "Bump to 0.2.0", author: { name: "somebody", date: "2026-12-24" } },
+    },
+    runs: [
+      {
+        displayTitle: "Release v0.2.0",
+        headSha: COMMIT,
+        status: "completed",
+        conclusion: "success",
+        url: "https://github.com/cody-cline/geode/actions/runs/7",
+      },
+    ],
+  };
+  change(answers);
+  await writeFile(join(dir, "answers.json"), JSON.stringify(answers));
+
+  const env = {
+    ...process.env,
+    PATH: `${join(dir, "bin")}:${process.env.PATH}`,
+    FAKE_GH: dir,
+    TAURI_SIGNING_PRIVATE_KEY_PATH: join(dir, "right"),
+  };
+  delete env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD;
+  const ran = spawnSync(process.execPath, [join(root, "scripts/sign-release.mjs"), "v0.2.0"], {
+    encoding: "utf8",
+    input,
+    env,
+  });
+  return {
+    ...ran,
+    calls: await readFile(join(dir, "calls"), "utf8"),
+    uploaded: (await readdir(join(dir, "uploaded"))).sort(),
+    read: (name) => readFile(join(dir, "uploaded", name), "utf8"),
+  };
+}
+
+const linux = { skip: process.platform !== "linux" };
+
+test("signing a draft uploads a manifest naming every platform, and publishes nothing", linux, async (t) => {
+  const signed = await signRelease(t);
+  assert.equal(signed.status, 0, signed.stderr);
+  // What the owner said yes to.
+  assert.ok(signed.stdout.includes(COMMIT));
+  assert.match(signed.stdout, /actions\/runs\/7/);
+  assert.equal(signed.stdout.match(/sha256 [0-9a-f]{64}/g).length, 5);
+
+  assert.equal(signed.uploaded.length, 6);
+  const manifest = JSON.parse(await signed.read("latest.json"));
+  assert.equal(manifest.version, "0.2.0");
+  assert.equal(manifest.notes, "Servers can be run headless.");
+  assert.deepEqual(Object.keys(manifest.platforms).sort(), [
+    "darwin-aarch64",
+    "darwin-x86_64",
+    "linux-x86_64",
+    "linux-x86_64-deb",
+    "linux-x86_64-rpm",
+    "windows-x86_64",
+  ]);
+  const { signature, url } = manifest.platforms["linux-x86_64"];
+  assert.equal(
+    url,
+    "https://github.com/cody-cline/geode/releases/download/v0.2.0/Geode_0.2.0_amd64.AppImage",
+  );
+  assert.equal(signature, await signed.read("Geode_0.2.0_amd64.AppImage.sig"));
+  // Where the updater reads the version `requireSignedVersion` asks for.
+  assert.match(Buffer.from(signature, "base64").toString(), /^trusted comment: .*\tversion:0\.2\.0$/m);
+
+  assert.doesNotMatch(signed.calls, /release (edit|create)|--draft/);
+  // A push is named after its commit, and a commit can be called "Release v0.2.0".
+  assert.match(signed.calls, /^run list .*--event workflow_dispatch/m);
+});
+
+test("nothing is uploaded when the draft is not what it should be", linux, async (t) => {
+  const refused = async (why, options) => {
+    const { status, stderr, uploaded } = await signRelease(t, options);
+    assert.equal(status, 1, `${why}: signed anyway`);
+    assert.match(stderr, why);
+    assert.deepEqual(uploaded, []);
+  };
+  await refused(/already published/, { change: ({ releases }) => (releases[0].draft = false) });
+  await refused(/built from b{40}/, { change: ({ runs }) => (runs[0].headSha = "b".repeat(40)) });
+  await refused(/No run of the release workflow/, { change: (answers) => (answers.runs = []) });
+  await refused(/by somebody, not by the release workflow/, {
+    change: ({ releases }) => (releases[0].assets[1].uploader.login = "somebody"),
+  });
+  await refused(/has no Geode_0\.2\.0_universal\.app\.tar\.gz/, {
+    change: ({ releases }) => releases[0].assets.pop(),
+  });
+  await refused(/Nothing was signed/, { input: "no\n" });
+  await refused(/could not be signed/, { input: "yes\nwrong\n" });
+  // Built with somebody else's public key, so this one's signatures are no use.
+  await refused(/An installed Geode would refuse/, { trusts: "other" });
 });
