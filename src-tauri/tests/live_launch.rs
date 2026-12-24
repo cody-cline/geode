@@ -21,9 +21,9 @@
 //!
 //! The rest is `GEODE_TEST_SANDBOX=0` for a game without its sandbox,
 //! `GEODE_TEST_XVFB=0` for one on the display there is rather than on an empty
-//! one, `GEODE_TEST_ENV` for its own variables, `GEODE_TEST_WRAPPER` for what
-//! it is run through, and `GEODE_TEST_SECONDS` for how long to leave it
-//! running once it is up.
+//! one, `GEODE_TEST_ENV` for its own variables, `GEODE_TEST_ARGS` for more to
+//! tell Minecraft, `GEODE_TEST_WRAPPER` for what it is run through, and
+//! `GEODE_TEST_SECONDS` for how long to leave it running once it is up.
 
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -408,6 +408,9 @@ async fn play(paths: &Paths, name: &str, set: impl FnOnce(&mut Instance)) -> (In
         let (name, value) = pair.split_once('=').expect("GEODE_TEST_ENV is NAME=value");
         instance.overrides.env.insert(name.into(), value.into());
     }
+
+    let more = std::env::var("GEODE_TEST_ARGS").unwrap_or_default();
+    plan.args.extend(more.split_whitespace().map(String::from));
 
     let heard = Arc::new(Recorder::default());
     let sink: EventSink = heard.clone();

@@ -134,9 +134,9 @@ library with no webview in its dependency tree at all.
   things are arranged differently from the obvious way, each because the
   obvious way was a way out:
   - *Sound* goes through `launch/sound.rs`, never straight to the sound server.
-    That server loads a plug-in from any path it is told, outside the sandbox,
-    on PulseAudio and on PipeWire as late as 1.4. PipeWire's own socket is not
-    given at all.
+    That server can be told to load a plug-in, and it is not in the sandbox:
+    PipeWire took any path for one as late as 1.4. PipeWire's own socket is
+    not given at all.
   - *The screen* has another number inside than outside. X11 also listens at a
     name that is in no folder, which `sandbox/` forbids, and a program that is
     refused there never tries the file.
@@ -160,9 +160,8 @@ library with no webview in its dependency tree at all.
   one. Not working in there: links in chat in 1.12.2 and older, where Java
   asks the message bus whether there is a browser, dragging a file onto the
   window, the narrator, an input method that needs the message bus, and a
-  `-javaagent` or any other file
-  named by a path outside the instance, unless there is a link to its folder in
-  `.minecraft`.
+  `-javaagent` or any other file named by a path outside the instance, unless
+  there is a link to its folder in `.minecraft`.
 - **`instance/`** owns instance CRUD and what an instance holds: `content.rs`
   (tracked content records, `Origin` for whose mod it is, `Sharing` marks),
   `jar.rs` (reading a jar for its name and which `Side` it runs on),

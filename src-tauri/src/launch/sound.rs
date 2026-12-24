@@ -3,9 +3,8 @@
 //! Whoever can play a sound can also ask the sound server to load a plug-in,
 //! by the name of a file anywhere on the computer. The sound server is not in
 //! the sandbox, so a mod that puts such a file in its own folder and asks is
-//! not in it any more either. PulseAudio does as it is asked, and so did
-//! PipeWire until some time after 1.4. So the game talks to Geode, which
-//! passes everything on but that.
+//! not in it any more either. PipeWire took any path until some time after
+//! 1.4. So the game talks to Geode, which passes everything on but that.
 
 use std::io::{Error, ErrorKind, Result};
 use std::path::PathBuf;
