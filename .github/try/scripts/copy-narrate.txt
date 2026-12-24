@@ -1,0 +1,33 @@
+server vanilla 1.21.1 25590
+option guiScale:2
+option narrator:1
+option soundCategory_master:0.0
+join localhost:25590
+game A fabric 1.21.1 boxed screenshot-to-clipboard fabric-api
+wait server 300 joined the game
+sleep 20
+run powershell -NoProfile -ExecutionPolicy Bypass -File C:\try\scripts\heard.ps1 -Seconds 4
+say The narrator reads this out, and it is a rather long sentence, so that somebody outside has the time to hear it, and then some more of it.
+run powershell -NoProfile -ExecutionPolicy Bypass -File C:\try\scripts\heard.ps1 -Seconds 8
+run Set-Clipboard 'before'
+key f2
+sleep 6
+run powershell -STA -NoProfile -ExecutionPolicy Bypass -File C:\try\scripts\clipped.ps1 $env:OUT\copied-A.png
+bad A
+stop A
+option guiScale:2
+option narrator:1
+option soundCategory_master:0.0
+join localhost:25590
+game F fabric 1.21.1 free screenshot-to-clipboard fabric-api
+wait server 300 TesterF joined the game
+sleep 20
+run powershell -NoProfile -ExecutionPolicy Bypass -File C:\try\scripts\heard.ps1 -Seconds 4
+say The narrator reads this out, and it is a rather long sentence, so that somebody outside has the time to hear it, and then some more of it.
+run powershell -NoProfile -ExecutionPolicy Bypass -File C:\try\scripts\heard.ps1 -Seconds 8
+run Set-Clipboard 'before'
+key f2
+sleep 6
+run powershell -STA -NoProfile -ExecutionPolicy Bypass -File C:\try\scripts\clipped.ps1 $env:OUT\copied-F.png
+stop F
+stopserver

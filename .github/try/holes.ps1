@@ -102,6 +102,14 @@ foreach ($how in 'free', 'boxed') {
   $null = $p.WaitForExit(60000); if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }; $null = $w.WaitForExit(30000)
   Get-Content $log | Select-String 'awt|front|copy|SPEECH'; Get-Content $seen
 }
+"==== the narrator, how loud"
+foreach ($how in 'free', 'boxed') {
+  "-- $how"; $log = "C:\try\loud-$how.txt"
+  $p = Start-Process $exe -ArgumentList $how, '-', $java, $lib, "C:\try\own-$how", '@C:\try\lib\args.txt', 'narrator' -PassThru -NoNewWindow -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+  powershell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\scripts\heard.ps1" -Seconds 14
+  if (-not $p.HasExited) { $null = $p.WaitForExit(20000); if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force } }
+  Get-Content $log, "$log.err" | Select-String -NotMatch 'Sharing is only'
+}
 "==== how much room, by each Java"
 Set-Content C:\try\Room.java 'public class Room { public static void main(String[] a) throws Exception { java.io.File f = new java.io.File("."); System.out.println(System.getProperty("java.version") + " total " + (f.getTotalSpace() >> 30) + " free " + (f.getFreeSpace() >> 30) + " usable " + (f.getUsableSpace() >> 30) + " of nothing " + new java.io.File("no such").getUsableSpace() + " appdata " + System.getenv("APPDATA")); } }'
 & C:\try\jdk\bin\javac.exe --release 8 -d C:\try\lib C:\try\Room.java 2>$null

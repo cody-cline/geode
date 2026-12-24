@@ -35,15 +35,6 @@ path = "src/bin/geoded.rs"
 name = "sandbox"
 harness = false
 
-# TEMPORARY
-[[test]]
-name = "voice_try"
-harness = false
-
-[[test]]
-name = "game_try"
-harness = false
-
 [features]
 default = ["desktop"]
 desktop = [
@@ -177,7 +168,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Environment",
     "Win32_System_Console",
+    "Win32_System_DataExchange",
     "Win32_System_JobObjects",
+    "Win32_System_Memory",
     "Win32_System_Registry",
     "Win32_System_StationsAndDesktops",
     "Win32_System_SystemServices",
@@ -201,7 +194,7 @@ tokio = { version = "1", features = ["test-util"] }
 
 # Moving the mouse, as somebody at a game would.
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse"] }
 
 [profile.release]
 codegen-units = 1

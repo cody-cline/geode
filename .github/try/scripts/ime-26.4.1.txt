@@ -1,0 +1,17 @@
+server vanilla 26.4.1 25590
+option guiScale:2
+join localhost:25590
+game A vanilla 26.4.1 boxed
+wait server 300 TesterA joined the game
+sleep 10
+run xdotool search --class . | tail -1; xdotool key Escape; sleep 1; xdotool key Escape; sleep 1; xdotool key t; sleep 1; xdotool type --delay 200 nihongo; sleep 1; import -window root $OUT/A-typed.png; xdotool key space; sleep 1; import -window root $OUT/A-space.png; xdotool key Return; sleep 1; import -window root $OUT/A-done.png; xdotool key Return; sleep 2; import -window root $OUT/A-sent.png
+stop A
+option guiScale:2
+join localhost:25590
+game F vanilla 26.4.1 free
+wait server 300 TesterF joined the game
+sleep 10
+run xdotool search --class . | tail -1; xdotool key Escape; sleep 1; xdotool key Escape; sleep 1; xdotool key t; sleep 1; xdotool type --delay 200 nihongo; sleep 1; import -window root $OUT/F-typed.png; xdotool key space; sleep 1; import -window root $OUT/F-space.png; xdotool key Return; sleep 1; import -window root $OUT/F-done.png; xdotool key Return; sleep 2; import -window root $OUT/F-sent.png
+stop F
+run cat $(ls -td $GEODE_HOME/servers/*/run/logs/latest.log | head -1) | grep '<Tester'
+stopserver

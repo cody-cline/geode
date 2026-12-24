@@ -1,0 +1,23 @@
+run (setsid python3 -I ~codyc/.cache/geode-agents/voice-tmp/run/discord.py $OUT/discord.txt >/dev/null 2>&1 &) ; sleep 1; ls -la $XDG_RUNTIME_DIR
+server vanilla 1.21.1 25590
+option guiScale:2
+join localhost:25590
+game A fabric 1.21.1 boxed srdp fabric-api
+wait server 300 joined the game
+sleep 25
+stop A
+option guiScale:2
+join localhost:25590
+game B fabric 1.21.1 boxed craftpresence fabric-api
+wait server 300 TesterB joined the game
+sleep 30
+bad B
+stop B
+option guiScale:2
+join localhost:25590
+game C fabric 1.21.1 boxed simple-discord-rpc fabric-api
+wait server 300 TesterC joined the game
+sleep 25
+stop C
+run cut -c1-900 $OUT/discord.txt
+stopserver

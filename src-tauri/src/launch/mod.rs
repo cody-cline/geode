@@ -2,6 +2,8 @@
 
 mod boxed;
 pub mod log;
+#[cfg(windows)]
+mod picture;
 #[cfg(target_os = "linux")]
 mod sandbox;
 #[cfg(not(target_os = "linux"))]

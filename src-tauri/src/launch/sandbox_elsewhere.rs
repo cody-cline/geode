@@ -173,6 +173,16 @@ async fn open_what_it_asks(asks: PathBuf, game_dir: PathBuf, open: impl Fn(OsStr
         let Ok(asked) = read_some(&asks).await else { continue };
         // A line that has no end yet is one that is still being written.
         let Some((line, _)) = asked.split_once('\n') else { continue };
+        #[cfg(windows)]
+        if let Some(size) = super::picture::size(line) {
+            let Ok(Some(picture)) = super::picture::read(&asks, line, size).await else { continue };
+            let _ = tokio::fs::write(&asks, "").await;
+            let left = tokio::task::spawn_blocking(move || super::picture::leave(&picture)).await;
+            if let Ok(Err(why)) = left {
+                crate::ownlog::say(format!("A picture that the game copied was lost: {why}"));
+            }
+            continue;
+        }
         let _ = tokio::fs::write(&asks, "").await;
         if let Some(what) = may_open(line, &game_dir) {
             open(what);

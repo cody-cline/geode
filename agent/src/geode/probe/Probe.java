@@ -434,10 +434,14 @@ public final class Probe {
         public byte[] transform(ClassLoader loader, String name, Class<?> beingRedefined,
                                 ProtectionDomain domain, byte[] bytes) {
             try {
+                if ("com/mojang/text2speech/NarratorWindows".equals(name)) {
+                    return withASpeaker(bytes);
+                }
                 return name != null && (name.equals("java/lang/ProcessBuilder")
                         || name.equals("java/net/DatagramSocket")
                         || name.equals("sun/nio/ch/DatagramChannelImpl")
                         || name.equals("java/awt/Desktop")
+                        || name.equals("sun/awt/windows/WClipboard")
                         || name.equals("org/lwjgl/sdl/SDLMisc")
                         || name.equals("io/netty/channel/socket/nio/NioSocketChannel"))
                         ? sentOutside(bytes) : null;
@@ -584,6 +588,9 @@ public final class Probe {
     /** What sends a datagram or says where to, and which argument that is. */
     private static final Map<String, Integer> SENDS = new HashMap<String, Integer>();
 
+    /** What Java's clipboard is given. */
+    private static final String COPIED = "(Ljava/awt/datatransfer/Transferable;)V";
+
     private static final String PACKET = "Ljava/net/DatagramPacket;";
     private static final String ADDRESS = "Ljava/net/SocketAddress;";
 
@@ -647,6 +654,9 @@ public final class Probe {
                         } else if (opcode == Opcodes.ARETURN
                                 && method.equals("receive(Ljava/nio/ByteBuffer;)" + ADDRESS)) {
                             outside(mv, "received", "(" + ADDRESS + ")" + ADDRESS);
+                        } else if (opcode == Opcodes.RETURN && method.equals("setContentsNative" + COPIED)) {
+                            super.visitVarInsn(Opcodes.ALOAD, 1);
+                            outside(mv, "copied", COPIED);
                         }
                         super.visitInsn(opcode);
                     }
@@ -655,6 +665,101 @@ public final class Probe {
 
             private void outside(MethodVisitor mv, String name, String descriptor) {
                 mv.visitMethodInsn(Opcodes.INVOKESTATIC, "geode/probe/Outside", name, descriptor, false);
+            }
+        }, 0);
+        return writer.toByteArray();
+    }
+
+    /**
+     * Gives the voice of Minecraft's narrator the loudspeaker as it is made.
+     *
+     * <p>Windows' speech looks up in the player's own part of the registry
+     * where its sound goes, which nothing in the sandbox can read, and then
+     * says nothing at all. Told where, it speaks.
+     *
+     * <p>Only as Minecraft has it since 1.19.3. Before that a library of
+     * Mojang's own does the talking, and there is nothing here to hold on to.
+     */
+    private static byte[] withASpeaker(byte[] bytes) {
+        ClassReader reader = new ClassReader(bytes);
+        final String win32 = "com/sun/jna/platform/win32/";
+        if (!reader.getSuperName().equals(win32 + "COM/Unknown")) {
+            return null;
+        }
+        final String object = "java/lang/Object";
+        final String found = "com/sun/jna/ptr/PointerByReference";
+        final String self = reader.getClassName();
+        ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
+        reader.accept(new ClassVisitor(Opcodes.ASM9, writer) {
+            @Override
+            public MethodVisitor visitMethod(int access, String name, String descriptor,
+                                             String signature, String[] exceptions) {
+                MethodVisitor mv = super.visitMethod(access, name, descriptor, signature, exceptions);
+                if (!name.equals("<init>")) {
+                    return mv;
+                }
+                return new MethodVisitor(Opcodes.ASM9, mv) {
+                    @Override
+                    public void visitInsn(int opcode) {
+                        if (opcode == Opcodes.RETURN) {
+                            speaker();
+                        }
+                        super.visitInsn(opcode);
+                    }
+
+                    /** The one that Windows sends sounds to: SpMMAudioOut. */
+                    private void speaker() {
+                        make(found, null);
+                        visitVarInsn(Opcodes.ASTORE, 1);
+                        visitFieldInsn(Opcodes.GETSTATIC, win32 + "Ole32", "INSTANCE",
+                                "L" + win32 + "Ole32;");
+                        make(win32 + "Guid$CLSID", "A8C680EB-3D32-11D2-9EE7-00C04F797396");
+                        visitInsn(Opcodes.ACONST_NULL);
+                        visitIntInsn(Opcodes.BIPUSH, 7);
+                        make(win32 + "Guid$IID", "00000000-0000-0000-C000-000000000046");
+                        visitVarInsn(Opcodes.ALOAD, 1);
+                        visitMethodInsn(Opcodes.INVOKEINTERFACE, win32 + "Ole32", "CoCreateInstance",
+                                "(L" + win32 + "Guid$GUID;Lcom/sun/jna/Pointer;IL" + win32
+                                        + "Guid$GUID;L" + found + ";)L" + win32 + "WinNT$HRESULT;", true);
+                        visitInsn(Opcodes.POP);
+                        // SetOutput(speaker, true). With none it is as it was.
+                        visitVarInsn(Opcodes.ALOAD, 0);
+                        visitIntInsn(Opcodes.BIPUSH, 13);
+                        visitInsn(Opcodes.ICONST_3);
+                        visitTypeInsn(Opcodes.ANEWARRAY, object);
+                        visitInsn(Opcodes.DUP);
+                        visitInsn(Opcodes.ICONST_0);
+                        visitVarInsn(Opcodes.ALOAD, 0);
+                        visitMethodInsn(Opcodes.INVOKEVIRTUAL, self, "getPointer",
+                                "()Lcom/sun/jna/Pointer;", false);
+                        visitInsn(Opcodes.AASTORE);
+                        visitInsn(Opcodes.DUP);
+                        visitInsn(Opcodes.ICONST_1);
+                        visitVarInsn(Opcodes.ALOAD, 1);
+                        visitMethodInsn(Opcodes.INVOKEVIRTUAL, found, "getValue",
+                                "()Lcom/sun/jna/Pointer;", false);
+                        visitInsn(Opcodes.AASTORE);
+                        visitInsn(Opcodes.DUP);
+                        visitInsn(Opcodes.ICONST_2);
+                        visitInsn(Opcodes.ICONST_1);
+                        visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Integer", "valueOf",
+                                "(I)Ljava/lang/Integer;", false);
+                        visitInsn(Opcodes.AASTORE);
+                        visitMethodInsn(Opcodes.INVOKEVIRTUAL, self, "_invokeNativeInt",
+                                "(I[L" + object + ";)I", false);
+                        visitInsn(Opcodes.POP);
+                    }
+
+                    private void make(String what, String from) {
+                        visitTypeInsn(Opcodes.NEW, what);
+                        visitInsn(Opcodes.DUP);
+                        if (from != null) {
+                            visitLdcInsn(from);
+                        }
+                        visitMethodInsn(Opcodes.INVOKESPECIAL, what, "<init>",
+                                from == null ? "()V" : "(Ljava/lang/String;)V", false);
+                    }
+                };
             }
         }, 0);
         return writer.toByteArray();
