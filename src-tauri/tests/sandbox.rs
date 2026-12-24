@@ -64,6 +64,8 @@ fn main() {
             everything(&place).await;
             println!("== what only a game gets");
             what_only_a_game_gets(&place).await;
+            #[cfg(target_os = "macos")]
+            only_geode_listens(&place).await;
         }
         let place = Place::new(false);
         everything(&place).await;
@@ -551,6 +553,39 @@ async fn what_only_a_game_gets(place: &Place) {
     }
 }
 
+/// Where Geode listens for a game on a Mac, in Discord's place, is no way to
+/// what listens anywhere else, and nothing in there can listen itself.
+#[cfg(target_os = "macos")]
+async fn only_geode_listens(place: &Place) {
+    let reach = place.reach("own");
+    let temporary = sandbox::temporary(&reach);
+    // Not in this test's own folder, which is too deep down for a socket.
+    let elsewhere = std::env::temp_dir().join(format!("geode-test-{}", std::process::id()));
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let (ours, theirs) = (temporary.join("ours"), elsewhere.join("file"));
+    for at in [&ours, &theirs] {
+        let listener = std::os::unix::net::UnixListener::bind(at).unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let _ = write!(stream.unwrap(), "heard");
+            }
+        });
+    }
+    assert_eq!(attempt(&reach, "knock", [&ours]).await.unwrap(), "heard");
+    attempt(&reach, "knock", [&theirs]).await.unwrap_err();
+    for (how, what) in [("link file", &elsewhere), ("link hard", &theirs), ("rename", &theirs)] {
+        let door = temporary.join(how);
+        let went = attempt(&reach, how, [what, &door]).await;
+        assert!(went.is_err() && door.symlink_metadata().is_err(), "{how}: {went:?}");
+        attempt(&reach, "knock", [&door]).await.unwrap_err();
+    }
+    // It may put anything else in there.
+    attempt(&reach, "write", [temporary.join("mine")]).await.unwrap();
+    let went = attempt(&reach, "listen", [temporary.join("self")]).await.unwrap_err();
+    assert!(went.contains("not permitted"), "{went}");
+    std::fs::remove_dir_all(elsewhere).unwrap();
+}
+
 /// Killing what was started ends all of it, and on Windows so does Geode dying.
 /// A Mac has nothing that does either: there it ends the one program.
 async fn everything_ends(place: &Place) {
@@ -642,6 +677,13 @@ fn inside(args: &[OsString]) {
             let own = own.iter().map(|own| own.local_addr().unwrap().port());
             own.chain([at_port(&args[1])]).map(asked).collect::<std::io::Result<String>>()
         }
+        #[cfg(target_os = "macos")]
+        "knock" => std::os::unix::net::UnixStream::connect(at(1)).and_then(|mut stream| {
+            let mut said = String::new();
+            stream.read_to_string(&mut said).map(|_| said)
+        }),
+        #[cfg(target_os = "macos")]
+        "listen" => std::os::unix::net::UnixListener::bind(at(1)).map(|_| String::new()),
         "connect" => std::net::TcpStream::connect(("127.0.0.1", at_port(&args[1])))
             .map(|_| String::new()),
         // What the agent does for a game: see `Outside` there.
