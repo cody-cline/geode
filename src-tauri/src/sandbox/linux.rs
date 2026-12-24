@@ -134,6 +134,12 @@ fn build(program: &Path, reach: &Reach, flags: &[&str]) -> Command {
     } else {
         command.args(["--new-session", "--die-with-parent"]);
     }
+    // First inside, so that Linux ends whatever it leaves running along with
+    // it. Not for Geode's own host, which would have to bury what its servers
+    // leave behind.
+    if !reach.makes_its_own {
+        command.arg("--as-pid-1");
+    }
     // The second is where Java looks before it will use huge pages.
     for path in ["/nix/store", "/sys/kernel/mm/transparent_hugepage"] {
         command.args(["--ro-bind-try", path, path]);
@@ -467,6 +473,13 @@ mod tests {
         crate::sandbox::kill(&mut child).unwrap();
         child.wait().await.unwrap();
         assert!(!held(), "it is said to be over and is not");
+
+        // The same when it is over by itself.
+        let mut child = start("(flock 9; echo ready; exec sleep 1000) 9> lock & sleep 1");
+        ready(&mut child).await;
+        assert!(held());
+        child.wait().await.unwrap();
+        assert!(!held(), "it is over and left something running");
 
         // The signal reaches bubblewrap as well as what is inside, which here
         // has something left to do.
