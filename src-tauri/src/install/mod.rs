@@ -328,11 +328,11 @@ async fn extract_natives(
 
 /// The most one native payload inside a library jar may inflate to.
 ///
-/// These are `.so`/`.dll`/`.dylib` files, and the largest real one in a
-/// Minecraft classpath is around a megabyte — LWJGL's are hundreds of
-/// kilobytes each. 16 MB is a long way past any of them and still a bound,
-/// which `read_to_end` on its own was not.
-const MAX_NATIVE_BYTES: u64 = 16 * 1024 * 1024;
+/// These are `.so`/`.dll`/`.dylib` files. Nearly all are under two megabytes,
+/// and the largest in any Minecraft release is one of 20 MB that Twitch
+/// streaming brought to 1.7.3 through 1.8.9 on Windows. This is past that one
+/// and still a bound, which `read_to_end` on its own was not.
+const MAX_NATIVE_BYTES: u64 = 32 * 1024 * 1024;
 
 fn extract_native_jar(jar: &Path, dest: &Path, exclude: &[String]) -> Result<()> {
     if !jar.exists() {
@@ -813,6 +813,10 @@ mod tests {
                 .compression_method(zip::CompressionMethod::Deflated);
             zip.start_file("libhonest.so", options).unwrap();
             zip.write_all(b"ELF, more or less").unwrap();
+            // As big as the biggest there is: `libmfxsw64.dll`, which every
+            // Minecraft from 1.7.3 to 1.8.9 has on Windows.
+            zip.start_file("libmfxsw64.dll", options).unwrap();
+            zip.write_all(&vec![0u8; 20_533_656]).unwrap();
             zip.start_file("libbomb.so", options).unwrap();
             zip.write_all(&vec![0u8; MAX_NATIVE_BYTES as usize + 1]).unwrap();
             zip.finish().unwrap();
@@ -836,7 +840,8 @@ mod tests {
             !dest.join("libbomb.so").exists(),
             "the oversized payload was written anyway"
         );
-        // The honest entry before it still landed, and is intact.
+        // The honest entries before it still landed, and are intact.
+        assert_eq!(std::fs::metadata(dest.join("libmfxsw64.dll")).unwrap().len(), 20_533_656);
         assert_eq!(
             std::fs::read(dest.join("libhonest.so")).unwrap(),
             b"ELF, more or less"
