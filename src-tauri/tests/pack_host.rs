@@ -229,7 +229,11 @@ mod seen_from_outside {
         let packs = mounts.lines().find(|line| line.contains("/share/outgoing ")).unwrap();
         assert!(packs.contains(" ro,"), "it can change the packs: {packs}");
 
-        // And the network: a port handed to it, and nothing else.
+        // And the network: a port handed to it, and nothing else. The filter is
+        // what keeps the port from being made into a way out, which
+        // `share::offline` tests.
+        let status = std::fs::read_to_string(process.join("status")).unwrap();
+        assert!(status.contains("Seccomp:\t2\n"), "{status}");
         let network = std::fs::read_to_string(process.join("net/dev")).unwrap();
         let cards: Vec<&str> =
             network.lines().skip(2).filter_map(|line| line.split_once(':')).map(|l| l.0.trim()).collect();

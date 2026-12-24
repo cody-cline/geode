@@ -84,8 +84,8 @@ pub(super) enum Said {
     Cannot(String),
     /// It does. The door stands for the server as it is shared now, and comes
     /// with its description when that is in hand.
-    Opened { door: u64, info: Option<PackInfo> },
-    Described(PackInfo),
+    Opened { door: u64, info: Option<Box<PackInfo>> },
+    Described(Box<PackInfo>),
     /// The pack is in this file, in the one folder both sides can see.
     Pack { file: String },
     Busy,

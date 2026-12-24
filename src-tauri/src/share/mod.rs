@@ -41,6 +41,8 @@ pub mod identity;
 pub mod join;
 pub mod link;
 pub mod manifest;
+#[cfg(target_os = "linux")]
+mod offline;
 pub mod pack;
 pub mod packlink;
 pub mod portmap;

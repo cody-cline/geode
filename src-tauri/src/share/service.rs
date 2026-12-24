@@ -552,8 +552,14 @@ impl ShareService {
     fn start_again(self: Arc<Self>, paths: Paths, sink: Option<EventSink>) -> BoxFuture<'static, ()> {
         Box::pin(async move {
             let _turn = self.serial.lock().await;
-            let fell = self.inner.lock().await.running.take_if(|running| running.host.has_ended());
-            let Some(running) = fell else {
+            let running = {
+                let mut inner = self.inner.lock().await;
+                match &inner.running {
+                    Some(running) if running.host.has_ended() => inner.running.take(),
+                    _ => None,
+                }
+            };
+            let Some(running) = running else {
                 return;
             };
             let config = running.config.clone();

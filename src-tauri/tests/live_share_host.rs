@@ -122,6 +122,9 @@ struct Scratch {
 
 impl Scratch {
     fn new(tag: &str) -> Self {
+        // What players talk to is one of Geode's own programs started again,
+        // and this is not one.
+        geode_lib::share::answers::start_as(env!("CARGO_BIN_EXE_geoded"));
         let root =
             std::env::temp_dir().join(format!("geode-live-share-{tag}-{}", uuid::Uuid::new_v4()));
         // Never the real one, and never inside it. The user's own data

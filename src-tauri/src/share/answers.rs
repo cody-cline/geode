@@ -294,25 +294,19 @@ async fn launch(packs: &Path, port: u16, _: Limits) -> Result<Launched> {
         None => std::env::current_exe()?,
     };
     let unsandboxed = sandbox::unavailable().await;
-    let mut handed = None;
     let mut command = if unsandboxed.is_some() {
         Command::new(&program)
     } else {
-        let mut reach = Reach::default().read(needed_to_run(&program)).read(packs);
-        // Linux lets a port that is already open be handed over, and a process
-        // that has that needs no other way to the network: not to the internet,
-        // not to the rest of the house, and not to whatever else listens on
-        // this computer.
-        if cfg!(target_os = "linux") {
-            handed = Some(super::host::listen(port).map_err(|e| cannot_listen(port, e))?);
-            reach = reach.offline();
-        }
-        sandbox::command(&program, &reach)
+        sandbox::command(&program, &Reach::default().read(needed_to_run(&program)).read(packs).offline())
     };
+    // Linux lets a port that is already open be handed over, and a process that
+    // has that needs no other way to the network: not to the internet, not to
+    // the rest of the house, and not to whatever else listens on this computer.
     #[cfg(target_os = "linux")]
-    if let Some(listener) = &handed {
-        use std::os::fd::AsRawFd;
-        let number = listener.as_raw_fd();
+    let handed = super::host::listen(port).map_err(|e| cannot_listen(port, e))?;
+    #[cfg(target_os = "linux")]
+    let listen = {
+        let number = std::os::fd::AsRawFd::as_raw_fd(&handed);
         // SAFETY: one system call, on a number that is open until after the
         // spawn. Here rather than where the port is opened, or anything else
         // Geode starts in between would get it too.
@@ -322,7 +316,10 @@ async fn launch(packs: &Path, port: u16, _: Limits) -> Result<Launched> {
                 _ => Ok(()),
             });
         }
-    }
+        Listen::Handed(number)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let listen = Listen::Port(port);
     command.arg(super::host::MODE).arg(packs);
     // Not Geode's environment, which can hold anything. Only what finds the
     // program's own libraries, and Windows' networking.
@@ -338,11 +335,8 @@ async fn launch(packs: &Path, port: u16, _: Limits) -> Result<Launched> {
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true)
         .spawn()?;
-    #[cfg(target_os = "linux")]
-    let listen = handed.as_ref().map(std::os::fd::AsRawFd::as_raw_fd).map(Listen::Handed);
-    #[cfg(not(target_os = "linux"))]
-    let listen = None;
     // From here on the port is the other process's alone.
+    #[cfg(target_os = "linux")]
     drop(handed);
 
     let gone = || Error::msg("the pack host was started without its pipes");
@@ -360,7 +354,7 @@ async fn launch(packs: &Path, port: u16, _: Limits) -> Result<Launched> {
                 String::from_utf8_lossy(&said).trim().to_string()
             }),
         },
-        listen: listen.unwrap_or(Listen::Port(port)),
+        listen,
         unsandboxed,
     })
 }
@@ -597,7 +591,7 @@ impl Answers {
                 Err(e) => Said::Cannot(e.to_string()),
                 Ok(_) => Said::Opened {
                     door: state.door(id, share),
-                    info: if describe { self.previews.fresh(&server.id) } else { None },
+                    info: self.previews.fresh(&server.id).filter(|_| describe).map(Box::new),
                 },
             };
             // Said while `state` is held, so a door is never said to be closed
@@ -635,21 +629,22 @@ impl Answers {
             return self.say(Answer::To { n, said });
         }
         let answers = self.clone();
-        let work = tokio::spawn(async move { answers.work(n, &server, pack).await }).abort_handle();
+        let work = tokio::spawn(async move { answers.work(n, door, &server, pack).await }).abort_handle();
         state.asked.insert(n, Asked { door, pack, holds, file: None, work });
     }
 
-    async fn work(self: &Arc<Self>, n: u64, id: &str, pack: bool) {
+    async fn work(self: &Arc<Self>, n: u64, door: u64, id: &str, pack: bool) {
         let said = match crate::server::load(&self.paths, id).await {
             Err(_) => Said::Failed,
             Ok(server) => {
                 let answer = if pack {
-                    self.pack(&server).await.map(|(file, bytes)| self.keep(n, id, file, bytes))
+                    let built = self.pack(&server).await;
+                    built.map(|(file, bytes)| self.keep(n, door, id, file, bytes))
                 } else {
                     let (paths, described) = (self.paths.clone(), server.clone());
                     let work =
                         async move { super::pack::server_pack_info(&paths, &described).await };
-                    self.previews.describe(id, work).await.map(Said::Described)
+                    self.previews.describe(id, work).await.map(Box::new).map(Said::Described)
                 };
                 answer.unwrap_or_else(|e| {
                     // The real reason stays on this side. It can name paths
@@ -676,11 +671,11 @@ impl Answers {
     /// Busy, with the pack not to be sent, when that would take what every
     /// download holds past [`OUTGOING_LIMIT`], or when nobody is waiting for it
     /// any more.
-    fn keep(&self, n: u64, server: &str, file: TempFile, bytes: u64) -> Said {
+    fn keep(&self, n: u64, door: u64, server: &str, file: TempFile, bytes: u64) -> Said {
         let mut state = self.lock();
         state.sizes.insert(server.to_string(), bytes);
         let held = state.held();
-        let Some(asked) = state.asked.get_mut(&n) else {
+        let Some(asked) = state.asked.get_mut(&n).filter(|asked| asked.door == door) else {
             return Said::Busy;
         };
         if held - asked.holds + bytes > self.limits.outgoing {
@@ -1001,6 +996,128 @@ pub(super) mod tests {
         answers(paths, Limits { outgoing, ..Limits::default() }).await.0
     }
 
+    /// Everything `lines` gets out of this side, said by a pack host in the
+    /// hands of whoever broke into it.
+    async fn told(
+        answers: &Arc<Answers>,
+        said: &mut mpsc::Receiver<Answer>,
+        lines: &[String],
+    ) -> Vec<Answer> {
+        let lines = lines.join("\n") + "\n";
+        answers.hear(&mut BufReader::new(lines.as_bytes())).await;
+        std::iter::from_fn(|| said.try_recv().ok()).collect()
+    }
+
+    fn line(ask: Ask) -> String {
+        serde_json::to_string(&ask).unwrap()
+    }
+
+    /// Whoever breaks into the pack host can say anything at all to this side.
+    /// Nothing that is not one of its few questions is answered, or anything
+    /// after it.
+    #[tokio::test]
+    async fn a_pack_host_that_says_what_it_should_not_is_not_heard_out() {
+        let scratch = Scratch::new("answers-hostile");
+        let (_, code) = share_a_server(&scratch.paths, 0).await;
+        let (answers, mut said) = answers(&scratch.paths, Limits::default()).await;
+        let open = |code: &str| line(Ask::Open { n: 1, code: code.into(), describe: false });
+
+        for wrong in [
+            "not json".to_string(),
+            r#"{"Read":{"n":1,"file":"accounts.json"}}"#.into(),
+            r#"{"Pack":{"n":1,"door":"../accounts.json"}}"#.into(),
+            r#"{"Pack":{"n":1,"door":1,"file":"../accounts.json"}}"#.into(),
+            open(&"A".repeat(wire::LONGEST as usize)),
+        ] {
+            let after = open(code.raw());
+            let heard = told(&answers, &mut said, &[wrong.clone(), after]).await;
+            assert!(heard.is_empty(), "{wrong} got {heard:?}");
+        }
+        // The one after it is good: nothing but what came first was wrong.
+        let heard = told(&answers, &mut said, &[open(code.raw())]).await;
+        assert!(
+            matches!(heard[..], [Answer::To { n: 1, said: Said::Opened { door: 1, .. } }]),
+            "{heard:?}"
+        );
+        // One that stops part way through a line has said nothing.
+        answers.hear(&mut BufReader::new(open(code.raw()).as_bytes())).await;
+        assert!(said.try_recv().is_err());
+    }
+
+    /// A door is only as good as the code that opened it: numbers that were
+    /// never given out open nothing, and neither does one since taken back.
+    #[tokio::test]
+    async fn a_pack_host_gets_nothing_for_a_door_no_code_opened() {
+        let scratch = Scratch::new("answers-doors");
+        share_a_server(&scratch.paths, 0).await;
+        let (answers, mut said) = answers(&scratch.paths, Limits::default()).await;
+        let ask = |door| [line(Ask::Pack { n: 1, door }), line(Ask::Describe { n: 2, door })];
+        let nothing = |heard: Vec<Answer>| {
+            heard.len() == 2
+                && heard.iter().all(|a| matches!(a, Answer::To { said: Said::Failed, .. }))
+        };
+        for door in [0, 1, 2, u64::MAX] {
+            let heard = told(&answers, &mut said, &ask(door)).await;
+            assert!(nothing(heard), "door {door} opened");
+        }
+
+        let door = answers.lock().door("survival".into(), shared_with(&Code::generate()));
+        answers.begin(1, door, true);
+        assert_eq!(answers.lock().asked.len(), 1);
+        answers.revoke(&crate::server::share::list(&scratch.paths).await.unwrap());
+        assert!(answers.lock().asked.is_empty(), "a pack went on being built for an old code");
+        assert!(matches!(said.recv().await, Some(Answer::Close { .. })));
+        assert!(nothing(told(&answers, &mut said, &ask(door)).await), "an old code still worked");
+        assert_eq!(outgoing_files(&scratch.paths), 0);
+    }
+
+    /// The pack host counts what is under way before it asks. One that does not
+    /// gets no more out of this computer for it.
+    #[tokio::test]
+    async fn a_pack_host_that_asks_for_too_much_is_told_no_here_too() {
+        let scratch = Scratch::new("answers-too-much");
+        let limits = Limits { downloads: 2, previews: 1, ..Limits::default() };
+        let (answers, mut said) = answers(&scratch.paths, limits).await;
+        let door = answers.lock().door("survival".into(), shared_with(&Code::generate()));
+        for n in 0..50 {
+            answers.begin(n, door, n % 2 == 0);
+        }
+        // The same question again is one more, and does not replace the first.
+        answers.begin(0, door, true);
+        assert_eq!(answers.lock().asked.len(), 3);
+        let busy = std::iter::from_fn(|| said.try_recv().ok())
+            .filter(|a| matches!(a, Answer::To { said: Said::Busy, .. }));
+        assert_eq!(busy.count(), 48);
+    }
+
+    /// The key proves this machine is the one a link names, so it signs what a
+    /// handshake needs signed and nothing else somebody would like it to.
+    #[tokio::test]
+    async fn only_a_handshake_is_signed() {
+        let scratch = Scratch::new("answers-sign");
+        let (answers, _said) = answers(&scratch.paths, Limits::default()).await;
+        let signs = |bytes: &[u8]| answers.sign(&hex::encode(bytes)).is_some();
+        let spaces = [b' '; 64];
+        let v13 = |who: &str, hash: usize| {
+            [&spaces, format!("TLS 1.3, {who} CertificateVerify\0").as_bytes(), &vec![7; hash]].concat()
+        };
+        let v12 = |curve: u8, says: u8, key: usize| [&[7; 64][..], &[curve, 0, 23, says], &vec![7; key]].concat();
+
+        assert!(signs(&v13("server", 32)) && signs(&v13("server", 48)) && signs(&v12(3, 65, 65)));
+        for not_one in [
+            v13("client", 32),
+            v13("server", 33),
+            v13("server", 0),
+            v12(1, 65, 65),
+            v12(3, 65, 64),
+            b"anything else".to_vec(),
+            Identity::load_or_create(&scratch.paths).await.unwrap().cert_der,
+            Vec::new(),
+        ] {
+            assert!(!signs(&not_one), "signed {not_one:?}");
+        }
+    }
+
     /// Every download keeps its own copy of the pack on disk, and holds room
     /// for it from the start — as much as its server's pack took when last
     /// built. So past the limit a new one is refused before its pack is built,
@@ -1020,7 +1137,7 @@ pub(super) mod tests {
         };
         let keep = |n: u64, bytes| {
             let file = TempFile(outgoing(&scratch.paths).join(n.to_string()));
-            matches!(answers.keep(n, "survival", file, bytes), Said::Pack { .. })
+            matches!(answers.keep(n, door, "survival", file, bytes), Said::Pack { .. })
         };
         let gone = |n| drop(answers.lock().asked.remove(&n));
 

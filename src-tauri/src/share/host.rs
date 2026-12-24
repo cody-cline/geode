@@ -320,6 +320,14 @@ pub fn run_if_asked() {
         return;
     }
     let packs = PathBuf::from(args.next().unwrap_or_default());
+    // Before there is a second thread, which this would not reach.
+    #[cfg(target_os = "linux")]
+    if let Err(e) = super::offline::go_offline() {
+        use std::io::Write;
+        // Geode reads this out to the admin.
+        let _ = writeln!(std::io::stderr(), "It could not give up the network: {e}.");
+        std::process::exit(1);
+    }
     if let Ok(runtime) = tokio::runtime::Runtime::new() {
         runtime.block_on(run(packs, tokio::io::stdin(), tokio::io::stdout(), Arc::default()));
     }
