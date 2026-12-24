@@ -46,6 +46,9 @@ impl Said {
     }
 }
 
+/// Whether nobody is there to answer what Windows asks about a server.
+static ALONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 impl Events for Said {
     fn emit(&self, topic: &str, payload: serde_json::Value) {
         use std::io::Write;
@@ -59,7 +62,7 @@ impl Events for Said {
         self.lines.lock().unwrap().push(line);
     }
     fn at_a_screen(&self) -> bool {
-        true
+        !ALONE.load(std::sync::atomic::Ordering::Relaxed)
     }
     // PICK
     fn pick(&self, window: geode_lib::events::FileWindow, picked: tokio::sync::oneshot::Sender<Vec<PathBuf>>) {
@@ -132,6 +135,7 @@ async fn main() {
             "echo" => {}
             // "pick <file>|<file>", or "pick" for a window that is closed again.
             "pick" => PICKS.lock().unwrap().push_back(rest.split('|').filter(|it| !it.is_empty()).map(|it| out.join(it)).collect()),
+            "alone" => ALONE.store(true, std::sync::atomic::Ordering::Relaxed),
             "prop" => next.props.push(rest.into()),
             "option" => next.options.push(rest.into()),
             "file" => {
@@ -167,11 +171,14 @@ async fn main() {
                 let flat = if version_key(words[1]) < (1, 16, 0) { "level-type=FLAT" } else { "level-type=minecraft\\:flat" };
                 let props = [flat].into_iter().chain(props).map(String::from).chain(next.props).collect::<Vec<_>>().join("\n");
                 std::fs::write(run.join("server.properties"), format!("server-port={}\n{props}\n", words[2])).unwrap();
+                for (at, text) in &next.files {
+                    std::fs::write(run.join(at), text).unwrap();
+                }
                 for one in &words[3..] {
                     a_mod(&client, &beside, one, words[0], words[1], &run.join("mods")).await;
                 }
-                let heard = Said::new(&out, "server");
-                said.insert("server".into(), heard.clone());
+                let heard = Said::new(&out, if kind.is_proxy() { "proxy" } else { "server" });
+                said.insert(if kind.is_proxy() { "proxy" } else { "server" }.into(), heard.clone());
                 let started = Instant::now();
                 if let Err(why) =
                     server::run::start(&(heard.clone() as EventSink), &paths, &client, &servers, &server.id, None).await

@@ -8,7 +8,8 @@
 //! that to where the player said each time the game is done writing it.
 //!
 //! What a mod says about the window is for reading: a title, a name to start
-//! from, which files to show. It never chooses where the window starts.
+//! from, which files to show. The window starts in the game's own folder if the
+//! mod would have it start in there, and else wherever the system does.
 
 use std::ffi::OsString;
 use std::io;
@@ -186,8 +187,7 @@ fn window(asked: &str, game_dir: &Path) -> Option<(String, FileWindow)> {
     }
     // In its own folder, if that is where the mod would have it start, and else
     // wherever the system does.
-    let inside = game_dir.join(&path).starts_with(game_dir) && !path.contains("..");
-    if inside && !path.is_empty() {
+    if !path.is_empty() && game_dir.join(&path).starts_with(game_dir) {
         window.folder = Some(game_dir.into());
     }
     (!id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())).then_some((id, window))
@@ -382,11 +382,11 @@ mod tests {
             ("", false, None),
             ("new.txt", true, Some("new.txt")),
             (&somewhere_else, false, Some("accounts.json")),
-            ("../../../accounts.json", false, Some("accounts.json")),
+            ("../../../accounts.json", true, Some("accounts.json")),
             ("https://example.com/%APPDATA%:a", true, Some("_APPDATA__a")),
         ] {
             let window = ask(&[("save", "1"), ("path", path)]);
-            assert_eq!(window.folder.is_some(), own, "{path}");
+            assert_eq!(window.folder, own.then(|| game_dir.clone()), "{path}");
             assert_eq!(window.name.as_deref(), called, "{path}");
         }
         assert!(ask(&[("kind", "*.txt"), ("kind", "*")]).kinds.is_empty());

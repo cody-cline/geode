@@ -1,11 +1,12 @@
 # The newest Minecraft, which uses SDL.
+alone
 prop difficulty=0
-prop server-ip=127.0.0.1
 server vanilla 26.4.1 25590
 option guiScale:2
-join 127.0.0.1:25590
+join localhost:25590
 game A vanilla 26.4.1 boxed
 wait server 400 TesterA joined the game
+seen server TesterA joined the game|a server in a sandbox on this PC can be joined
 sleep 12
 play A 26.4.1
 stop A

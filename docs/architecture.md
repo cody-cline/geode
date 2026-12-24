@@ -163,8 +163,8 @@ library with no webview in its dependency tree at all.
     (`launch/files.rs`). The game gets a copy of what was picked, to read. What
     it saves it writes in its own home, and Geode copies that to where the
     player said, each time the game is done writing. A mod chooses the title,
-    the name of a new file and which files are shown, and none of that says
-    where the window starts. One window at a time.
+    the name of a new file and which files are shown, but no folder outside its
+    own to start in. One window at a time.
   - *Discord* does not hear from a game, because it also tells whoever asks who
     is signed in, and passes invitations on. A mod that shows what is being
     played talks to `launch/discord.rs`, and Geode shows it: two lines, a time,
@@ -197,9 +197,11 @@ library with no webview in its dependency tree at all.
   `-javaagent` or any other file named by a path outside the instance, unless
   there is a link to its folder in `.minecraft`, and OBS through its
   `obs-vkcapture` plug-in, whose socket has a name that is in no folder. OBS
-  records the window all the same. Nor does a mod's window to pick a folder in,
-  or a file by other means than those two, as Axiom had before 26.3 and WorldEdit
-  has: it does not open, or shows what the game can see.
+  records the window all the same. What a mod starts ends with the game, here and
+  on Windows, so the window that Crash Assistant shows after a crash does not
+  come. Nor does a mod's window to pick a folder in, or a file by other means
+  than those two, as Axiom had before 26.3 and WorldEdit has: it does not open,
+  or shows what the game can see.
 
   On Windows and macOS (`launch/sandbox_elsewhere.rs`) the same is there and is
   off until somebody turns it on for an instance, because nobody has played for
