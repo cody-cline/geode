@@ -31,6 +31,13 @@ pub fn sink(app: AppHandle) -> EventSink {
 }
 
 /// Ask whether to save what `about` describes, and return only for a yes.
+pub async fn ask(app: &AppHandle, about: String) -> Result<()> {
+    let kept = " What you changed is still on this screen.";
+    ask_to(app, "Save these settings?", about, "saved", kept).await
+}
+
+/// Ask `title`, and return only for a yes. Any other answer is an error that
+/// says nothing was `done`, with `kept` after it.
 ///
 /// A dialog of the system's own, because the window shows text from strangers
 /// and must not be able to say yes for the person looking at it. It can start
@@ -39,16 +46,22 @@ pub fn sink(app: AppHandle) -> EventSink {
 ///
 /// Yes and No rather than two labels of our own: on Linux that is what puts No
 /// first, so an Enter meant for the window says no.
-pub async fn ask(app: &AppHandle, about: String) -> Result<()> {
+pub async fn ask_to(
+    app: &AppHandle,
+    title: &str,
+    about: String,
+    done: &str,
+    kept: &str,
+) -> Result<()> {
     if !tray::claim_the_dialog(app) {
-        return Err(Error::msg(
-            "Geode is already asking you something, so nothing was saved. Answer that first.",
-        ));
+        return Err(Error::msg(format!(
+            "Geode is already asking you something, so nothing was {done}. Answer that first."
+        )));
     }
     let (answer, answered) = tokio::sync::oneshot::channel();
     tray::dialog(
         app,
-        "Save these settings?",
+        title,
         format!("{about}\n\nIf you did not just ask for this, say no."),
     )
     .kind(MessageDialogKind::Warning)
@@ -61,13 +74,10 @@ pub async fn ask(app: &AppHandle, about: String) -> Result<()> {
     tray::DIALOG_UP.store(false, Ordering::SeqCst);
     match answered {
         Ok(true) => Ok(()),
-        Ok(false) => Err(Error::msg(
-            "You said no, so nothing was saved. What you changed is still on this screen.",
-        )),
-        Err(_) => Err(Error::msg(
-            "Geode could not ask you about this, so nothing was saved. What you changed is still \
-             on this screen.",
-        )),
+        Ok(false) => Err(Error::msg(format!("You said no, so nothing was {done}.{kept}"))),
+        Err(_) => Err(Error::msg(format!(
+            "Geode could not ask you about this, so nothing was {done}.{kept}"
+        ))),
     }
 }
 
