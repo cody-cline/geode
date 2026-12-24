@@ -1,0 +1,210 @@
+//! `geoded` as it really runs: started once by a person, and again by itself in
+//! a sandbox.
+//!
+//! What it can reach is asked of `/proc`, which shows a process's files as that
+//! process would find them. Offline, and part of a normal `cargo test`.
+#![cfg(target_os = "linux")]
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+const TOKEN: &str = "a-token-that-is-long-enough-to-be-one-0123456789";
+
+/// A host that was started, and what it said. Gone when the test is.
+struct Host {
+    outside: Child,
+    port: u16,
+    root: PathBuf,
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        let _ = self.outside.kill();
+        let _ = self.outside.wait();
+        until("the host did not go", || is_free(self.port));
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn until(what: &str, is_so: impl Fn() -> bool) {
+    let waiting = Instant::now();
+    while !is_so() {
+        assert!(waiting.elapsed() < Duration::from_secs(20), "{what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn is_free(port: u16) -> bool {
+    TcpListener::bind(("127.0.0.1", port)).is_ok()
+}
+
+impl Host {
+    /// A folder with a `home` for the host in it, a `token`, and something that
+    /// is none of the host's business.
+    fn folder(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("geode-lock-{tag}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("home")).unwrap();
+        std::fs::write(root.join("token"), TOKEN).unwrap();
+        std::fs::write(root.join("secret"), "a secret").unwrap();
+        root
+    }
+
+    fn start(root: PathBuf, change: impl FnOnce(&mut Command)) -> Self {
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_geoded"));
+        command
+            .current_dir(&root)
+            // Both as somebody may write them, from where they are.
+            .env("GEODE_HOME", "home")
+            .env("GEODE_TOKEN_FILE", "token")
+            .env("GEODE_LISTEN", format!("127.0.0.1:{port}"))
+            .env("SOMEBODY_ELSES", "a secret")
+            .env_remove("GEODE_TOKEN")
+            .stdin(Stdio::null())
+            .stdout(std::fs::File::create(root.join("said")).unwrap());
+        change(&mut command);
+        let host = Self { outside: command.spawn().unwrap(), port, root };
+        until("the host never listened", || TcpStream::connect(("127.0.0.1", port)).is_ok());
+        host
+    }
+
+    fn said(&self) -> String {
+        std::fs::read_to_string(self.root.join("said")).unwrap()
+    }
+
+    fn get(&self, path: &str) -> String {
+        let mut to = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        write!(
+            to,
+            "GET {path} HTTP/1.1\r\nHost: h\r\nAuthorization: Bearer {TOKEN}\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut answer = String::new();
+        to.read_to_string(&mut answer).unwrap();
+        answer
+    }
+
+    /// Ask it to stop the way a system or a container does.
+    fn stops_when_asked(&mut self) {
+        // SAFETY: one signal, to the process this test started.
+        unsafe { libc::kill(self.outside.id() as i32, libc::SIGTERM) };
+        assert!(self.outside.wait().unwrap().success());
+        assert!(self.said().contains("stopped"), "{}", self.said());
+        assert!(is_free(self.port));
+    }
+
+    /// The host that answers, as its folder in `/proc`, or `None` when this
+    /// machine cannot sandbox. CI must be able to.
+    fn inside(&self) -> Option<PathBuf> {
+        if self.get("/v1/host").contains(r#""unsandboxed":null"#) {
+            let children = |of: &Path| {
+                let tasks = std::fs::read_dir(of.join("task")).unwrap().flatten();
+                let ids = tasks.filter_map(|t| std::fs::read_to_string(t.path().join("children")).ok());
+                let ids: Vec<String> = ids.collect();
+                ids.join(" ").split_whitespace().map(|id| Path::new("/proc").join(id)).next()
+            };
+            let mut process = Path::new("/proc").join(self.outside.id().to_string());
+            while let Some(child) = children(&process) {
+                process = child;
+            }
+            let runs = std::fs::read_to_string(process.join("cmdline")).unwrap();
+            assert!(runs.contains("geoded\0locked-up"), "{runs}");
+            return Some(process);
+        }
+        assert!(std::env::var_os("CI").is_none(), "nothing was tested: {}", self.said());
+        None
+    }
+}
+
+#[test]
+fn a_host_reaches_its_own_folder_and_nothing_else_of_the_accounts() {
+    let mut host = Host::start(Host::folder("reach"), |_| {});
+    assert!(host.get("/health").contains(r#"{"ok":true}"#));
+    let Some(process) = host.inside() else {
+        return;
+    };
+
+    let sees = |path: &Path| process.join("root").join(path.strip_prefix("/").unwrap());
+    assert!(sees(&host.root.join("home/servers")).is_dir());
+    assert!(sees(&host.root.join("token")).is_file());
+    std::fs::write(sees(&host.root.join("home/new")), "x").expect("it cannot change its own folder");
+    for out_of_reach in [
+        host.root.join("secret"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src"),
+        dirs::home_dir().unwrap().join(".ssh"),
+        PathBuf::from("/run"),
+        PathBuf::from("/var"),
+        PathBuf::from("/etc/machine-id"),
+    ] {
+        assert!(!sees(&out_of_reach).exists(), "it can reach {}", out_of_reach.display());
+    }
+    let told = std::fs::read(process.join("environ")).unwrap();
+    assert!(!String::from_utf8_lossy(&told).contains("SOMEBODY_ELSES"), "it was told more than it needs");
+
+    host.stops_when_asked();
+}
+
+/// The one outside is all a person sees, and all a system kills.
+#[test]
+fn killing_the_one_outside_stops_the_one_inside() {
+    let mut host = Host::start(Host::folder("killed"), |_| {});
+    if host.inside().is_none() {
+        return;
+    }
+    host.outside.kill().unwrap();
+    host.outside.wait().unwrap();
+    until("the host went on with nobody to stop it", || is_free(host.port));
+    until("it did not stop properly", || host.said().contains("\"stopped\""));
+}
+
+/// Whoever broke in can change everything in `GEODE_HOME`, so what is found
+/// there the next time is not to be believed.
+#[test]
+fn a_link_left_in_its_folder_does_not_lead_out_the_next_time() {
+    let root = Host::folder("link");
+    let token = root.join("home/token");
+    std::fs::write(&token, TOKEN).unwrap();
+    // As far as whoever left it could make this look like a Java.
+    for folder in ["home/java", "not-a-java/bin"] {
+        std::fs::create_dir_all(root.join(folder)).unwrap();
+    }
+    std::fs::write(root.join("not-a-java/bin/java"), "").unwrap();
+    for (left, to) in [("home/found", "secret"), ("home/java/21", "not-a-java")] {
+        std::os::unix::fs::symlink(root.join(to), root.join(left)).unwrap();
+    }
+    let host = Host::start(root.clone(), |command| {
+        command.env("GEODE_TOKEN_FILE", &token);
+    });
+    if let Some(process) = host.inside() {
+        for to in ["secret", "not-a-java"] {
+            let at = process.join("root").join(root.join(to).strip_prefix("/").unwrap());
+            assert!(!at.exists(), "it can reach {to}");
+        }
+    }
+}
+
+/// As in a container, or on a system that forbids it: it runs all the same,
+/// and says what is missing.
+#[test]
+fn a_host_that_cannot_have_a_sandbox_runs_and_says_so() {
+    let root = Host::folder("without");
+    let nothing = root.join("no-programs");
+    let mut host = Host::start(root, |command| {
+        command.env("PATH", nothing);
+    });
+    assert!(host.said().contains("not in a sandbox"), "{}", host.said());
+    let log = std::fs::read_to_string(host.root.join("home/logs/geode.log")).unwrap();
+    assert!(log.contains("not in a sandbox"), "{log}");
+    assert!(!host.get("/v1/host").contains(r#""unsandboxed":null"#));
+    host.stops_when_asked();
+}
+
+#[test]
+fn an_argument_somebody_typed_is_refused() {
+    let out = Command::new(env!("CARGO_BIN_EXE_geoded")).arg("--data").output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("takes no arguments"));
+}
