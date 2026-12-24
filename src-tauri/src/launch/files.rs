@@ -149,7 +149,12 @@ async fn bring_out(
         let now = now.and_then(|it| Some((it.len(), it.modified().ok()?)));
         if now.is_some() && now != brought && (ended || now == last) {
             let there = to.clone();
-            let copy = move || io::copy(&mut file.unwrap(), &mut std::fs::File::create(there)?);
+            let copy = move || {
+                let mut out = std::fs::File::create(&there)?;
+                // Not every drive can hold one, and the file is what was asked for.
+                let _ = mark(&there);
+                io::copy(&mut file.unwrap(), &mut out)
+            };
             if let Ok(Err(why)) = tokio::task::spawn_blocking(copy).await {
                 say(format!("{} could not be saved: {why}", to.display()), "WARN");
             }
@@ -161,6 +166,36 @@ async fn bring_out(
             return;
         }
     }
+}
+
+/// Mark a file the way a browser marks what it downloaded, so that the system asks
+/// before it runs one. It can be of any kind, and what is in it is from a mod.
+#[cfg(windows)]
+fn mark(file: &Path) -> io::Result<()> {
+    let mut mark = file.as_os_str().to_owned();
+    mark.push(":Zone.Identifier");
+    std::fs::write(mark, "[ZoneTransfer]\r\nZoneId=3\r\n")
+}
+
+#[cfg(target_os = "macos")]
+fn mark(file: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let path = std::ffi::CString::new(file.as_os_str().as_bytes())?;
+    // What a browser writes: that it was downloaded, when, and by whom.
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs();
+    let mark = format!("0081;{now:x};Geode;");
+    // SAFETY: two strings that end in a NUL, and as many bytes as there are.
+    let done = unsafe {
+        libc::setxattr(path.as_ptr(), c"com.apple.quarantine".as_ptr(), mark.as_ptr().cast(), mark.len(), 0, 0)
+    };
+    if done == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+/// Linux has no such mark, and runs nothing that is not marked to be run.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn mark(_: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 /// The window that a mod asks for, and the number it waits for the answer under.
@@ -326,6 +361,20 @@ mod tests {
         std::fs::write(&own, "and the last").unwrap();
         drop(outside);
         until(|| has("and the last") && !own.exists()).await;
+        #[cfg(windows)]
+        {
+            let mark = std::fs::read_to_string(format!("{}:Zone.Identifier", to.display())).unwrap();
+            assert!(mark.contains("ZoneId=3"), "{mark}");
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let mark = std::process::Command::new("/usr/bin/xattr")
+                .args(["-p", "com.apple.quarantine"])
+                .arg(&to)
+                .output()
+                .unwrap();
+            assert!(String::from_utf8_lossy(&mark.stdout).contains(";Geode;"), "{mark:?}");
+        }
     }
 
     /// A link in the place of the file is not followed, wherever it leads.

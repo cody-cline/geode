@@ -162,9 +162,10 @@ library with no webview in its dependency tree at all.
     asks Geode (`Outside.picked` in `agent/`), and the system shows its own
     (`launch/files.rs`). The game gets a copy of what was picked, to read. What
     it saves it writes in its own home, and Geode copies that to where the
-    player said, each time the game is done writing. A mod chooses the title,
-    the name of a new file and which files are shown, but no folder outside its
-    own to start in. One window at a time.
+    player said, each time the game is done writing, and marks it on Windows
+    and macOS the way a browser marks a download. A mod chooses the title, the
+    name of a new file and which files are shown, but no folder outside its own
+    to start in. One window at a time.
   - *Discord* does not hear from a game, because it also tells whoever asks who
     is signed in, and passes invitations on. A mod that shows what is being
     played talks to `launch/discord.rs`, and Geode shows it: two lines, a time,
