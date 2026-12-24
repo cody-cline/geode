@@ -285,7 +285,7 @@ jobs:
             src-tauri/target
           key: voicetry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: voicetry-${{ runner.os }}-${{ runner.arch }}-
-      - run: cargo test --no-default-features --lib launch
+      - run: cargo test --no-default-features --lib
   xbox:
     if: contains(github.event.head_commit.message, '[xbox]')
     runs-on: windows-11-arm
