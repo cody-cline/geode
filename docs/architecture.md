@@ -185,7 +185,7 @@ library with no webview in its dependency tree at all.
   off until somebody turns it on for an instance, because nobody has played for
   long in one: `SANDBOXED_UNLESS_SAID` in `instance/mod.rs` is the line to
   change. The game gets the same folders, and the jars in `mods/` only to read.
-  Five things are arranged differently:
+  Six things are arranged differently:
   - *Skins* are downloaded into the middle of the assets, which every instance
     reads. So a game is told of an assets folder of its own, with links to the
     shared ones and a real `skins` in it.
@@ -200,6 +200,9 @@ library with no webview in its dependency tree at all.
     game, so on one computer nobody hears the other player in one of those.
   - *The mouse* cannot be held by a program in a container on Windows, and a
     game is lent it: `lend_the_mouse` there.
+  - *Controllers* are there on Windows only for a program that asks in a newer
+    way than most do. SDL can, and is told to by two variables unless the player
+    set them.
   - *The microphone* is given to a game on both unless `allow_microphone` is
     `false`. macOS asks the player as well, about Geode, because Geode is what
     started the game: `Info.plist` says what for and `Entitlements.plist` lets it
