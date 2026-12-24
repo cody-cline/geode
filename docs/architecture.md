@@ -152,7 +152,8 @@ library with no webview in its dependency tree at all.
     game's behalf. Geode opens web pages, and for anything in the instance's
     `.minecraft` that folder itself: never a file, which would run as the
     player, and never the folder that was named, which a game could swap for a
-    file in between. One at a time, and what is asked for too soon is dropped.
+    file in between. One at a time, twenty in ten minutes, and what is asked for
+    too soon is dropped.
   - *An instance's variables and wrapper command* apply inside only, because an
     imported pack can bring both. Which sockets and folders are given is
     decided from Geode's own environment.

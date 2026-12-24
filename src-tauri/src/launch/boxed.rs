@@ -1,10 +1,29 @@
 //! What is the same for a game in its sandbox on every system.
 
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// How long after one thing a game asked for until it can ask for another.
-pub const BETWEEN_ASKS: std::time::Duration = std::time::Duration::from_secs(2);
+pub const BETWEEN_ASKS: Duration = Duration::from_secs(2);
+
+/// When a game asked for something. Nobody clicks on twenty links in ten
+/// minutes, and a mod that means to fill the screen with windows gets no more.
+#[derive(Default)]
+pub struct Asked(VecDeque<Instant>);
+
+impl Asked {
+    /// Whether it may have one more now.
+    pub fn one_more(&mut self) -> bool {
+        self.0.retain(|at| at.elapsed() < Duration::from_secs(600));
+        let more = self.0.len() < 20;
+        if more {
+            self.0.push_back(Instant::now());
+        }
+        more
+    }
+}
 
 /// Where Minecraft since 1.19 has the libraries it carries unpacked: in one
 /// folder, where every instance of that version would load them from. In here
@@ -105,5 +124,13 @@ mod tests {
             let what = what.map(|what| what.into_string().unwrap()).unwrap_or("/".into());
             assert!(what.starts_with("http") || Path::new(&what).is_dir() && what.starts_with('/'), "{asked}");
         }
+    }
+
+    #[test]
+    fn a_game_opens_twenty_things_and_then_waits() {
+        let mut asked = Asked::default();
+        assert_eq!((0..100).filter(|_| asked.one_more()).count(), 20);
+        asked.0[0] -= Duration::from_secs(600);
+        assert_eq!((0..100).filter(|_| asked.one_more()).count(), 1);
     }
 }

@@ -20,7 +20,7 @@ use tokio::net::unix::pipe;
 use tokio::process::Command;
 use tokio::task::JoinSet;
 
-use super::boxed::{may_open, BETWEEN_ASKS, UNPACKS};
+use super::boxed::{may_open, Asked, BETWEEN_ASKS, UNPACKS};
 use super::{split_words, LaunchPlan};
 use crate::error::{Context, Error, Result};
 use crate::instance::content::ContentKind;
@@ -508,12 +508,15 @@ fn listen(at: &Path) -> Result<pipe::Receiver> {
 async fn open_what_it_asks(mut asks: pipe::Receiver, game_dir: PathBuf, open: impl Fn(OsString)) {
     // As much as a pipe takes in one piece, so one ask is one read.
     let mut asked = [0; 4096];
+    let mut before = Asked::default();
     while let Ok(length) = asks.read(&mut asked).await {
         // Cut short is not what was asked for.
         let line = asked[..length].split_inclusive(|byte| *byte == b'\n').next();
         let line = line.and_then(|line| std::str::from_utf8(line).ok()?.strip_suffix('\n'));
-        if let Some(what) = line.and_then(|line| may_open(line, &game_dir)) {
-            open(what);
+        if let Some(line) = line.filter(|_| before.one_more()) {
+            if let Some(what) = may_open(line, &game_dir) {
+                open(what);
+            }
         }
         // Or a mod could open a thousand. The rest of what it asked for by now
         // is thrown away, all that a pipe holds, and not kept for later.
