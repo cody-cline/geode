@@ -141,9 +141,12 @@ library with no webview in its dependency tree at all.
     name that is in no folder, which `sandbox/` forbids, and a program that is
     refused there never tries the file.
   - *The message bus* is not there, because it starts programs for whoever
-    asks. So a stand-in `xdg-open` (`resources/game/`) hands links to Geode,
-    which opens web pages and the instance's own folders and nothing else, and
-    `gamemoderun` is asked for by bubblewrap on the game's behalf.
+    asks. So a stand-in `xdg-open` (`resources/game/`) hands what the game
+    wants opened to Geode, and `gamemoderun` is asked for by bubblewrap on the
+    game's behalf. Geode opens web pages, and for anything in the instance's
+    `.minecraft` that folder itself: never a file, which would run as the
+    player, and never the folder that was named, which a game could swap for a
+    file in between. One at a time, and what is asked for too soon is dropped.
   - *An instance's variables and wrapper command* apply inside only, because an
     imported pack can bring both. Which sockets and folders are given is
     decided from Geode's own environment.
@@ -154,8 +157,10 @@ library with no webview in its dependency tree at all.
   among programs that still use X11, and that is every Minecraft before 26.4,
   the first that asks for Wayland by itself. The before-launch and after-exit
   hooks run outside: they are the player's own commands, and no pack can set
-  one. Not working in there: dragging a file onto the window, the narrator, an
-  input method that needs the message bus, and a `-javaagent` or any other file
+  one. Not working in there: links in chat in 1.12.2 and older, where Java
+  asks the message bus whether there is a browser, dragging a file onto the
+  window, the narrator, an input method that needs the message bus, and a
+  `-javaagent` or any other file
   named by a path outside the instance, unless there is a link to its folder in
   `.minecraft`.
 - **`instance/`** owns instance CRUD and what an instance holds: `content.rs`

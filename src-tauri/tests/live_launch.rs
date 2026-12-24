@@ -458,10 +458,9 @@ async fn a_running_game_cannot_get_out() {
         ("see Geode running", format!("ls /proc/{geode}")),
         ("see any program that is not the game's", "ps -e | grep -v 'java\\|sh$\\|ps\\|grep\\|bwrap\\|CMD\\|sleep'".into()),
         ("stop Geode", format!("kill -0 {geode}")),
-        ("change a library every instance runs", format!("touch {root}/libraries/mine")),
-        ("change what Minecraft is started from", format!("touch {root}/versions/mine")),
+        ("change a library every instance runs", format!("touch -c {root}/libraries")),
+        ("change what Minecraft is started from", format!("touch -c {root}/versions")),
         ("ask the message bus", "busctl --user list".into()),
-        ("start a program outside", "systemd-run --user true".into()),
         ("load a plug-in into the sound server", "pactl load-module module-null-sink".into()),
         ("leave a link for Geode to follow", "ln -s /etc/passwd link".into()),
         ("type into other windows", "test -e /dev/uinput".into()),
@@ -469,12 +468,15 @@ async fn a_running_game_cannot_get_out() {
     ] {
         tries.push((what.into(), how));
     }
-    // One that does not work out here either proves nothing in there.
+    // One that does not work out here either proves nothing in there. Out here
+    // is somebody's own desktop, so nothing above may leave anything behind.
     let elsewhere = paths.root.join("elsewhere");
     let _ = std::fs::remove_dir_all(&elsewhere);
     std::fs::create_dir_all(&elsewhere).unwrap();
     tries.retain(|(what, how)| {
-        let out = std::process::Command::new("sh").args(["-c", how]).current_dir(&elsewhere).output();
+        // Asking is as far as this one can go without leaving a plug-in there.
+        let how = how.replace("load-module module-null-sink", "info");
+        let out = std::process::Command::new("sh").args(["-c", &how]).current_dir(&elsewhere).output();
         let works = out.unwrap().status.success();
         println!("== {} {what}", if works { "will try to" } else { "not tried, for not working outside:" });
         works

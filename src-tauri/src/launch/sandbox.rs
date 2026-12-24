@@ -15,11 +15,12 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
+use tokio::io::AsyncReadExt;
 use tokio::net::unix::pipe;
 use tokio::process::Command;
 use tokio::task::JoinSet;
 
-use super::{next_line, split_words, LaunchPlan};
+use super::{split_words, LaunchPlan};
 use crate::error::{Context, Error, Result};
 use crate::instance::Instance;
 use crate::paths::Paths;
@@ -223,7 +224,7 @@ pub async fn command(
     let tools = put_tools(paths).await?;
     let reading = listen(&asks)?;
     reach = set(reach.write(&asks), "GEODE_OPEN", asks.as_os_str());
-    beside.spawn(open_what_it_asks(reading, plan.game_dir.clone()));
+    beside.spawn(open_what_it_asks(reading, plan.game_dir.clone(), open));
     // Ours first: the program that opens links, and for a Minecraft that asks
     // the desktop's own library instead, what that library looks through.
     let data = env("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into());
@@ -469,25 +470,46 @@ fn listen(at: &Path) -> Result<pipe::Receiver> {
     Ok(pipe::OpenOptions::new().read_write(true).open_receiver(at)?)
 }
 
-/// Open what a game asks for, for as long as it asks.
-async fn open_what_it_asks(asks: pipe::Receiver, game_dir: PathBuf) {
-    let mut asks = tokio::io::BufReader::new(asks);
-    while let Some(asked) = next_line(&mut asks).await {
-        let Some(what) = may_open(&asked, &game_dir) else {
-            continue;
-        };
-        let mut command = Command::new("xdg-open");
-        command.arg(what).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        crate::childenv::keep_geodes_own_out(&mut command);
-        let _ = command.spawn();
-        // Or a mod could open a thousand.
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+/// How long after one thing a game asked for until it can ask for another.
+const BETWEEN_ASKS: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Hand what a game asks for to `open`, for as long as it asks.
+async fn open_what_it_asks(mut asks: pipe::Receiver, game_dir: PathBuf, open: impl Fn(OsString)) {
+    // As much as a pipe takes in one piece, so one ask is one read.
+    let mut asked = [0; 4096];
+    while let Ok(length) = asks.read(&mut asked).await {
+        // Cut short is not what was asked for.
+        let line = asked[..length].split_inclusive(|byte| *byte == b'\n').next();
+        let line = line.and_then(|line| std::str::from_utf8(line).ok()?.strip_suffix('\n'));
+        if let Some(what) = line.and_then(|line| may_open(line, &game_dir)) {
+            open(what);
+        }
+        // Or a mod could open a thousand. The rest of what it asked for by now
+        // is thrown away, all that a pipe holds, and not kept for later.
+        tokio::time::sleep(BETWEEN_ASKS).await;
+        for _ in 0..16 {
+            if asks.try_read(&mut asked).is_err() {
+                break;
+            }
+        }
     }
 }
 
-/// What to open for a game that asked for `asked`: a web page, or a folder of
-/// its own, which for a file is the one it is in. A file itself is never
-/// opened, because what opens it could run it.
+fn open(what: OsString) {
+    let mut command = Command::new("xdg-open");
+    command.arg(what).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    crate::childenv::keep_geodes_own_out(&mut command);
+    let _ = command.spawn();
+}
+
+/// What to open for a game that asked for `asked`: a web page, or for anything
+/// in its own `.minecraft`, that folder.
+///
+/// Never what it named in there. This is opened outside the sandbox, where a
+/// `.desktop`, a `.jar` or a page of its own making would run as the person
+/// playing, and a folder that was looked at a moment ago can be a file by the
+/// time it is opened. The `.minecraft` is the one a game cannot put anything
+/// else in the place of.
 fn may_open(asked: &str, game_dir: &Path) -> Option<OsString> {
     let path = match url::Url::parse(asked) {
         Ok(url) if matches!(url.scheme(), "http" | "https") => return Some(url.as_str().into()),
@@ -495,10 +517,10 @@ fn may_open(asked: &str, game_dir: &Path) -> Option<OsString> {
         Ok(_) => return None,
         Err(_) => PathBuf::from(asked),
     };
-    let real = std::fs::canonicalize(game_dir.join(path)).ok()?;
-    let folder = if real.is_dir() { &real } else { real.parent()? };
+    // Both with every link followed, so one that leads out of there is out.
     let own = std::fs::canonicalize(game_dir).ok()?;
-    folder.starts_with(own).then(|| folder.into())
+    let real = std::fs::canonicalize(own.join(path)).ok()?;
+    real.starts_with(&own).then(|| own.into())
 }
 
 #[cfg(test)]
@@ -668,27 +690,97 @@ mod tests {
     }
 
     #[test]
-    fn a_game_opens_web_pages_and_its_own_folders() {
+    fn a_game_opens_web_pages_and_its_own_folder_and_never_a_file() {
         let scratch = Scratch::new("game-open");
         let game_dir = scratch.paths.game_dir("own");
-        put(game_dir.join("screenshots/one two.png"));
-        put(scratch.paths.accounts_file());
-        let folder = game_dir.join("screenshots").into_os_string();
-        let own = format!("file://{}", game_dir.display());
+        let at = game_dir.display();
+        for name in ["screenshots/one two.png", "evil.desktop", "evil.jar", "evil.sh", "evil.html", "-h"] {
+            put(game_dir.join(name));
+        }
+        let accounts = put(scratch.paths.accounts_file());
+        put(scratch.paths.game_dir("own-2").join("options.txt"));
+        let link = |to: &str, name: &str| std::os::unix::fs::symlink(to, game_dir.join(name)).unwrap();
+        link(&accounts, "accounts");
+        link("/usr", "usr");
+        link("screenshots", "pictures");
+
+        let own = || Some(std::fs::canonicalize(&game_dir).unwrap().into_os_string());
         for (asked, opened) in [
             ("https://modrinth.com/mod/sodium?a=b", Some("https://modrinth.com/mod/sodium?a=b".into())),
-            (&format!("{own}/screenshots"), Some(folder.clone())),
-            (&format!("{own}/screenshots/one%20two.png"), Some(folder.clone())),
-            ("screenshots/one two.png", Some(folder)),
-            (&format!("{own}/../../../accounts.json"), None),
+            ("HTTP://Example.com", Some("http://example.com/".into())),
+            // Anything in there is the folder itself and not what was named.
+            ("", own()),
+            ("screenshots", own()),
+            ("pictures", own()),
+            (&format!("file://{at}/screenshots/one%20two.png"), own()),
+            (&format!("file://{at}/evil.desktop"), own()),
+            (&format!("{at}/evil.jar"), own()),
+            ("evil.sh", own()),
+            ("evil.html", own()),
+            ("-h", own()),
+            // Out of it, by any road.
+            ("accounts", None),
+            ("usr", None),
+            ("usr/bin/true", None),
             ("/usr/bin/true", None),
+            ("..", None),
+            ("../../own-2/.minecraft", None),
+            (&format!("file://{at}/../../../accounts.json"), None),
+            (&format!("file://{at}/%2e%2e/%2e%2e/%2e%2e/accounts.json"), None),
             ("file:///etc", None),
+            ("file://elsewhere/share", None),
+            // And anything that some other program would answer to.
             ("steam://run/1", None),
-            ("--help", None),
             ("javascript:alert(1)", None),
-            ("", Some(game_dir.clone().into_os_string())),
+            ("data:text/html,x", None),
+            ("mailto:somebody@example.com", None),
+            ("smb://elsewhere/share", None),
+            ("--help", None),
+            ("-https://example.com", None),
+            ("nowhere", None),
         ] {
-            assert_eq!(may_open(asked, &game_dir), opened, "{asked}");
+            let what = may_open(asked, &game_dir);
+            assert_eq!(what, opened, "{asked}");
+            // So it can be nothing else to the program it is handed to.
+            let what = what.map(|what| what.into_string().unwrap()).unwrap_or("/".into());
+            assert!(what.starts_with("http") || Path::new(&what).is_dir() && what.starts_with('/'), "{asked}");
         }
+    }
+
+    /// Through the pipe a game has, with something else in the place of what
+    /// opens it.
+    #[tokio::test]
+    async fn a_game_that_asks_for_a_thousand_things_gets_one() {
+        use std::io::Write;
+
+        let scratch = Scratch::new("game-asks");
+        std::fs::create_dir_all(&scratch.paths.root).unwrap();
+        let at = scratch.paths.root.join("asks");
+        let opened = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = opened.clone();
+        let ask = |what: &str| {
+            let pipe = std::fs::OpenOptions::new().write(true).open(&at);
+            pipe.unwrap().write_all(what.as_bytes()).unwrap();
+        };
+        let mut beside = Beside::new();
+        beside.spawn(open_what_it_asks(listen(&at).unwrap(), scratch.paths.root.clone(), move |what| {
+            kept.lock().unwrap().push(what.into_string().unwrap())
+        }));
+        let soon = || tokio::time::sleep(std::time::Duration::from_millis(100));
+
+        ask("https://example.com/first\n--help\n");
+        soon().await;
+        for number in 0..1000 {
+            ask(&format!("https://example.com/{number}\n"));
+        }
+        tokio::time::sleep(BETWEEN_ASKS).await;
+        // One that was cut short is another address than the one asked for.
+        ask(&format!("https://example.com/{}", "a".repeat(4000)));
+        soon().await;
+        assert_eq!(*opened.lock().unwrap(), ["https://example.com/first"]);
+        tokio::time::sleep(BETWEEN_ASKS).await;
+        ask("https://example.com/later\n");
+        soon().await;
+        assert_eq!(opened.lock().unwrap()[1..], ["https://example.com/later"]);
     }
 }
