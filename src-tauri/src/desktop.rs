@@ -11,15 +11,15 @@ use std::sync::Arc;
 
 use tauri::{AppHandle, Emitter};
 #[cfg(not(target_os = "macos"))]
-use tauri_plugin_dialog::{DialogExt, FilePath};
-use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_dialog::FilePath;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tokio::sync::oneshot;
 
 use crate::error::{Error, Result};
 use crate::events::{EventSink, Events, FileWindow};
 use crate::tray;
 
-/// Whether a window to pick files in is up, of which there is never a second.
+/// Whether a window is up that a game asked for, of which there is never a second.
 /// Not `tray::DIALOG_UP`: a mod asks for these, and must not be what keeps
 /// somebody from Geode's own.
 static PICKING: AtomicBool = AtomicBool::new(false);
@@ -91,6 +91,57 @@ impl Events for Desktop {
                     dialog.pick_file(move |file| done(file.and_then(path).into_iter().collect()));
                 }
             }
+        }
+    }
+
+    /// The answer to Enter and to Space is no, because a game had the keyboard
+    /// until now, and somebody may still be pressing its keys. The plugin can do
+    /// that on Linux only.
+    fn ask(&self, title: &str, text: &str, question: bool, said: oneshot::Sender<bool>) {
+        if PICKING.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let done = move |yes| {
+            PICKING.store(false, Ordering::SeqCst);
+            let _ = said.send(yes);
+        };
+        #[cfg(target_os = "linux")]
+        {
+            // As in `ask_to`.
+            let buttons = if question { MessageDialogButtons::YesNo } else { MessageDialogButtons::Ok };
+            self.0.dialog().message(text).title(title).buttons(buttons).show(done);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            // The first of them is the one that Enter presses.
+            let yes = "Give a copy";
+            let buttons = if question {
+                rfd::MessageButtons::OkCancelCustom("No".into(), yes.into())
+            } else {
+                rfd::MessageButtons::Ok
+            };
+            let dialog = rfd::AsyncMessageDialog::new().set_title(title).set_description(text).set_buttons(buttons);
+            let said = dialog.show();
+            tauri::async_runtime::spawn(async move {
+                done(said.await == rfd::MessageDialogResult::Custom(yes.into()));
+            });
+        }
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                MessageBoxW, IDOK, MB_DEFBUTTON2, MB_ICONINFORMATION, MB_OK, MB_OKCANCEL,
+            };
+            may_come_to_the_front();
+            // Not Yes and No, which Escape does not close and a Y answers.
+            let buttons = if question { MB_OKCANCEL | MB_DEFBUTTON2 } else { MB_OK };
+            let [title, text] = [title, text].map(|it| it.encode_utf16().chain([0]).collect::<Vec<_>>());
+            std::thread::spawn(move || {
+                // SAFETY: two strings that end in a NUL, and no window behind it.
+                let said = unsafe {
+                    MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), buttons | MB_ICONINFORMATION)
+                };
+                done(said == IDOK);
+            });
         }
     }
 }

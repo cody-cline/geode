@@ -3,7 +3,6 @@ echo 1.21.1 boxed
 option guiScale:2
 answer yes
 answer no
-answer no
 game A vanilla 1.21.1 boxed
 wait A 200 textures/atlas/gui.png-atlas
 sleep 14
@@ -21,6 +20,9 @@ sleep 3
 run screencapture -x "$OUT/A-2-after.png"
 run ls "$GEODE_HOME"/instances/*/.minecraft/resourcepacks/ "$GEODE_HOME"/instances/*/picked
 echo no this time
+drag her files/Second.zip
+sleep 3
+echo the same again
 drag her files/Second.zip
 sleep 3
 echo a folder

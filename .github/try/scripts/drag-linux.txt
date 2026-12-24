@@ -1,8 +1,7 @@
-run mkdir -p "$OUT/her files/A folder" && cd "$OUT/her files" && rm -f *.zip && echo '{"pack":{"pack_format":34,"min_format":1,"max_format":999,"supported_formats":[1,999],"description":"dropped"}}' > pack.mcmeta && zip -q "Dropped päck.zip" pack.mcmeta && cp "Dropped päck.zip" "Second.zip" && ls
+run mkdir -p "$OUT/her files/A folder" && cd "$OUT/her files" && rm -f *.zip && mkdir -p .keys && echo key > .keys/key && echo '{"pack":{"pack_format":34,"min_format":1,"max_format":999,"supported_formats":[1,999],"description":"dropped"}}' > pack.mcmeta && zip -q "Dropped päck.zip" pack.mcmeta && cp "Dropped päck.zip" "Second.zip" && ls
 echo 1.21.1 boxed
 option guiScale:2
 answer yes
-answer no
 answer no
 game A vanilla 1.21.1 boxed
 wait A 200 textures/atlas/gui.png-atlas
@@ -23,8 +22,14 @@ run ls "$GEODE_HOME"/instances/try-[ab]/.minecraft/resourcepacks/
 echo no this time
 drag her files/Second.zip
 sleep 3
+echo the same again
+drag her files/Second.zip
+sleep 3
 echo a folder
 drag her files/A folder
+sleep 3
+echo a hidden one
+drag her files/.keys/key
 sleep 3
 run import -window root $OUT/A-3-last.png
 bad A
@@ -32,7 +37,6 @@ stop A
 echo 26.4.1 boxed
 option guiScale:2
 answer yes
-answer no
 answer no
 game B vanilla 26.4.1 boxed
 wait B 200 textures/atlas/gui.png-atlas
@@ -53,8 +57,14 @@ run ls "$GEODE_HOME"/instances/try-[ab]/.minecraft/resourcepacks/
 echo no this time
 drag her files/Second.zip
 sleep 3
+echo the same again
+drag her files/Second.zip
+sleep 3
 echo a folder
 drag her files/A folder
+sleep 3
+echo a hidden one
+drag her files/.keys/key
 sleep 3
 run import -window root $OUT/B-3-last.png
 bad B

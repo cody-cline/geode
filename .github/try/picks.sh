@@ -31,7 +31,7 @@ for all in open: many: save: open:shown save:shown open:hidden save:hidden; do
   keys 'key code 53'; sleep 3; echo "in front in the end: $(front)"
   cat /tmp/try/$how.txt; sleep 5; kill $p 2>/dev/null; wait $p; echo "exit code $?"
 done
-for keys in 36 53 slow; do
+for keys in 36 53 49 slow; do
   echo "== the question, key $keys"
   "$exe" ask "/tmp/try/her files" > /tmp/try/ask.txt 2>&1 & p=$!
   sleep 3; open -a TextEdit "/tmp/try/her files/two.txt"; sleep 5; echo "in front before: $(front)"

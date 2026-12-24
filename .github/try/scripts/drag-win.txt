@@ -3,7 +3,6 @@ echo 1.21.1 boxed
 option guiScale:2
 answer yes
 answer no
-answer no
 game A vanilla 1.21.1 boxed
 wait A 200 textures/atlas/gui.png-atlas
 sleep 14
@@ -23,6 +22,9 @@ run Get-ChildItem "$env:GEODE_HOME\instances\*\.minecraft\resourcepacks" | ForEa
 echo no this time
 drag her files/Second.zip
 sleep 3
+echo the same again
+drag her files/Second.zip
+sleep 3
 echo a folder
 drag her files/A folder
 sleep 3
@@ -32,7 +34,6 @@ stop A
 echo 1.21.1 free
 option guiScale:2
 answer yes
-answer no
 answer no
 game F vanilla 1.21.1 free
 wait F 200 textures/atlas/gui.png-atlas
@@ -53,6 +54,9 @@ run Get-ChildItem "$env:GEODE_HOME\instances\*\.minecraft\resourcepacks" | ForEa
 echo no this time
 drag her files/Second.zip
 sleep 3
+echo the same again
+drag her files/Second.zip
+sleep 3
 echo a folder
 drag her files/A folder
 sleep 3
@@ -62,7 +66,6 @@ stop F
 echo 26.4.1 boxed
 option guiScale:2
 answer yes
-answer no
 answer no
 game B vanilla 26.4.1 boxed
 wait B 200 textures/atlas/gui.png-atlas
@@ -83,6 +86,9 @@ run Get-ChildItem "$env:GEODE_HOME\instances\*\.minecraft\resourcepacks" | ForEa
 echo no this time
 drag her files/Second.zip
 sleep 3
+echo the same again
+drag her files/Second.zip
+sleep 3
 echo a folder
 drag her files/A folder
 sleep 3
@@ -92,7 +98,6 @@ stop B
 echo 26.4.1 free
 option guiScale:2
 answer yes
-answer no
 answer no
 game G vanilla 26.4.1 free
 wait G 200 textures/atlas/gui.png-atlas
@@ -111,6 +116,9 @@ sleep 3
 run powershell -NoProfile -ExecutionPolicy Bypass -File C:\try\scripts\shot.ps1 G-2-after
 run Get-ChildItem "$env:GEODE_HOME\instances\*\.minecraft\resourcepacks" | ForEach-Object FullName; Get-ChildItem -Recurse "$env:GEODE_HOME\instances\*\picked" | ForEach-Object FullName
 echo no this time
+drag her files/Second.zip
+sleep 3
+echo the same again
 drag her files/Second.zip
 sleep 3
 echo a folder

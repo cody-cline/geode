@@ -71,8 +71,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { on: windows-2022, scripts: 'pads-again', pads: dualshock }
-          - { on: windows-2025, scripts: 'pads-again', pads: dualshock }
+          - { on: windows-2022, scripts: 'drag-new' }
+          - { on: windows-2025, scripts: 'drag-new' }
     runs-on: ${{ matrix.on }}
     timeout-minutes: 120
     env:
@@ -273,7 +273,7 @@ jobs:
           codesign --verify --strict --verbose=2 "$app" 2>&1
   picks:
     if: contains(github.event.head_commit.message, '[picks]')
-    strategy: { fail-fast: false, matrix: { on: [windows-2022, windows-2025] } }
+    strategy: { fail-fast: false, matrix: { on: [windows-2022, windows-2025, macos-15] } }
     runs-on: ${{ matrix.on }}
     timeout-minutes: 60
     steps:

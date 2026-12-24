@@ -68,7 +68,7 @@ public final class Plugged {
                     try {
                         nap = turn() ? OFTEN_MS : SELDOM_MS;
                     } catch (Throwable t) {
-                        System.err.println("PLUGGED threw"); t.printStackTrace();
+                        // An SDL that is not as it has been so far.
                     }
                     try {
                         Thread.sleep(nap);
@@ -107,9 +107,6 @@ public final class Plugged {
             asks |= one.alone;
         }
         now = asks ? ask() : new byte[SLOTS * SLOT];
-        String told = "asks " + asks + " kinds";
-        for (int i = 0; i < SLOTS; i++) told += " " + Integer.toHexString(ByteBuffer.wrap(now).order(ByteOrder.LITTLE_ENDIAN).getInt(i * SLOT));
-        if (!told.equals(said)) { said = told; System.err.println("PLUGGED " + told + " of " + FOUND.size() + " SDLs"); }
         boolean any = false;
         ByteBuffer all = ByteBuffer.wrap(now).order(ByteOrder.LITTLE_ENDIAN);
         for (int i = 0; i < SLOTS; i++) {
@@ -121,7 +118,6 @@ public final class Plugged {
         return any;
     }
 
-    private static String said;
     private static byte[] ask() throws Exception {
         try {
             if (pipe == null) {
@@ -136,7 +132,6 @@ public final class Plugged {
             pipe.readFully(all);
             return all;
         } catch (Exception e) {
-            System.err.println("PLUGGED pipe " + e);
             pipe = null;
             return new byte[SLOTS * SLOT];
         }
@@ -165,7 +160,7 @@ public final class Plugged {
         }
         ByteBuffer modules = ByteBuffer.allocateDirect(1024 * 8).order(ByteOrder.nativeOrder());
         ByteBuffer size = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder());
-        Object kernel = library("kernel32");
+        Object kernel = library(loader, "kernel32");
         call(kernel, "K32EnumProcessModules", int.class, -1L, modules, modules.capacity(), size);
         next:
         for (int i = 0; i < Math.min(size.getInt(0), modules.capacity()) / 8; i++) {
@@ -190,11 +185,11 @@ public final class Plugged {
         return Class.forName("com.sun.jna." + name, true, loader);
     }
 
-    private static Object library(String name) throws Exception {
-        return jna("NativeLibrary").getMethod("getInstance", String.class).invoke(null, name);
+    static Object library(ClassLoader from, String name) throws Exception {
+        return Class.forName("com.sun.jna.NativeLibrary", true, from).getMethod("getInstance", String.class).invoke(null, name);
     }
 
-    private static Object call(Object library, String name, Class<?> gives, Object... with) throws Exception {
+    static Object call(Object library, String name, Class<?> gives, Object... with) throws Exception {
         return invoke(library.getClass().getMethod("getFunction", String.class).invoke(library, name), gives, with);
     }
 
@@ -239,10 +234,6 @@ public final class Plugged {
             return invoke(function.invoke(null, pointer.newInstance(at)), gives, with);
         }
 
-        private String was;
-        private String str(long at) throws Exception {
-            return at == 0 ? "null" : (String) jna("Pointer").getMethod("getString", long.class).invoke(jna("Pointer").getConstructor(long.class).newInstance(at), 0L);
-        }
         boolean runs() throws Exception {
             return ((Integer) sdl("SDL_WasInit", int.class, CONTROLLERS) & CONTROLLERS) != 0;
         }
@@ -260,15 +251,6 @@ public final class Plugged {
             if (three) {
                 long list = (Long) sdl("SDL_GetJoysticks", long.class, count);
                 all = count.getInt(0);
-                String told = module + " has " + all + ", ours " + java.util.Arrays.toString(ids);
-                Object there = jna("Pointer").getConstructor(long.class).newInstance(list);
-                for (int i = 0; i < all; i++) {
-                    int id = (Integer) there.getClass().getMethod("getInt", long.class).invoke(there, (long) i * 4);
-                    told += " [" + id + " " + Integer.toHexString((Short) sdl("SDL_GetJoystickVendorForID", short.class, id)) + ":"
-                            + Integer.toHexString((Short) sdl("SDL_GetJoystickProductForID", short.class, id)) + " " + str((Long) sdl("SDL_GetJoystickNameForID", long.class, id))
-                            + " " + str((Long) sdl("SDL_GetJoystickPathForID", long.class, id)) + "]";
-                }
-                if (!told.equals(was)) { was = told; System.err.println("PLUGGED " + told); }
                 sdl("SDL_free", Void.class, list);
             } else {
                 all = (Integer) sdl("SDL_NumJoysticks", int.class);
@@ -287,12 +269,10 @@ public final class Plugged {
             for (int i = 0; i < SLOTS; i++) {
                 int kind = alone && knownToBe ? states.getInt(i * SLOT) : 0;
                 if (ids[i] != 0 && kind != kinds[i]) {
-                    System.err.println("PLUGGED out " + i + " alone " + alone + " kind " + Integer.toHexString(kind) + " was " + Integer.toHexString(kinds[i]));
                     out(i);
                 }
                 if (ids[i] == 0 && kind != 0) {
                     in(i, kind);
-                    System.err.println("PLUGGED in " + i + " kind " + Integer.toHexString(kind) + " as " + ids[i]);
                 }
                 if (ids[i] != 0) {
                     move(i, states, i * SLOT);
