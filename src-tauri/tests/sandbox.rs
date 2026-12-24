@@ -487,6 +487,9 @@ async fn this_computer_gets_in(place: &Place) {
         std::net::TcpStream::connect_timeout(&others, Duration::from_secs(2)).unwrap_err();
         assert!(!geode_lib::sandbox::listens(server.id().unwrap()));
         server.kill().await.unwrap();
+        if !place.is_for_a_game() {
+            a_server_finds_itself(place).await;
+        }
     }
 
     // The other way is open on Linux and on a Mac, and Windows keeps it shut.
@@ -498,6 +501,52 @@ async fn this_computer_gets_in(place: &Place) {
     std::thread::spawn(move || send_back(port, "from outside"));
     let went = attempt(&place.reach("own"), "ask", [port.to_string(), "way".into()]).await;
     assert_eq!(went.is_err(), cfg!(windows) && !place.is_for_a_game(), "{went:?}");
+}
+
+/// A plugin that asks something of its own server does so at the usual address,
+/// where Geode is once it lets this computer in. So it is Java that has to know
+/// better, and this takes one that can run its own source.
+#[cfg(windows)]
+async fn a_server_finds_itself(place: &Place) {
+    let Some(jdk) = std::env::var_os("JAVA_HOME_21_X64").map(PathBuf::from) else {
+        return println!("not tried, with no JAVA_HOME_21_X64: a server that asks itself something");
+    };
+    let source = r#"
+        import java.net.*;
+        import java.nio.channels.*;
+        class Itself {
+            public static void main(String[] ports) throws Exception {
+                for (String one : ports) {
+                    int port = Integer.parseInt(one);
+                    InetAddress at = one == ports[0] ? InetAddress.getByName("127.0.0.1") : null;
+                    ServerSocketChannel server = ServerSocketChannel.open();
+                    server.bind(new InetSocketAddress(at, port));
+                    // From outside, so Geode has let it in.
+                    server.accept();
+                    for (String usual : new String[] {"127.0.0.1", "localhost", "::1"}) {
+                        new Socket(usual, port).close();
+                        SocketChannel.open(new InetSocketAddress(usual, port)).close();
+                    }
+                    System.out.println("found itself");
+                }
+            }
+        }
+    "#;
+    std::fs::write(place.at("own/Itself.java"), source).unwrap();
+    let paths = Paths { root: place.at("shared/geode") };
+    paths.ensure_all().await.unwrap();
+    let java = jdk.join("bin").join("java.exe");
+    let mut server = sandbox::java(&paths, &java, Some(place.reach("own"))).await.unwrap();
+    let ports = [(); 2].map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port());
+    server.arg("Itself.java").args(ports.map(|port| port.to_string())).current_dir(place.at("own"));
+    let server = server.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut outside = Vec::new();
+    for port in ports {
+        outside.push(until(|| std::net::TcpStream::connect(("127.0.0.1", port)).ok()).await);
+    }
+    let out = tokio::time::timeout(Duration::from_secs(60), server.wait_with_output()).await.unwrap().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(said.lines().collect::<Vec<_>>(), ["found itself"; 2], "{}", String::from_utf8_lossy(&out.stderr));
 }
 
 /// One that Windows does not give to whoever does not ask for one, which are

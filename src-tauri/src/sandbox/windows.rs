@@ -493,7 +493,7 @@ enum At {
     Everywhere = 1,
     ThisComputer,
     /// The same, for a server, which left the usual address to this helper.
-    /// See `Outside.bound` in `agent/`.
+    /// See `Nearby` in `agent/`.
     NextToIt,
 }
 

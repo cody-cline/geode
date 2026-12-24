@@ -81,7 +81,11 @@ open it, so the copy is as open as the folder it is in.
 behind a proxy, a server would have for itself the one address that nobody
 outside the sandbox gets through to. So it listens at `127.0.0.2`, and Geode
 opens the usual one and passes on what comes there (`doors` in
-`src-tauri/src/sandbox/windows.rs`).
+`src-tauri/src/sandbox/windows.rs`). A plugin that asks its own server something
+would then find Geode at the usual address, which nothing in there gets through
+to. So connecting to a port that this Java has open goes to `127.0.0.2` too.
+Another program that a plugin starts knows nothing of that, and has to use
+`127.0.0.2` itself.
 
 A class that is not as expected is left as it was, and what it is for then fails
 the way it did. The Rust side is `boxed_arg` in `server/probe.rs`.
