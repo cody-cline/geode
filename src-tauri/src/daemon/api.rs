@@ -101,10 +101,13 @@
 //! world being read while it is written arrives torn. One being sent is held
 //! until the last of it has gone, so that it stays that way.
 
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::Duration;
 
-use futures::TryStreamExt;
-use http_body_util::{combinators::BoxBody, BodyExt, Full, Limited, StreamBody};
+use futures::{Stream, StreamExt, TryStreamExt};
+use http_body_util::{combinators::BoxBody, BodyDataStream, BodyExt, Full, Limited, StreamBody};
 use hyper::body::{Bytes, Frame, Incoming};
 use hyper::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE};
 use hyper::{Method, Request, Response, StatusCode};
@@ -932,7 +935,7 @@ async fn leaving(host: &Arc<Host>, id: &str, mode: Mode) -> Response<Body> {
         .header(CONTENT_TYPE, "application/x-tar")
         .header(CACHE_CONTROL, "no-store")
         .header(transfer::DECLARED_BYTES, measured.to_string())
-        .body(StreamBody::new(bundle).boxed())
+        .body(BodyExt::boxed(StreamBody::new(bundle)))
         .expect("a response built from fixed, valid parts")
 }
 
@@ -954,6 +957,8 @@ async fn arriving(
     mode: Mode,
     request: Request<Incoming>,
 ) -> Response<Body> {
+    let (asked, body) = request.into_parts();
+    let body = Sent(Some(body.into_data_stream()));
     // One at a time, so the ceiling on one transfer is the ceiling on all of
     // them. Refused rather than queued: a client waiting behind a 10 GB upload
     // for an hour is a client that has timed out anyway, and holding the
@@ -981,8 +986,8 @@ async fn arriving(
         );
     }
 
-    let declared = request
-        .headers()
+    let declared = asked
+        .headers
         .get(transfer::DECLARED_BYTES)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<u64>().ok())
@@ -992,7 +997,6 @@ async fn arriving(
     }
 
     let progress = Progress::new(host.sink.clone(), format!("server-transfer:{id}"));
-    let body = request.into_body().into_data_stream();
     match transfer::receive(&host.state.paths, &id, mode, body, declared, &progress).await {
         Ok(arrived) => {
             progress.finish().await;
@@ -1002,6 +1006,33 @@ async fn arriving(
             progress.fail(&e.to_string()).await;
             refused(e)
         }
+    }
+}
+
+/// How long to go on reading from somebody who has their answer. The app stops
+/// sending when it hears one.
+const HEAR_OUT: Duration = Duration::from_secs(10);
+
+/// A server on its way here. Done with before all of it has come, the rest is
+/// read and thrown away for a while: hanging up on somebody still sending can
+/// take the answer along, on Windows above all, and then all they are told is
+/// that this host could not be reached.
+struct Sent(Option<BodyDataStream<Incoming>>);
+
+impl Stream for Sent {
+    type Item = hyper::Result<Bytes>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.0.as_mut().map_or(Poll::Ready(None), |body| body.poll_next_unpin(cx))
+    }
+}
+
+impl Drop for Sent {
+    fn drop(&mut self) {
+        let Some(mut rest) = self.0.take() else { return };
+        tokio::spawn(tokio::time::timeout(HEAR_OUT, async move {
+            while let Some(Ok(_)) = rest.next().await {}
+        }));
     }
 }
 
@@ -2388,6 +2419,37 @@ mod tests {
         drop(install);
         push().await.expect("nothing is in the way now");
         assert!(host.jobs.claim("server:survival").is_some(), "the transfer kept its place");
+        listening.stop().await;
+    }
+
+    /// Hanging up on somebody still sending can take the answer along, and what
+    /// they are told then is that the host could not be reached.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refusal_waits_for_what_is_still_being_sent() {
+        use std::io::{Read, Write};
+        let scratch = Scratch::new("daemon-arrive-unread");
+        let host = host(&scratch);
+        let _install = host.jobs.claim("server:survival").expect("nothing is under way");
+        let listening = started(host).await;
+        let addr = listening.local_addr;
+
+        let heard = tokio::task::spawn_blocking(move || {
+            let bundle = vec![0; 16 << 20];
+            let mut to = std::net::TcpStream::connect(addr).unwrap();
+            write!(
+                to,
+                "POST /v1/servers/survival/transfer HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\
+                 authorization: Bearer {TOKEN}\r\ncontent-length: {}\r\n\r\n",
+                bundle.len()
+            )
+            .unwrap();
+            to.write_all(&bundle).expect("it hung up on what was still coming");
+            let mut heard = String::new();
+            to.read_to_string(&mut heard).map(|_| heard)
+        });
+        let heard = heard.await.unwrap().unwrap();
+        assert!(heard.starts_with("HTTP/1.1 409 "), "{heard}");
+        assert!(heard.contains("still being installed"), "{heard}");
         listening.stop().await;
     }
 
