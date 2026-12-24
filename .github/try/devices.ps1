@@ -69,6 +69,15 @@ if ($Only -eq 'dualshock') {
     $from = Get-Date; "######## $how"; & $exe $how - C:\try\lib\pads.exe $lib C:\try\own 2>&1 | ForEach-Object { "$_" }
     foreach ($log in 'System', 'Application') { Get-WinEvent -FilterHashtable @{ LogName = $log; StartTime = $from } -ErrorAction SilentlyContinue | Select-Object -First 12 | ForEach-Object { "event $($_.ProviderName) $($_.Id): $($_.Message -replace '\s+', ' ')" } }
   }
+  # And without the service that 2022 has not got.
+  if (Get-Service GameInputSvc -ErrorAction SilentlyContinue) {
+    Stop-Service GameInputSvc -Force -ErrorAction Continue; Set-Service GameInputSvc -StartupType Disabled -ErrorAction Continue
+    Get-Process GameInputSvc -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 3
+    Get-Service GameInputSvc | Format-Table Name, Status, StartType | Out-String
+    foreach ($how in 'free', 'boxed') { "######## $how, without the service"; & $exe $how - C:\try\lib\pads.exe $lib C:\try\own 2>&1 | ForEach-Object { "$_" } }
+    Set-Service GameInputSvc -StartupType Manual; Start-Sleep 2
+    "######## boxed, with it again"; & $exe boxed - C:\try\lib\pads.exe $lib C:\try\own 2>&1 | ForEach-Object { "$_" }
+  }
   Get-ChildItem HKLM:\SOFTWARE\Classes\CLSID -ErrorAction SilentlyContinue | Where-Object { "$($_.GetValue(''))" -match 'force ?feedback|ffbroker|Gaming.?Input|GameInput' } | ForEach-Object { "$($_.PSChildName) $($_.GetValue('')) app $($_.GetValue('AppID'))"; $a = $_.GetValue('AppID'); if ($a) { $k = Get-Item "HKLM:\SOFTWARE\Classes\AppID\$a"; foreach ($v in $k.GetValueNames()) { $b = $k.GetValue($v); if ($b -is [byte[]]) { $b = ([Security.AccessControl.RawSecurityDescriptor]::new($b, 0)).GetSddlForm('All') }; "    $v = $b" } } }
   Get-Service *gip*, *gameinput*, *xb* | Format-Table Name, Status, StartType | Out-String
   Stop-Process -Id $pads.Id, $tone.Id, $click.Id -Force -ErrorAction SilentlyContinue
