@@ -31,7 +31,7 @@ pub type Beside = JoinSet<()>;
 
 /// What a graphics driver reads to find the card, and what sound and graphics
 /// have for settings.
-const SYSTEM: [&str; 17] = [
+const SYSTEM: [&str; 18] = [
     "/sys/bus/pci",
     "/sys/class/drm",
     "/sys/class/input",
@@ -48,6 +48,7 @@ const SYSTEM: [&str; 17] = [
     "/etc/glvnd",
     "/etc/nvidia",
     "/etc/openal",
+    "/etc/os-release",
     "/etc/vulkan",
 ];
 
@@ -363,11 +364,16 @@ fn x11_keys(file: &[u8], number: u32) -> Vec<u8> {
 }
 
 /// Where the sound server of this computer listens, if that is the one to use.
+///
+/// Missing it is worse than silence: with nothing to speak through, what
+/// Minecraft's narrator speaks with ends the whole game.
 fn sound_server(named: Option<OsString>, runtime: Option<&Path>) -> Option<PathBuf> {
-    match named {
-        Some(named) => named.to_str()?.strip_prefix("unix:").map(PathBuf::from),
-        None => Some(runtime?.join("pulse/native")),
-    }
+    let Some(named) = named else {
+        return Some(runtime?.join("pulse/native"));
+    };
+    let named = named.to_str()?;
+    let path = Path::new(named.strip_prefix("unix:").unwrap_or(named));
+    path.is_absolute().then(|| path.into())
 }
 
 /// The graphics card, and the controllers.
@@ -649,6 +655,20 @@ mod tests {
         let sockets = "0: 1 @/tmp/.X11-unix/X0\n1: 1 /tmp/.X11-unix/X100\n2: 1 @/tmp/.X11-unix/X101\n";
         assert_eq!(unused_x11_number(sockets), 102);
         assert_eq!(unused_x11_number("0: 1 /tmp/.X11-unix/X1000\n"), 100);
+    }
+
+    #[test]
+    fn the_sound_server_is_found_however_it_is_named() {
+        let runtime = Some(Path::new("/run/user/1"));
+        for (named, server) in [
+            (None, Some("/run/user/1/pulse/native")),
+            (Some("unix:/a/socket"), Some("/a/socket")),
+            (Some("/a/socket"), Some("/a/socket")),
+            (Some("tcp:elsewhere:4713"), None),
+            (Some("elsewhere"), None),
+        ] {
+            assert_eq!(sound_server(named.map(OsString::from), runtime), server.map(PathBuf::from));
+        }
     }
 
     #[test]

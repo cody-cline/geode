@@ -160,9 +160,9 @@ library with no webview in its dependency tree at all.
   hooks run outside: they are the player's own commands, and no pack can set
   one. Not working in there: links in chat in 1.12.2 and older, where Java
   asks the message bus whether there is a browser, dragging a file onto the
-  window, the narrator, an input method that needs the message bus, and a
-  `-javaagent` or any other file named by a path outside the instance, unless
-  there is a link to its folder in `.minecraft`.
+  window, an input method that needs the message bus, and a `-javaagent` or any
+  other file named by a path outside the instance, unless there is a link to
+  its folder in `.minecraft`.
 - **`instance/`** owns instance CRUD and what an instance holds: `content.rs`
   (tracked content records, `Origin` for whose mod it is, `Sharing` marks),
   `jar.rs` (reading a jar for its name and which `Side` it runs on),
