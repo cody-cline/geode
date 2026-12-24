@@ -5,6 +5,8 @@ mod discord;
 mod files;
 pub mod log;
 #[cfg(windows)]
+mod pads;
+#[cfg(windows)]
 mod picture;
 #[cfg(target_os = "linux")]
 mod sandbox;

@@ -1,0 +1,44 @@
+server fabric 26.4.1 25590 fabric-api
+echo controlify 26.4.1, free
+option guiScale:2
+join localhost:25590
+game NF fabric 26.4.1 free controlify yacl fabric-api
+wait NF 300 advancements
+sleep 15
+front
+say data get entity TesterNF Pos
+sleep 8
+say data get entity TesterNF Pos
+sleep 5
+say data get entity TesterNF Pos
+run Clear-Content C:\vigem\shakes.txt -ErrorAction SilentlyContinue
+say damage TesterNF 1
+sleep 3
+say damage TesterNF 1
+sleep 4
+run Get-Content C:\vigem\shakes.txt -ErrorAction SilentlyContinue | Select-Object -First 12
+count NF ontroller
+bad NF
+stop NF
+echo controlify 26.4.1, boxed
+option guiScale:2
+join localhost:25590
+game NB fabric 26.4.1 boxed controlify yacl fabric-api
+wait NB 300 advancements
+sleep 15
+front
+say data get entity TesterNB Pos
+sleep 8
+say data get entity TesterNB Pos
+sleep 5
+say data get entity TesterNB Pos
+run Clear-Content C:\vigem\shakes.txt -ErrorAction SilentlyContinue
+say damage TesterNB 1
+sleep 3
+say damage TesterNB 1
+sleep 4
+run Get-Content C:\vigem\shakes.txt -ErrorAction SilentlyContinue | Select-Object -First 12
+count NB ontroller
+bad NB
+stop NB
+stopserver

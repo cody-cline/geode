@@ -93,8 +93,14 @@ pub async fn command(
     #[cfg(target_os = "macos")]
     let discord = super::discord::Listener::at(&crate::sandbox::temporary(&reach).join("discord-ipc-0"));
     #[cfg(windows)]
-    let discord = crate::sandbox::who(&reach)
-        .and_then(|game| Ok(super::discord::Listener::open(&game)?));
+    let listener = |reach| Ok::<_, Error>(super::discord::Listener::open(&crate::sandbox::who(reach)?)?);
+    #[cfg(windows)]
+    let discord = listener(&reach);
+    #[cfg(windows)]
+    if let Ok(pads) = listener(&reach) {
+        reach = reach.told("GEODE_PADS", &pads.start);
+        beside.spawn(super::pads::hand_in(pads));
+    }
     if let Ok(discord) = discord {
         #[cfg(windows)]
         {

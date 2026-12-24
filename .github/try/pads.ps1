@@ -6,6 +6,7 @@ $x = $bus.CreateXbox360Controller()
 try { if ($Only -eq 'dualshock') { throw 'not wanted' }; $x.Connect(); "xbox: there" } catch { "xbox: $($_.Exception.InnerException)"; $x = $null }
 $d = $bus.CreateDualShock4Controller()
 try { if ($Only -eq 'xbox') { throw 'not wanted' }; $d.Connect(); "dualshock: there" } catch { "dualshock: $($_.Exception.InnerException)"; $d = $null }
+if ($d) { Register-ObjectEvent $d FeedbackReceived -Action { Add-Content C:\vigem\shakes.txt "$(Get-Date -Format HH:mm:ss.fff) strong $($EventArgs.LargeMotor) weak $($EventArgs.SmallMotor)" } | Out-Null }
 $n = 0
 if ($Every) {
   # Each control of a DualShock 4 by itself, for half a second, and then it is pulled out for a while.

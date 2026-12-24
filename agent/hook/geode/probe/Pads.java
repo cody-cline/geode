@@ -19,7 +19,8 @@ import java.util.List;
  * the second is asked here, and what GLFW would have made of it is the answer to
  * a mod, for every number GLFW itself has nothing at. No wheels and no flight
  * sticks, four controllers at most, and every one is an Xbox one: that is what
- * Windows can say of them this way.
+ * Windows can say of them this way. When Windows has none, there may still be
+ * some that only Geode sees: see {@link Plugged}.
  *
  * Each public method here is called at the end of the one with its name in
  * LWJGL's <code>GLFW</code>, with what that was about to answer and what it was
@@ -73,15 +74,26 @@ public final class Pads {
 
     private static boolean tried;
     private static boolean works;
-    /** A bit for each controller Windows has. Only the watching thread changes it. */
+    /** A bit for each in {@link #ALL}. Only the watching thread changes it. */
     private static volatile int there;
     private static int seen;
     private static long settledAt;
     /** Set while GLFW is asked for its own answer. */
     private static boolean asking;
     private static long callback;
-    /** By the number Windows has for them. Kept, because a mod may still look at one that is gone. */
-    private static final Pad[] ALL = {new Pad(0), new Pad(1), new Pad(2), new Pad(3)};
+    /** How many Windows can have, and which bits those are. */
+    private static final int OWN = 4;
+    private static final int OWN_BITS = (1 << OWN) - 1;
+    /**
+     * By the number Windows has for them, and then those that only Geode sees.
+     * Kept, because a mod may still look at one that is gone.
+     */
+    private static final Pad[] ALL = new Pad[OWN + Plugged.SLOTS];
+    static {
+        for (int i = 0; i < ALL.length; i++) {
+            ALL[i] = new Pad(i);
+        }
+    }
     /** Those that GLFW has nothing of, by the number a mod knows them by. */
     private static final Pad[] PADS = new Pad[16];
 
@@ -208,7 +220,8 @@ public final class Pads {
     }
 
     private static boolean ask(int index, ByteBuffer state) throws Throwable {
-        return (int) getState.invoke(index, address(state)) == 0;
+        return index < OWN ? (int) getState.invoke(index, address(state)) == 0
+                : Plugged.read(index - OWN, state);
     }
 
     /** Whether there is anything to ask, which the first who wants to know waits for. */
@@ -217,11 +230,13 @@ public final class Pads {
             tried = true;
             try {
                 find();
+                Plugged.start();
                 final ByteBuffer state = room(16);
                 for (long from = System.nanoTime(); there == 0
                         && System.nanoTime() - from < WAKES_WITHIN_MS * 1000000L; Thread.sleep(10)) {
-                    there = look(state);
+                    there = look(state) & OWN_BITS;
                 }
+                there = look(state);
                 Thread watching = new Thread("geode-controllers") {
                     @Override
                     public void run() {
@@ -246,7 +261,11 @@ public final class Pads {
 
     private static int look(ByteBuffer state) throws Throwable {
         int all = 0;
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < OWN; i++) {
+            all |= ask(i, state) ? 1 << i : 0;
+        }
+        Plugged.wanted = all == 0;
+        for (int i = OWN; i < ALL.length && Plugged.wanted; i++) {
             all |= ask(i, state) ? 1 << i : 0;
         }
         return all;
@@ -324,7 +343,7 @@ public final class Pads {
         }
         // Those that GLFW has are the first of the ones it could have asked.
         ByteBuffer can = own == 0 ? null : room(20);
-        for (int i = 0; i < 4 && own > 0; i++) {
+        for (int i = 0; i < OWN && own > 0; i++) {
             if ((all & 1 << i) != 0 && (int) getCapabilities.invoke(i, 0, address(can)) == 0) {
                 all &= ~(1 << i);
                 own--;
@@ -345,7 +364,7 @@ public final class Pads {
                 }
             }
         }
-        for (int jid = 0, i = 0; i < 4; i++) {
+        for (int jid = 0, i = 0; i < ALL.length; i++) {
             if ((all & 1 << i) == 0) {
                 continue;
             }
