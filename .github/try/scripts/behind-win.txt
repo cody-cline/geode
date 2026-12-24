@@ -1,0 +1,18 @@
+prop difficulty=0
+prop server-ip=127.0.0.1
+prop enable-query=true
+prop query.port=25591
+prop enable-rcon=true
+prop rcon.password=for-this-test
+prop rcon.port=25592
+server paper 1.21.1 25591
+file velocity.toml|config-version = "2.7"\nbind = "0.0.0.0:25590"\nmotd = "try"\nonline-mode = false\nforce-key-authentication = false\nplayer-info-forwarding-mode = "none"\nforwarding-secret-file = "forwarding.secret"\n[servers]\nlobby = "127.0.0.1:25591"\ntry = ["lobby"]\n[forced-hosts]\n
+file forwarding.secret|for-this-test
+server velocity 3.4.0-SNAPSHOT 25590
+run netstat -ano | Select-String 2559; foreach ($p in 25591, 25592) { foreach ($at in "127.0.0.1", "localhost") { $c = New-Object Net.Sockets.TcpClient; try { $c.Connect($at, $p); "$at $p connected $($c.Connected) $($c.Client.RemoteEndPoint)" } catch { "$at $p $_" } } }; $mine = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object PrefixOrigin -eq Dhcp | Select-Object -First 1).IPAddress; $c = New-Object Net.Sockets.TcpClient; try { $c.Connect($mine, 25591); "$mine connected, WRONG" } catch { "by the address on the network: $_" }; $u = New-Object Net.Sockets.UdpClient; $u.Client.ReceiveTimeout = 5000; $u.Connect("127.0.0.1", 25591); [void]$u.Send([byte[]](254, 253, 9, 0, 0, 0, 1), 7); $w = New-Object Net.IPEndPoint 0, 0; try { "query answers $($u.Receive([ref]$w).Length) bytes" } catch { "query: $_" }
+option guiScale:2
+join localhost:25590
+game A vanilla 1.21.1 boxed
+wait server 90 TesterA joined the game
+stop A
+stopserver
