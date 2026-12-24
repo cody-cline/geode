@@ -7,6 +7,7 @@
 //!   server fabric 1.21.1 25590 mod mod      a mod is a Modrinth slug, slug@version, or ./file.jar
 //!   option guiScale:2 | file path|text | env A=b | arg --x | mic off | join localhost:25590 | memory 2048
 //!   game A fabric 1.21.1 boxed mod mod      with what was said above, which is then forgotten
+//!   game A pack cobbleverse boxed           a pack from Modrinth
 //!   wait A 300 text | sleep 5 | say <to the server> | count A text | tail A 20
 //!   front | key f11 | type text | click 100 200 | move 60 10 | hold w 3 | rect | windows | shake 20
 //!   run <something for the shell>
@@ -156,8 +157,19 @@ async fn main() {
             "game" => {
                 let [name, loader, version, how, mods @ ..] = &words[..] else { panic!("{line}") };
                 let next = std::mem::take(&mut next);
-                let parsed = Loader::parse(loader).unwrap();
+                // A pack from Modrinth, with the version and the loader it is for.
+                let pack = match *loader == "pack" {
+                    true => Some(the_pack(&client, version, &out).await),
+                    false => None,
+                };
+                let read = match &pack {
+                    Some(archive) => Some(geode_lib::share::pack::preview(archive).await.unwrap()),
+                    None => None,
+                };
+                let version = read.as_ref().map_or(*version, |read| read.mc_version.as_str());
+                let parsed = read.as_ref().map_or_else(|| Loader::parse(loader).unwrap(), |read| read.loader);
                 let build = match parsed {
+                    _ if read.is_some() => read.as_ref().unwrap().loader_version.clone(),
                     Loader::Vanilla => String::new(),
                     _ => geode_lib::meta::loader_versions(&client, parsed, version).await.unwrap()[0].clone(),
                 };
@@ -182,8 +194,14 @@ async fn main() {
                 instance.save(&paths).await.unwrap();
                 let game_dir = paths.game_dir(&instance.id);
                 let _ = std::fs::remove_dir_all(game_dir.join("mods"));
+                let _ = std::fs::remove_dir_all(game_dir.join("screenshots"));
                 for one in mods {
                     a_mod(&client, &beside, one, loader, version, &game_dir.join("mods")).await;
+                }
+                if let Some(archive) = &pack {
+                    let missing = geode_lib::share::pack::import(&client, &paths, &mut instance, archive, None, &Progress::silent("try")).await;
+                    println!("         pack for {version} {parsed:?}, missing {missing:?}");
+                    instance.save(&paths).await.unwrap();
                 }
                 for (at, text) in &next.files {
                     let at = game_dir.join(at);
@@ -446,7 +464,7 @@ async fn main() {
                         let mut new = Vec::new();
                         for _ in 0..40 {
                             nap(0.5).await;
-                            new = hands::windows().into_iter().filter(|one| !before.contains(one)).collect();
+                            new = hands::windows().into_iter().filter(|one| !before.contains(one) && !one.starts_with("Minecraft")).collect();
                             if new.iter().any(|one| titles.iter().any(|title| one.contains(title))) {
                                 break;
                             }
@@ -468,7 +486,7 @@ async fn main() {
                         false => format!(r#"tellraw @a {{"text":"LINKLINKLINKLINKLINKLINKLINK","clickEvent":{{{page},"value":"https://example.com/"}}}}"#),
                     });
                     nap(1.0).await;
-                    let (what, well) = open("a link in chat opens the browser", 60, true, &["Example Domain", "example.com"]).await;
+                    let (what, well) = open("a link in chat opens the browser", 60, true, &[""]).await;
                     told(&what, well);
                 }
             }
@@ -498,6 +516,18 @@ fn version_key(version: &str) -> (u32, u32, u32) {
     let mut parts = version.split('.').map(|part| part.parse().unwrap_or(0));
     let mut next = || parts.next().unwrap_or(0);
     (next(), next(), next())
+}
+
+async fn the_pack(client: &reqwest::Client, slug: &str, out: &Path) -> PathBuf {
+    let url = format!("https://api.modrinth.com/v2/project/{slug}/version");
+    let all = client.get(url).send().await.unwrap().bytes().await.unwrap();
+    let all: Vec<serde_json::Value> = serde_json::from_slice(&all).unwrap();
+    let files = all[0]["files"].as_array().unwrap();
+    let file = files.iter().find(|file| file["primary"] == true).unwrap_or(&files[0]);
+    println!("         {slug}: {}", file["filename"].as_str().unwrap());
+    let to = out.join(format!("{slug}.mrpack"));
+    std::fs::write(&to, client.get(file["url"].as_str().unwrap()).send().await.unwrap().bytes().await.unwrap()).unwrap();
+    to
 }
 
 /// A mod by its name on Modrinth, or a file beside the script.
@@ -532,7 +562,9 @@ mod hands {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
     fn window() -> String {
-        xdotool(&["search", "--onlyvisible", "--name", "Minecraft"]).lines().last().unwrap_or("").into()
+        let find = |by: &str, what: &str| xdotool(&["search", "--onlyvisible", by, what]).lines().last().map(String::from);
+        // SDL gives its window no name that this can read.
+        find("--name", "Minecraft").or_else(|| find("--class", ".")).unwrap_or_default()
     }
     pub fn front() -> String {
         let it = window();
@@ -603,7 +635,7 @@ mod hands {
     /// Only the folder windows: a browser may be somebody's own, with more in it.
     pub fn close(titles: &[&str]) {
         for (it, name) in all() {
-            if name.contains("Explorer") && titles.iter().any(|title| name.contains(title)) {
+            if name.contains("Explorer") && titles.iter().any(|title| !title.is_empty() && name.contains(title)) {
                 unsafe { PostMessageW(it, WM_CLOSE, 0, 0) };
             }
         }

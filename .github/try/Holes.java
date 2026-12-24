@@ -75,6 +75,7 @@ public class Holes {
             return;
         }
         only.addAll(Arrays.asList(args));
+        if (only.contains("front")) { only.clear(); only.add("awt"); glfw(); Runtime.getRuntime().halt(0); }
         Path here = Path.of("").toAbsolutePath();
         Path shot = here.resolve("a shot.png"); Files.writeString(shot, "x");
 

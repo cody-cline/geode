@@ -1,0 +1,39 @@
+# A long session, half of them in the sandbox: how fast and how much memory.
+memory 2048
+prop level-type=minecraft\:normal
+server fabric 1.21.1 25590 fabric-api
+option guiScale:2
+option renderDistance:6
+option enableVsync:false
+option maxFps:260
+option pauseOnLostFocus:false
+file peek/peek.jar|copy:peek.jar
+java -javaagent:peek/peek.jar=fps:60
+join localhost:25590
+memory 2048
+game A fabric 1.21.1 boxed sodium lithium fabric-api
+wait server 300 TesterA joined the game
+sleep 10
+front
+roam A 1800
+count A frames:
+run Get-Process java* | ForEach-Object { "$($_.ProcessName) $([int]($_.WorkingSet64/1MB)) MB, private $([int]($_.PrivateMemorySize64/1MB)) MB, handles $($_.HandleCount), threads $($_.Threads.Count), cpu $([int]$_.CPU) s" }
+stop A
+option guiScale:2
+option renderDistance:6
+option enableVsync:false
+option maxFps:260
+option pauseOnLostFocus:false
+file peek/peek.jar|copy:peek.jar
+java -javaagent:peek/peek.jar=fps:60
+join localhost:25590
+memory 2048
+game F fabric 1.21.1 free sodium lithium fabric-api
+wait server 300 TesterF joined the game
+sleep 10
+front
+roam F 1800
+count F frames:
+run Get-Process java* | ForEach-Object { "$($_.ProcessName) $([int]($_.WorkingSet64/1MB)) MB, private $([int]($_.PrivateMemorySize64/1MB)) MB, handles $($_.HandleCount), threads $($_.Threads.Count), cpu $([int]$_.CPU) s" }
+stop F
+stopserver

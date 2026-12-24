@@ -1,0 +1,9 @@
+server vanilla 26.4.1 25590
+option guiScale:2
+join localhost:25590
+game A vanilla 26.4.1 boxed
+wait server 300 joined the game
+sleep 12
+windows
+run xdotool search --name .; xdotool search --class .; xwininfo -root -tree | head -30
+run import -window root $OUT/1.png

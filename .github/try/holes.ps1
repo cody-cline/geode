@@ -12,6 +12,7 @@ foreach ($one in 'lwjgl', 'lwjgl-glfw', 'lwjgl-tinyfd') { foreach ($kind in '', 
 } }
 Invoke-WebRequest https://libraries.minecraft.net/com/mojang/text2speech/1.17.9/text2speech-1.17.9.jar -OutFile "$lib\text2speech.jar"
 Invoke-WebRequest https://repo1.maven.org/maven2/net/java/dev/jna/jna/5.14.0/jna-5.14.0.jar -OutFile "$lib\jna.jar"
+Invoke-WebRequest https://repo1.maven.org/maven2/net/java/dev/jna/jna-platform/5.14.0/jna-platform-5.14.0.jar -OutFile "$lib\jna-platform.jar"
 Invoke-WebRequest https://repo1.maven.org/maven2/org/slf4j/slf4j-api/2.0.9/slf4j-api-2.0.9.jar -OutFile "$lib\slf4j.jar"
 & C:\try\jdk\bin\javac.exe -nowarn -cp "$lib\*" -d $lib "$PSScriptRoot\Holes.java"
 $cp = "$lib;" + ((Get-ChildItem $lib -Filter *.jar).FullName -join ';')
@@ -57,6 +58,31 @@ foreach ($how in 'free', 'boxed') {
   Get-Process explorer, rundll32, cmd -ErrorAction SilentlyContinue | ForEach-Object { "    runs: $($_.Name) $($_.MainWindowTitle)" }
 }
 Stop-Job $discord
+"==== the narrator, step by step"
+Set-Content C:\try\lib\speak.ps1 @'
+function Try-It($what, $how) { try { "$what`: $(& $how)" } catch { "$what`: FAILS $($_.Exception.Message) $($_.Exception.HResult)" } }
+$v = $null
+Try-It 'voice' { $script:v = New-Object -ComObject SAPI.SpVoice; $v -ne $null }
+Try-It 'voices' { $v.GetVoices().Count }
+Try-It 'its voice' { $v.Voice.Id }
+Try-It 'speaks' { $v.Speak('hello there') }
+Try-It 'with a voice given' { $c = New-Object -ComObject SAPI.SpObjectTokenCategory; $c.SetId('HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech\Voices', $false); $t = $c.EnumerateTokens(); $v.Voice = $t.Item(0); "$($t.Count) $($v.Voice.Id) $($v.Speak('hello again'))" }
+Try-It 'outputs' { $v.GetAudioOutputs().Count }
+Try-It 'into memory' { $m = New-Object -ComObject SAPI.SpMemoryStream; $v.AudioOutputStream = $m; $r = $v.Speak('hello memory'); "$r $($m.GetData().Length)" }
+Try-It 'the registry' { (Get-ChildItem HKLM:\SOFTWARE\Microsoft\Speech\Voices\Tokens).Name -join ' ' }
+Try-It 'own registry' { (Get-ChildItem HKCU:\Software\Microsoft\Speech -ErrorAction Stop).Name -join ' ' }
+Try-It 'make there' { New-Item HKCU:\Software\Microsoft\Speech\Try -Force -ErrorAction Stop | Out-Null; 'made' }
+'@
+Set-Content C:\try\Speak.java 'public class Speak { public static void main(String[] a) throws Exception { new ProcessBuilder("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "Get-Content C:/try/lib/speak.ps1 -Raw | iex").inheritIO().start().waitFor(); } }'
+& C:\try\jdk\bin\javac.exe -d C:\try\lib C:\try\Speak.java
+foreach ($how in 'free', 'boxed') { "-- $how"; & $exe $how - $java C:\try\lib "C:\try\own-$how" -cp C:/try/lib Speak 2>&1 | Select-String -NotMatch 'Sharing is only' }
+"==== copying, by itself"
+foreach ($how in 'free', 'boxed') {
+  "-- $how"; $log = "C:\try\front-$how.txt"
+  $p = Start-Process $exe -ArgumentList $how, '-', $java, $lib, "C:\try\own-$how", '@C:\try\lib\args.txt', 'front' -PassThru -NoNewWindow -RedirectStandardOutput $log
+  $n = 0; while (-not $p.HasExited -and $n -lt 60) { Start-Sleep 1; $n++; if ((Get-Content $log -Raw) -match 'COPIED' -and -not $done) { $done = $true; "outside, an image: " + (powershell -STA -Command "Add-Type -AssemblyName System.Windows.Forms; `$i = [Windows.Forms.Clipboard]::GetImage(); `$i.Width") } }
+  $done = $false; if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }; Get-Content $log | Select-String 'awt|front'
+}
 "==== how much room, by each Java"
 Set-Content C:\try\Room.java 'public class Room { public static void main(String[] a) throws Exception { java.io.File f = new java.io.File("."); System.out.println(System.getProperty("java.version") + " total " + (f.getTotalSpace() >> 30) + " free " + (f.getFreeSpace() >> 30) + " usable " + (f.getUsableSpace() >> 30) + " of nothing " + new java.io.File("no such").getUsableSpace() + " appdata " + System.getenv("APPDATA")); } }'
 & C:\try\jdk\bin\javac.exe --release 8 -d C:\try\lib C:\try\Room.java 2>$null

@@ -8,6 +8,8 @@ for one in lwjgl lwjgl-glfw lwjgl-tinyfd; do for kind in "" "-natives-macos$arch
 done; done
 curl -sfL -o $lib/text2speech.jar https://libraries.minecraft.net/com/mojang/text2speech/1.17.9/text2speech-1.17.9.jar
 curl -sfL -o $lib/jna.jar https://repo1.maven.org/maven2/net/java/dev/jna/jna/5.14.0/jna-5.14.0.jar
+curl -sfL -o $lib/jna-platform.jar https://repo1.maven.org/maven2/net/java/dev/jna/jna-platform/5.14.0/jna-platform-5.14.0.jar
+echo "who else may ask about permissions:"; grep -ln "com.apple.tccd" /System/Library/Sandbox/Profiles/*.sb; grep -n -B2 -A2 '"com.apple.tccd' /System/Library/Sandbox/Profiles/application.sb /System/Library/Sandbox/Profiles/appsandbox-common.sb 2>/dev/null | head -20
 curl -sfL -o $lib/slf4j.jar https://repo1.maven.org/maven2/org/slf4j/slf4j-api/2.0.9/slf4j-api-2.0.9.jar
 curl -sfL -o $lib/objc.jar https://repo1.maven.org/maven2/ca/weblite/java-objc-bridge/1.1/java-objc-bridge-1.1.jar
 "$jdk/bin/javac" -nowarn -cp "$lib/*" -d $lib ../.github/try/Holes.java

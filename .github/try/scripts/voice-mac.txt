@@ -1,9 +1,9 @@
 # On a Mac, where the microphone that is not there has a name.
-server fabric 1.21.1 25590 simple-voice-chat fabric-api
+server fabric 26.4.1 25590 simple-voice-chat fabric-api
 option guiScale:2
 file config/voicechat/voicechat-client.properties|config_version=1\nonboarding_finished=true\nmuted=false\nmicrophone_activation_type=VOICE\nvoice_activity_detection=false\nautomatic_gain_control=false\nmicrophone=Background Music\n
 join localhost:25590
-game A fabric 1.21.1 boxed simple-voice-chat fabric-api ./geodetest.jar
+game A fabric 26.4.1 boxed simple-voice-chat fabric-api ./geodetest.jar
 wait A 400 advancements
 wait A 60 geodetest: connected true
 sleep 20
@@ -17,7 +17,7 @@ mic off
 option guiScale:2
 file config/voicechat/voicechat-client.properties|config_version=1\nonboarding_finished=true\nmuted=false\nmicrophone_activation_type=VOICE\nvoice_activity_detection=false\nautomatic_gain_control=false\nmicrophone=Background Music\n
 join localhost:25590
-game C fabric 1.21.1 boxed simple-voice-chat fabric-api ./geodetest.jar
+game C fabric 26.4.1 boxed simple-voice-chat fabric-api ./geodetest.jar
 wait C 400 advancements
 wait C 60 geodetest: connected true
 sleep 20
@@ -29,7 +29,7 @@ echo without a sandbox
 option guiScale:2
 file config/voicechat/voicechat-client.properties|config_version=1\nonboarding_finished=true\nmuted=false\nmicrophone_activation_type=VOICE\nvoice_activity_detection=false\nautomatic_gain_control=false\nmicrophone=Background Music\n
 join localhost:25590
-game F fabric 1.21.1 free simple-voice-chat fabric-api ./geodetest.jar
+game F fabric 26.4.1 free simple-voice-chat fabric-api ./geodetest.jar
 wait F 400 advancements
 wait F 60 geodetest: connected true
 sleep 20

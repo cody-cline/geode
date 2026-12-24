@@ -1,6 +1,6 @@
 server vanilla 1.21.1 25590
 stopserver
-run W=$(ls -d $GEODE_HOME/servers/*/run/world | head -1); S=$GEODE_HOME/instances/try-a/.minecraft/saves; mkdir -p $S; rm -rf $S/world; cp -r $W $S/world; rm -f $S/world/session.lock; ls $S/world
+run W=$(ls -td $GEODE_HOME/servers/*/run/world | head -1); S=$GEODE_HOME/instances/try-a/.minecraft/saves; mkdir -p $S; rm -rf $S/world; cp -r $W $S/world; rm -f $S/world/session.lock
 option guiScale:2
 arg --quickPlaySingleplayer
 arg world
@@ -10,4 +10,10 @@ sleep 8
 front
 key esc
 sleep 1
-run import -window root $OUT/1.png
+click 530 300
+sleep 1
+run import -window root $OUT/2.png
+click 270 455
+sleep 3
+run import -window root $OUT/3.png
+count A hosted on port

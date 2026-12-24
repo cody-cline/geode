@@ -1,0 +1,23 @@
+server vanilla 1.21.1 25590
+stopserver
+run W=$(ls -td $GEODE_HOME/servers/*/run/world | head -1); for n in a f; do S=$GEODE_HOME/instances/try-$n/.minecraft; rm -rf $S; mkdir -p $S/saves; cp -r $W $S/saves/world; rm -f $S/saves/world/session.lock; done; du -sh $W
+memory 5120
+arg --quickPlaySingleplayer
+arg world
+game A pack cobbleverse boxed
+wait A 500 joined the game
+sleep 40
+run import -window root $OUT/A.png
+bad A
+count A joined the game
+stop A
+memory 5120
+arg --quickPlaySingleplayer
+arg world
+game F pack cobbleverse free
+wait F 500 joined the game
+sleep 40
+run import -window root $OUT/F.png
+bad F
+count F joined the game
+stop F

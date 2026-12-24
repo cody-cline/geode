@@ -1,0 +1,27 @@
+server vanilla 1.21.1 25590
+stopserver
+run $w = (Get-ChildItem $env:GEODE_HOME\servers -Recurse -Directory -Filter world | Sort-Object LastWriteTime | Select-Object -Last 1).FullName; foreach ($n in 'a','f') { $s = "$env:GEODE_HOME\instances\try-$n\.minecraft\saves"; Remove-Item -Recurse -Force (Split-Path $s) -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force $s | Out-Null; Copy-Item -Recurse $w $s\world; Remove-Item $s\world\session.lock }; $w
+memory 5120
+file peek/peek.jar|copy:peek.jar
+java -javaagent:peek/peek.jar=fps:30
+arg --quickPlaySingleplayer
+arg world
+game A pack cobbleverse boxed
+wait A 900 joined the game
+sleep 60
+count A frames:
+bad A
+count A joined the game
+stop A
+memory 5120
+file peek/peek.jar|copy:peek.jar
+java -javaagent:peek/peek.jar=fps:30
+arg --quickPlaySingleplayer
+arg world
+game F pack cobbleverse free
+wait F 900 joined the game
+sleep 60
+count F frames:
+bad F
+count F joined the game
+stop F

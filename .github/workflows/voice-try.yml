@@ -51,13 +51,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { on: windows-2025, scripts: 'play-1.12.2-forge play-1.8.9-forge' }
-          - { on: windows-2025, scripts: 'play-1.20.1-forge' }
-          - { on: windows-2025, scripts: 'play-1.21.1-fabric' }
-          - { on: windows-2025, scripts: 'play-1.21.1-neoforge' }
-          - { on: windows-2025, scripts: 'play-newest' }
+          - { on: windows-2025, scripts: 'win-pack-cobbleverse' }
+          - { on: windows-2025, scripts: 'win-pack-better-mc-forge-bmc4' }
+          - { on: windows-2025, scripts: 'win-pack-fabulously-optimized' }
+          - { on: windows-2025, scripts: 'long-win' }
     runs-on: ${{ matrix.on }}
-    timeout-minutes: 75
+    timeout-minutes: 120
     env:
       RUSTFLAGS: -C target-feature=+crt-static
       GH_TOKEN: ${{ github.token }}
@@ -76,7 +75,7 @@ jobs:
       - uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925
         continue-on-error: true
       - shell: pwsh
-        timeout-minutes: 50
+        timeout-minutes: 95
         run: ..\.github\try\game.ps1 -Scripts '${{ matrix.scripts }}' -Pads '${{ matrix.pads }}'
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -281,7 +280,7 @@ jobs:
       - run: cargo test --no-default-features --test game_try --no-run
       - uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925
         continue-on-error: true
-      - run: ../.github/try/game.sh voice-mac
+      - run: ../.github/try/game.sh play-mac voice-mac
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:

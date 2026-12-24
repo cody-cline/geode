@@ -30,16 +30,17 @@ game A vanilla 1.21.1 boxed
 wait A 200 joined the game
 sleep 10
 front
-key t
+key esc
 sleep 1
-type /publish true survival 25591
-key enter
-wait A 20 25591
+click 530 300
+sleep 1
+click 270 455
+wait A 20 hosted on port
 sleep 6
 run Get-Content C:\try\common.ps1 -Raw | iex; Shot 5-open; Questions
 windows
 echo from another computer
-run docker run --rm -v C:\try:C:\try mcr.microsoft.com/windows/nanoserver:ltsc2025 C:\try\jdk\bin\java.exe -cp C:\try\lib Lan knock $env:NAT PORT
+run $port = [regex]::Match((Get-Content $env:OUT\A.log -Raw), 'port \[(\d+)\]').Groups[1].Value; "port $port"; docker run --rm -v C:\try:C:\try mcr.microsoft.com/windows/nanoserver:ltsc2025 C:\try\jdk\bin\java.exe -cp C:\try\lib Lan knock $env:NAT $port
 bad A
 stop A
 echo the same without a sandbox
@@ -50,12 +51,13 @@ game A vanilla 1.21.1 free
 wait A 200 joined the game
 sleep 10
 front
-key t
+key esc
 sleep 1
-type /publish true survival 25591
-key enter
-wait A 20 25591
+click 530 300
+sleep 1
+click 270 455
+wait A 20 hosted on port
 sleep 6
 run Get-Content C:\try\common.ps1 -Raw | iex; Shot 6-free; Questions
-run docker run --rm -v C:\try:C:\try mcr.microsoft.com/windows/nanoserver:ltsc2025 C:\try\jdk\bin\java.exe -cp C:\try\lib Lan knock $env:NAT PORT
+run $port = [regex]::Match((Get-Content $env:OUT\A.log -Raw), 'port \[(\d+)\]').Groups[1].Value; "port $port"; docker run --rm -v C:\try:C:\try mcr.microsoft.com/windows/nanoserver:ltsc2025 C:\try\jdk\bin\java.exe -cp C:\try\lib Lan knock $env:NAT $port
 stop A
