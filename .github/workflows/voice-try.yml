@@ -54,7 +54,8 @@ jobs:
           - { on: windows-2025, scripts: 'win-pack-cobbleverse' }
           - { on: windows-2025, scripts: 'win-pack-better-mc-forge-bmc4' }
           - { on: windows-2025, scripts: 'win-pack-fabulously-optimized' }
-          - { on: windows-2025, scripts: 'long-win' }
+          - { on: windows-2025, scripts: 'pads-create', pads: 'dualshock' }
+          - { on: windows-2025, scripts: 'play-1.20.1-forge play-1.21.1-neoforge play-1.12.2-forge' }
     runs-on: ${{ matrix.on }}
     timeout-minutes: 120
     env:

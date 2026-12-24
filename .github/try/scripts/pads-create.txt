@@ -3,6 +3,7 @@ memory 3072
 server neoforge 1.21.1 25590 create create-tweaked-controllers
 option guiScale:2
 file peek/peek.jar|copy:peek.jar
+option version:3955
 option key_key.use:key.keyboard.u
 java -javaagent:peek/peek.jar=com.getitemfromblock.create_tweaked_controllers.input.GamepadInputs#axis,buttons,selectedGamepad;com.getitemfromblock.create_tweaked_controllers.controller.TweakedLinkedControllerClientHandler#MODE
 join localhost:25590
@@ -21,6 +22,7 @@ bad TF
 stop TF
 option guiScale:2
 file peek/peek.jar|copy:peek.jar
+option version:3955
 option key_key.use:key.keyboard.u
 java -javaagent:peek/peek.jar=com.getitemfromblock.create_tweaked_controllers.input.GamepadInputs#axis,buttons,selectedGamepad;com.getitemfromblock.create_tweaked_controllers.controller.TweakedLinkedControllerClientHandler#MODE
 join localhost:25590

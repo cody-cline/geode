@@ -80,6 +80,7 @@ struct Next {
 #[tokio::main]
 async fn main() {
     geode_lib::sandbox::helper();
+    geode_lib::instance::pack_reader::run_if_asked();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let script = std::fs::read_to_string(&args[0]).unwrap_or_else(|why| panic!("{}: {why}", args[0]));
     let out = PathBuf::from(&args[1]);
@@ -385,6 +386,9 @@ async fn main() {
                 let turned = |a: f64, b: f64| ((a - b).abs() % 360.0) > 4.0;
                 println!("         {}", hands::front());
                 nap(1.0).await;
+                // The first of it only gets an old game to hold the mouse.
+                for _ in 0..10 { hands::shift(3, 0); nap(0.1).await; }
+                nap(1.0).await;
                 let first = way().await;
                 for _ in 0..10 { hands::shift(30, 0); nap(0.03).await; }
                 nap(0.5).await;
@@ -428,7 +432,10 @@ async fn main() {
                 let quiet = loud().await;
                 let roar = async {
                     for _ in 0..24 {
-                        servers.send(&server_id, &format!("playsound minecraft:entity.{} master {player} ~ ~ ~ 10", if old { "enderdragon.growl" } else { "ender_dragon.growl" }));
+                        servers.send(&server_id, &match old {
+                            true => format!("execute {player} ~ ~ ~ playsound minecraft:entity.enderdragon.growl master {player} ~ ~ ~ 10"),
+                            false => format!("execute at {player} run playsound minecraft:entity.ender_dragon.growl master {player} ~ ~ ~ 10"),
+                        });
                         nap(0.5).await;
                     }
                 };
