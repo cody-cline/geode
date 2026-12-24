@@ -1,3 +1,4 @@
+prop difficulty=0
 server vanilla 1.12.2 25590
 option guiScale:2
 arg --server

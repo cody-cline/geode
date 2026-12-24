@@ -1,4 +1,5 @@
 # For a person, until they close the game.
+prop difficulty=0
 server fabric 1.21.1 25590 simple-voice-chat fabric-api
 join localhost:25590
 game You fabric 1.21.1 boxed simple-voice-chat controlify yacl fabric-api

@@ -1,3 +1,4 @@
+prop difficulty=0
 server vanilla 1.21.1 25590
 option guiScale:2
 join localhost:25590

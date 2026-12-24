@@ -235,6 +235,14 @@ library with no webview in its dependency tree at all.
     game ended over it, so the agent has it go on (`nSwitchDisplayMode` in
     `Probe.java`).
 
+  What a program may do on a Mac beyond its own windows, all that it starts may
+  do as well, and no rule of the sandbox is between. A game whose Geode was
+  started from a Terminal that may read the keyboard could read what is typed
+  into other windows. So Geode has macOS ask about it by its own name whatever
+  started it (`answer_for_itself` in `sandbox/macos.rs`), and asks for the
+  microphone and nothing else. Somebody who lets Geode itself read the keyboard,
+  in System Settings, lets the games read it too.
+
   Neither takes a wrapper command: the launch is refused rather than started
   without it.
 - **`instance/`** owns instance CRUD and what an instance holds: `content.rs`

@@ -1,6 +1,8 @@
 # Minecraft in Geode's sandbox on a real Windows PC. No administrator, no driver, nothing installed.
 param([string]$What = 'test')
 $ErrorActionPreference = 'Continue'; $ProgressPreference = 'SilentlyContinue'
+# From a newer PowerShell this one is told of modules that it cannot load.
+$env:PSModulePath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules;$env:ProgramFiles\WindowsPowerShell\Modules"
 $here = $PSScriptRoot; $work = "$here\work"; $port = if ($env:GEODE_TEST_SERVER_PORT) { $env:GEODE_TEST_SERVER_PORT } else { '25590' }
 $file = if ($What -eq 'play') { "$here\play.txt" } else { "$here\result.txt" }
 $script:all = New-Object Collections.Generic.List[string]
@@ -9,6 +11,7 @@ function Say([string]$line) { $script:all.Add($line); [IO.File]::AppendAllText($
 $began = Get-Date
 Say "$What on $((Get-CimInstance Win32_OperatingSystem).Caption) $([Environment]::OSVersion.Version), $((Get-CimInstance Win32_Processor | Select-Object -First 1).Name), $([int]((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)) GB"
 Get-CimInstance Win32_VideoController | ForEach-Object { Say "graphics: $($_.Name) $($_.DriverVersion)" }
+Say "session $((Get-Process -Id $PID).SessionId), a screen of $((Get-CimInstance Win32_VideoController | Select-Object -First 1).CurrentHorizontalResolution) wide"
 if ((Get-Process LogonUI -ErrorAction SilentlyContinue)) { Say 'NOT READY: this PC is locked or nobody is signed in. Nothing can open a game now.'; exit 1 }
 # So that it does not go to sleep in the middle.
 Add-Type -Name Awake -Namespace Kit -MemberDefinition '[DllImport("kernel32")] public static extern uint SetThreadExecutionState(uint f);'
@@ -45,16 +48,25 @@ function Tone($path) {
 }
 Tone "$work\scripts\tone.wav"
 
-function Play([string]$script) {
-  Say ''; Say "######## $script, $([int]((Get-Date) - $began).TotalMinutes) minutes in"
-  & "$here\geode-test.exe" "$work\scripts\$script.txt" "$work\out\$script" 2>&1 | ForEach-Object { Say "$_" }
+# What a player would notice, for the top of the file.
+$short = New-Object Collections.Generic.List[string]
+function Play([string]$script, [string]$called) {
+  Say ''; Say "######## $called, $([int]((Get-Date) - $began).TotalMinutes) minutes in"
+  $over = $false
+  & "$here\geode-test.exe" "$work\scripts\$script.txt" "$work\out\$script" 2>&1 | ForEach-Object {
+    $line = "$_"; Say $line
+    if ($line -match '^\[.*\] over$') { $over = $true }
+    if ($line -match '^(PASS|FAIL) (\w+): (.*)$') { $short.Add("$($matches[1])  ${called}: $($matches[3])$(if ($matches[2] -eq 'F') { '  (without the sandbox, to compare)' })") }
+    if ($line -match 'frames: drawn by (.*)$') { $short.Add("      ${called}: drawn by $($matches[1])") }
+  }
+  if (-not $over) { $short.Add("FAIL  ${called}: the test did not get to its end") }
 }
-if ($What -eq 'play') { Play 'play' } else {
+if ($What -eq 'play') { Play 'play' 'by hand' } else {
   Say ''; Say '######## the sandbox itself'
   $env:GEODE_TEST_SERVER_PORT = $port
   & "$here\sandbox-test.exe" 2>&1 | ForEach-Object { Say "$_" }
-  if ($LASTEXITCODE -ne 0) { Say "FAIL the sandbox itself: exit $LASTEXITCODE" } else { Say 'PASS the sandbox itself' }
-  foreach ($one in 'voice', 'speed', 'newest', 'old') { Play $one }
+  $short.Add("$(if ($LASTEXITCODE -eq 0) { 'PASS' } else { 'FAIL' })  the sandbox itself: a program in it finds no way out")
+  Play 'voice' '1.21.1 with voice chat and Controlify'; Play 'newest' 'the newest, 26.4.1'; Play 'old' '1.12.2 with Forge'; Play 'speed' 'how fast'
 }
 
 Say ''; Say '######## what is left behind'
@@ -67,7 +79,10 @@ $key = Get-Item HKCU:\Software\Geode\Sandboxes -ErrorAction SilentlyContinue
 Say "names left in the registry: $(if ($key) { @($key.GetValueNames()).Count + @($key.GetSubKeyNames()).Count } else { 0 })"
 [void][Kit.Awake]::SetThreadExecutionState([uint32]'0x80000000')
 
-Say ''; Say "######## IN SHORT, after $([int]((Get-Date) - $began).TotalMinutes) minutes"
-if ($What -ne 'play') { $script:all.ToArray() | Where-Object { $_ -match '^(PASS|FAIL)|panicked|nothing got out|FAILED|NOT SEEN' } | Select-Object -Unique | ForEach-Object { Say $_.Trim() } }
-$bad = @($script:all | Where-Object { $_ -match '^FAIL|panicked|FAILED|NOT SEEN' }).Count
-Say $(if ($What -eq 'play') { 'over' } elseif ($bad) { "$bad things to look at" } else { 'ALL WELL' })
+$bad = @($short | Where-Object { $_ -like 'FAIL*' }).Count
+if ($What -ne 'play') {
+  $top = @("$(if ($bad) { "$bad THINGS TO LOOK AT" } else { 'ALL WELL' }), after $([int]((Get-Date) - $began).TotalMinutes) minutes") + $short + '', '######## and all of it', ''
+  [IO.File]::WriteAllLines($file, [string[]]($top + $script:all))
+  $top | ForEach-Object { Write-Host $_ }
+}
+exit $(if ($bad) { 1 } else { 0 })

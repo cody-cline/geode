@@ -1,4 +1,5 @@
 # Voice chat and Controlify in the sandbox, two players on this PC, and what a person would try.
+prop difficulty=0
 server fabric 1.21.1 25590 simple-voice-chat fabric-api
 option guiScale:2
 option soundCategory_music:0.0

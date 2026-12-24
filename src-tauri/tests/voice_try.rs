@@ -11,8 +11,26 @@ async fn main() {
     use geode_lib::paths::Paths;
     use geode_lib::sandbox::{self, Reach};
     sandbox::helper();
-    if std::env::var("GEODE_TRY_ITSELF").is_ok_and(|set| !set.is_empty()) {
-        println!("answers for itself: {}", sandbox::answer_for_itself());
+    let itself = std::env::var("GEODE_TRY_ITSELF").unwrap_or_default();
+    if !itself.is_empty() {
+        let say = |what: &str| {
+            let marked = std::env::var_os("GEODE_ANSWERS_FOR_ITSELF").is_some();
+            let args: Vec<_> = std::env::args_os().collect();
+            println!("{what} pid {} marked {marked} variables {} args {args:?}", std::process::id(), std::env::vars_os().count());
+        };
+        say("before:");
+        let answers = sandbox::answer_for_itself();
+        println!("answers for itself: {answers}");
+        say("after: ");
+        match itself.as_str() {
+            // As an update does: the new one is started by the old, which ends.
+            "again" => {
+                std::process::Command::new(std::env::current_exe().unwrap()).env("GEODE_TRY_ITSELF", "exit").spawn().unwrap();
+                std::process::exit(0);
+            }
+            "exit" => std::process::exit(7),
+            _ => {}
+        }
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [how, caps, java, libraries, own, rest @ ..] = &args[..] else { panic!("{args:?}") };

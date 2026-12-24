@@ -1,4 +1,5 @@
 # The newest Minecraft, which uses SDL.
+prop difficulty=0
 server vanilla 26.4.1 25590
 option guiScale:2
 join localhost:25590

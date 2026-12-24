@@ -7,6 +7,29 @@ if ((Get-FileHash C:\mesa7z\mesa3d-26.3.2-release-msvc.7z).Hash -ne 'C84F03AB573
 foreach ($one in 'opengl32.dll', 'libgallium_wgl.dll', 'dxil.dll') { Copy-Item "C:\mesa7z\out\x64\$one" C:\mesa -ErrorAction Continue }
 $env:GEODE_TEST_MESA = 'C:\mesa'; $env:GALLIUM_DRIVER = 'llvmpipe'
 Set-NetFirewallProfile -All -Enabled True -DefaultInboundAction Block -NotifyOnListen True
+# A screen as laptops have it, where Windows makes everything larger.
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class Larger {
+  [StructLayout(LayoutKind.Sequential)] public struct DM { [MarshalAs(UnmanagedType.ByValTStr, SizeConst=32)] public string name; public ushort a, b, size, extra; public uint fields; public int x, y; public uint o, f; public short c, d, yr, tt, col; [MarshalAs(UnmanagedType.ByValTStr, SizeConst=32)] public string form; public ushort log; public uint bits, wide, high, flags, hz; public uint r1, r2, r3, r4, r5, r6, r7, r8; }
+  [DllImport("user32", CharSet=CharSet.Unicode)] static extern bool EnumDisplaySettingsW(string d, int n, ref DM m);
+  [DllImport("user32", CharSet=CharSet.Unicode)] static extern int ChangeDisplaySettingsW(ref DM m, uint f);
+  [DllImport("user32")] static extern int GetDisplayConfigBufferSizes(uint f, out uint p, out uint m);
+  [DllImport("user32")] static extern int QueryDisplayConfig(uint f, ref uint p, [Out] byte[] paths, ref uint m, [Out] byte[] modes, IntPtr t);
+  [DllImport("user32")] static extern int DisplayConfigSetDeviceInfo(byte[] what);
+  [DllImport("user32")] static extern int DisplayConfigGetDeviceInfo(byte[] what);
+  public static string Do(uint wide, uint high, int steps) {
+    var m = new DM(); m.size = (ushort)Marshal.SizeOf(typeof(DM)); EnumDisplaySettingsW(null, -1, ref m); m.wide = wide; m.high = high; m.fields = 0x180000;
+    int set = ChangeDisplaySettingsW(ref m, 0); uint p, q; GetDisplayConfigBufferSizes(2, out p, out q);
+    var paths = new byte[p * 72]; var modes = new byte[q * 64]; int asked = QueryDisplayConfig(2, ref p, paths, ref q, modes, IntPtr.Zero);
+    var get = new byte[32]; BitConverter.GetBytes(-3).CopyTo(get, 0); BitConverter.GetBytes(32).CopyTo(get, 4); Array.Copy(paths, 0, get, 8, 12); int got = DisplayConfigGetDeviceInfo(get);
+    var say = new byte[24]; BitConverter.GetBytes(-4).CopyTo(say, 0); BitConverter.GetBytes(24).CopyTo(say, 4); Array.Copy(paths, 0, say, 8, 12); BitConverter.GetBytes(BitConverter.ToInt32(get, 20) + steps).CopyTo(say, 20);
+    return "screen " + set + ", asked " + asked + ", steps from " + BitConverter.ToInt32(get, 20) + " now " + BitConverter.ToInt32(get, 24) + " to " + BitConverter.ToInt32(get, 28) + " (" + got + "), larger " + DisplayConfigSetDeviceInfo(say);
+  }
+}
+'@
+[Larger]::Do(1920, 1080, 2); Start-Sleep 3
+powershell -NoProfile -Command "Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; `$g = [Drawing.Graphics]::FromHwnd([IntPtr]::Zero); 'a program that does not know sees ' + [Windows.Forms.Screen]::PrimaryScreen.Bounds.Width"
 $shots = Start-Job {
   Add-Type -AssemblyName System.Windows.Forms, System.Drawing
   while ($true) {
@@ -19,4 +42,5 @@ Remove-Item env:GITHUB_ACTIONS
 cmd /c C:\kit\test.cmd
 "exit $LASTEXITCODE"; Stop-Job $shots
 Get-ChildItem C:\kit
-if ((Get-Content C:\kit\result.txt | Select-Object -Last 1) -ne 'ALL WELL') { exit 1 }
+Get-Content C:\kit\result.txt | Select-Object -First 60
+if ((Get-Content C:\kit\result.txt | Select-Object -First 1) -notlike 'ALL WELL*') { exit 1 }

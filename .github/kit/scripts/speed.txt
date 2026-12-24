@@ -1,6 +1,7 @@
 # How fast it is, inside and outside, and with which graphics card.
 memory 2048
 prop level-type=minecraft\:normal
+prop difficulty=0
 server fabric 1.21.1 25590 fabric-api
 option guiScale:2
 option renderDistance:10
