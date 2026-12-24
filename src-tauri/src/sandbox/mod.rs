@@ -91,29 +91,29 @@ pub fn command(program: &Path, reach: &Reach) -> Command {
 /// Where this computer cannot sandbox it runs without one, and `None` is
 /// somebody having asked for that.
 pub async fn java(java: &Path, reach: Option<Reach>) -> Result<Command> {
-    let Some(reach) = reach else {
-        let mut command = Command::new(java);
-        crate::childenv::keep_geodes_own_out(&mut command);
-        return Ok(command);
-    };
-    let mut command = if unavailable().await.is_some() {
-        Command::new(java)
-    } else {
-        // Where it really is. A path through a link, like the ones sdkman
-        // keeps, leads nowhere inside.
-        let java = &crate::java::resolved(java);
-        if !java.is_file() {
-            return Err(Error::msg(format!(
-                "could not start Java at {}: there is no such file",
-                java.display()
-            )));
+    let reach = match reach {
+        Some(reach) if unavailable().await.is_none() => reach,
+        // Told what it always was. There is nothing around it to hide from it.
+        _ => {
+            let mut command = Command::new(java);
+            crate::childenv::keep_geodes_own_out(&mut command);
+            return Ok(command);
         }
-        let home = java.parent().and_then(Path::parent).filter(|dir| is_java(dir));
-        // No server talks to the desktop, and none of this needs to.
-        #[cfg(target_os = "linux")]
-        let reach = Reach { no_sockets: true, ..reach };
-        command(java, &reach.read(home.unwrap_or(java)))
     };
+    // Where it really is. A path through a link, like the ones sdkman
+    // keeps, leads nowhere inside.
+    let java = &crate::java::resolved(java);
+    if !java.is_file() {
+        return Err(Error::msg(format!(
+            "could not start Java at {}: there is no such file",
+            java.display()
+        )));
+    }
+    let home = java.parent().and_then(Path::parent).filter(|dir| is_java(dir));
+    // No server talks to the desktop, and none of this needs to.
+    #[cfg(target_os = "linux")]
+    let reach = Reach { no_sockets: true, ..reach };
+    let mut command = command(java, &reach.read(home.unwrap_or(java)));
     crate::childenv::keep_only_what_java_needs(&mut command);
     Ok(command)
 }
