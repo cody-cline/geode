@@ -16,7 +16,9 @@ use crate::events::{self, EventSink};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{broadcast, mpsc};
 
-use crate::error::{Context, Error, Result};
+use crate::error::{Error, Result};
+use crate::instance::content::ContentKind;
+use crate::instance::modpack::CLIENT_FILES;
 use crate::instance::nothing_hidden;
 use crate::net::Progress;
 use crate::paths::Paths;
@@ -1155,11 +1157,17 @@ async fn start_again(
     };
 
     // Last, because everything above may still move or fetch a file, and what
-    // is there now is what goes to players while this server runs.
-    let held = super::held_back::starting(&paths.server_run(id))
-        .await
-        .ctx("writing down which mods players get")?;
-    say_held(sink, id, &held);
+    // is there now is what the server loads, and what goes to players while it
+    // runs.
+    let moved_aside = super::held_back::starting(&paths.server_run(id)).await?;
+    say_held(
+        sink,
+        id,
+        &moved_aside,
+        "Not loaded, because the server added or changed it itself while it was running. Allow \
+         or delete it in the server's Content tab, or stop the server and move it back out of its \
+         held-back folder",
+    );
     let spawned = spawn(
         sink,
         paths,
@@ -1261,7 +1269,7 @@ async fn spawn(
     // admin's mods and plugins, whatever a plugin loads. It reaches the folder
     // it runs in and the one its command tree goes to, and is told nothing of
     // Geode's own. See [`crate::sandbox`].
-    let mut reach = Reach::default().outlives_geode().write(&run);
+    let mut reach = made_of(server, &run).outlives_geode();
     if agent.is_some() {
         reach = reach.read(super::probe::agent_jar(paths));
     }
@@ -1339,7 +1347,21 @@ async fn spawn(
         });
     }
 
-    let (console_tx, _) = broadcast::channel(CONSOLE_BACKLOG);
+    let (console_tx, mut lines) = broadcast::channel::<String>(CONSOLE_BACKLOG);
+    let (starting, id) = (run.clone(), server.id.clone());
+    tokio::spawn(async move {
+        use broadcast::error::RecvError::Closed;
+        loop {
+            match lines.recv().await {
+                Ok(line) if says_ready(&line) => break,
+                Err(Closed) => return,
+                _ => {}
+            }
+        }
+        if let Err(e) = super::held_back::ready(&starting).await {
+            crate::ownlog::failed(Some(&format!("server:{id}")), &e.to_string());
+        }
+    });
 
     for (pipe, stream) in [
         (child.stdout.take().map(Pipe::Out), "out"),
@@ -1394,7 +1416,13 @@ async fn spawn(
         // Before it counts as stopped, so that nothing starts it again first,
         // and Geode closing waits for this as it waits for the server.
         match super::held_back::stopped(&paths_for_wait.server_run(&id)).await {
-            Ok(held) => say_held(&sink_for_wait, &id, &held),
+            Ok(held) => say_held(
+                &sink_for_wait,
+                &id,
+                &held,
+                "Added or changed while the server was running, so it is not loaded again and \
+                 players do not get it until you say so in the server's Content tab",
+            ),
             Err(e) => crate::ownlog::failed(Some(&format!("server:{id}")), &e.to_string()),
         }
         registry.remove(&id);
@@ -1458,9 +1486,9 @@ fn refused_at_home(sink: &EventSink, id: &str) -> impl Fn(std::net::SocketAddr) 
     }
 }
 
-/// Say in the console that a server left these files and players do not get
-/// them. The first few by name, since a server can make any number.
-fn say_held(sink: &EventSink, id: &str, held: &[String]) {
+/// Say this in the console about what a server left. The first few by name,
+/// since a server can make any number.
+fn say_held(sink: &EventSink, id: &str, held: &[String], what: &str) {
     const NAMED: usize = 5;
     if held.is_empty() {
         return;
@@ -1470,15 +1498,36 @@ fn say_held(sink: &EventSink, id: &str, held: &[String]) {
     if held.len() > NAMED {
         names.push(format!("and {} more", held.len() - NAMED));
     }
-    super::schedule::announce(
-        sink,
-        id,
-        format!(
-            "Added or changed while the server was running, so players do not get it until you \
-             say so in the server's Content tab: {}",
-            names.join(", ")
-        ),
-    );
+    super::schedule::announce(sink, id, format!("{what}: {}", names.join(", ")));
+}
+
+/// A server's folder, which it may change except for what it is made of, or
+/// whoever breaks into it once is in it again whenever it starts.
+///
+/// The folders the jars are in it may add to, because mods keep caches in
+/// `mods/`, plugins their settings in `plugins/`, and most server software
+/// unpacks its libraries when it first starts. What it adds
+/// [`super::held_back`] looks after.
+pub fn made_of(server: &Server, run: &Path) -> Reach {
+    let mut reach = Reach::default()
+        .write(run)
+        .fixed(run.join(CLIENT_FILES))
+        .fixed_jars(run);
+    for kind in [ContentKind::Mod, ContentKind::ClientMod, ContentKind::Plugin] {
+        reach = reach.fixed_jars(run.join(kind.folder()));
+    }
+    // Their installer filled this one and nothing else does, and what is in it
+    // is loaded as it is. The rest unpack theirs themselves.
+    if matches!(server.kind, ServerKind::Forge | ServerKind::NeoForge) {
+        reach = reach.fixed(run.join("libraries"));
+    }
+    reach
+}
+
+/// Whether this is a server saying that it can be joined: a Minecraft server,
+/// or a proxy.
+fn says_ready(line: &str) -> bool {
+    line.contains("Done (") && line.contains(")!") || line.contains("Listening on /")
 }
 
 /// What an admin keeps somewhere else and has linked to from the server's
@@ -1646,7 +1695,6 @@ async fn emit_lines<R>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::instance::content::ContentKind;
     use crate::instance::jar::tests::fabric_jar;
     use crate::paths::Scratch;
 
@@ -1654,6 +1702,25 @@ mod tests {
         let mut s = Server::new("Test".into(), kind, "1.21.1".into());
         s.jar = "server.jar".into();
         s
+    }
+
+    /// Lines real servers print, as they came.
+    #[test]
+    fn a_server_says_when_it_can_be_joined() {
+        for line in [
+            r#"[03:52:13] [Server thread/INFO]: Done (5.123s)! For help, type "help""#,
+            r#"[03:52:13 INFO]: Done (11.454s)! For help, type "help""#,
+            "[03:52:13 INFO]: Done (1.52s)!",
+            "[03:52:13 INFO]: Listening on /0.0.0.0:25577",
+        ] {
+            assert!(says_ready(line), "{line}");
+        }
+        for line in [
+            "[03:52:13] [Server thread/INFO]: Preparing spawn area: 83%",
+            "[03:52:13 INFO]: Done preparing level \"world\" (2.1s)",
+        ] {
+            assert!(!says_ready(line), "{line}");
+        }
     }
 
     /// The reinstall is only for software that is actually gone.
@@ -2933,7 +3000,7 @@ mod tests {
 
     /// From the click to the exit: what is there when it starts is written
     /// down, and what it left there itself is held back and said so by the time
-    /// anything is told that it has stopped.
+    /// anything is told that it has stopped. The next start is without it.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_server_that_adds_a_mod_as_it_runs_says_so_when_it_stops() {
@@ -2956,21 +3023,27 @@ mod tests {
         std::fs::write(run.join("server.jar"), b"jar").unwrap();
         std::fs::write(run.join("server.properties"), "server-port=0\n").unwrap();
         std::fs::write(run.join("mods/mine.jar"), b"mine").unwrap();
-        std::fs::write(&java, "#!/bin/sh\nprintf planted > mods/planted.jar\n").unwrap();
+        std::fs::write(&java, "#!/bin/sh\nls mods\nprintf planted > mods/planted.jar\n").unwrap();
         std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let recorder = std::sync::Arc::new(crate::events::Recorder::default());
         let sink: EventSink = recorder.clone();
         let registry = ServerRegistry::default();
-        start(&sink, &paths, &crate::net::client(), &registry, &server.id, None).await.unwrap();
-        for _ in 0..500 {
-            if recorder.topics().iter().any(|topic| topic == "geode://server-exit") {
-                break;
+        let run_once = async |nth: usize| {
+            start(&sink, &paths, &crate::net::client(), &registry, &server.id, None)
+                .await
+                .unwrap();
+            for _ in 0..500 {
+                let topics = recorder.topics();
+                if topics.iter().filter(|topic| *topic == "geode://server-exit").count() == nth {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+        };
+        run_once(1).await;
 
-        let held = super::super::held_back::list(&run, &[]).await.unwrap();
+        let held = super::super::held_back::list(&run).await.unwrap();
         assert_eq!(held.len(), 1);
         assert_eq!(held[0].path, "mods/planted.jar");
         assert!(!super::super::held_back::running(&run).await.unwrap());
@@ -2980,5 +3053,14 @@ mod tests {
             payload["line"].as_str().is_some_and(|line| line.contains("mods/planted.jar"))
         });
         assert!(said.unwrap() < exit);
+
+        run_once(2).await;
+        let lines = console_lines(&recorder);
+        assert_eq!(lines.iter().filter(|line| *line == "mine.jar").count(), 2, "{lines:?}");
+        assert!(!lines.iter().any(|line| line == "planted.jar"), "{lines:?}");
+        assert!(
+            lines.iter().any(|line| line.contains("Not loaded") && line.contains("held-back folder")),
+            "{lines:?}"
+        );
     }
 }

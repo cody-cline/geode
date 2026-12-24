@@ -253,9 +253,9 @@ export interface ListedClientOnly {
 }
 
 /**
- * A file that turned up in a server's mods folders, or changed there, while the
- * server ran and that Geode did not put there. No player gets it until the
- * admin says so.
+ * A file that turned up among a server's mods and plugins, or changed there,
+ * while the server ran and that Geode did not put there. The server does not
+ * load it and no player gets it until the admin says so.
  */
 export interface HeldBack {
   /** From the server's run directory: `mods/x.jar`. */

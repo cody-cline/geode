@@ -175,7 +175,7 @@ pub async fn install_into(
         .filter(replacing)
         .any(|r| r.ignore_game_version);
 
-    crate::net::fetch_one(
+    let sha256 = crate::net::fetch_one(
         client,
         &Download::new(file.url.clone(), dest.clone())
             .sha1(file.sha1.clone())
@@ -201,7 +201,7 @@ pub async fn install_into(
     }
     // Best effort: a file a server's list does not say is Geode's is one the
     // admin is asked about, not one that failed to install.
-    let _ = crate::server::held_back::downloaded(&dest, file.sha1.as_deref()).await;
+    let _ = crate::server::held_back::downloaded(&dest, file.sha1.as_deref(), sha256).await;
 
     records.retain(|r| !(r.file_name == file.filename && r.kind == kind));
     records.push(ContentRecord {
@@ -1050,11 +1050,11 @@ mod tests {
         .await
         .unwrap();
         assert!(dir.join("mr-cool-1.2.3.jar").is_file());
-        assert_eq!(held_back::list(&run, &[]).await.unwrap(), []);
+        assert_eq!(held_back::list(&run).await.unwrap(), []);
 
         // The build it replaced, put back by the server.
         tokio::fs::write(dir.join("cool-1.2.2.jar"), b"the older build").await.unwrap();
-        assert_eq!(held_back::list(&run, &[]).await.unwrap()[0].path, "mods/cool-1.2.2.jar");
+        assert_eq!(held_back::list(&run).await.unwrap()[0].path, "mods/cool-1.2.2.jar");
     }
 
     /// A user who already had this mod from CurseForge, updating to a build

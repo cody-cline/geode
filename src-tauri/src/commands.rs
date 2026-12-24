@@ -2992,21 +2992,20 @@ pub async fn add_local_server_content(
     Ok(added)
 }
 
-/// What this server put in its own mods folders while it ran, which players do
-/// not get until the admin says so.
+/// What this server put among its own mods and plugins while it ran, which it
+/// does not load and players do not get until the admin says so.
 #[tauri::command]
 pub async fn list_server_held_back(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<Vec<crate::server::held_back::HeldBack>> {
-    let server = crate::server::load(&state.paths, &id).await?;
-    crate::server::held_back::list(&state.paths.server_run(&id), &server.content).await
+    crate::server::held_back::list(&state.paths.server_run(&id)).await
 }
 
-/// Let players have some of those, once the admin has said yes to each by name
+/// Let some of those through, once the admin has said yes to each by name
 /// outside the window.
 #[tauri::command]
-pub async fn send_server_held_back(
+pub async fn allow_server_held_back(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
@@ -3016,9 +3015,19 @@ pub async fn send_server_held_back(
 
     let server = crate::server::load(&state.paths, &id).await?;
     let run = state.paths.server_run(&id);
-    let about = held_back::question(&run, &server.content, &server.name, &files).await?;
-    crate::desktop::ask_to(&app, "Send this to your players?", about, "sent", "").await?;
+    let about = held_back::question(&run, &server.name, &files).await?;
+    crate::desktop::ask_to(&app, "Allow this on your server?", about, "allowed", "").await?;
     held_back::allow(&run, files).await
+}
+
+/// Delete some of those.
+#[tauri::command]
+pub async fn delete_server_held_back(
+    state: State<'_, AppState>,
+    id: String,
+    files: Vec<crate::server::held_back::HeldBack>,
+) -> Result<()> {
+    crate::server::held_back::delete(&state.paths.server_run(&id), &files).await
 }
 
 /// Newer versions available for what is installed in a server.

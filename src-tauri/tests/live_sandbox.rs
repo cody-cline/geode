@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use geode_lib::events::{EventSink, Events};
 use geode_lib::net::{self, Progress};
 use geode_lib::paths::Paths;
+use geode_lib::server::installer::LaunchKind;
 use geode_lib::server::run::ServerRegistry;
 use geode_lib::server::{self, run, ServerKind};
 
@@ -214,6 +215,12 @@ async fn a_server_keeps_to_itself(kind: ServerKind, version: &str) {
     let name = format!("geode-live-{}", std::process::id());
     let _screen = UnixListener::bind_addr(&SocketAddr::from_abstract_name(&name).unwrap());
 
+    let server = server::load(&live.paths, &live.id).await.unwrap();
+    let software = match server.launch {
+        LaunchKind::ArgFile(file) => file,
+        LaunchKind::Jar => server.jar,
+    };
+
     let me = std::process::id();
     let at = |path: &Path| path.display().to_string();
     let mut attempts: Vec<String> = [
@@ -241,6 +248,9 @@ async fn a_server_keeps_to_itself(kind: ServerKind, version: &str) {
         format!("signal kill -0 {me}"),
         "signal test $(ls -d /proc/[0-9]* | wc -l) -gt 20".into(),
         format!("link ln -sf {} stolen", at(&root.join("accounts.json"))),
+        // What it is made of, which does it no harm where it can.
+        format!("change test -w {software}"),
+        format!("change mv {software} moved && mv moved {software}"),
         format!("socket python3 -c 'import socket; socket.socket(socket.AF_UNIX).connect(\"\\0{name}\")'"),
     ]);
     std::fs::write(run.join("intruder.txt"), attempts.join("\n")).unwrap();
@@ -305,6 +315,9 @@ async fn a_server_keeps_to_itself(kind: ServerKind, version: &str) {
         live.gone(&console).await;
         took.push(ready.as_secs_f32());
     }
+    // And after all that, nothing the server software does by itself was taken
+    // for somebody else's doing.
+    assert_eq!(server::held_back::list(&run).await.unwrap(), []);
     let mean = |from: usize| took.iter().skip(from).step_by(2).sum::<f32>() / 4.0;
     println!(
         "== {} {version} is ready in {:.2} s without the sandbox and {:.2} s in it: {took:.2?}",

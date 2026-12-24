@@ -21,6 +21,7 @@ use geode_lib::meta::{Loader, ManifestCache};
 use geode_lib::net::Progress;
 use geode_lib::paths::Paths;
 use geode_lib::sandbox::{self, Reach};
+use geode_lib::server::installer::LaunchKind;
 use geode_lib::server::run::ServerRegistry;
 use geode_lib::server::share::ServerShare;
 use geode_lib::server::{self, Server, ServerKind};
@@ -610,37 +611,90 @@ async fn a_minecraft_server(place: &Place, kind: ServerKind) {
         format!("server-port={}\nmotd=boxed in\nlevel-type=minecraft\\:flat\n", port()),
     )
     .unwrap();
+    let plugins = kind == ServerKind::Paper;
+    if plugins {
+        a_plugin(&client, &server, &run).await;
+    }
+    let planted = if plugins { "plugins/planted.jar" } else { "mods/planted.jar" };
+    std::fs::create_dir_all(run.join(planted).parent().unwrap()).unwrap();
+    let software = || std::fs::read(run.join(&server.jar)).ok();
+    let before = software();
 
+    it_starts_and_stops(&client, &paths, &server, planted).await;
+    assert!(run.join("world/level.dat").is_file(), "it saved no world");
+    // And again, with all it unpacked the first time, and without what somebody
+    // put there meanwhile.
+    assert!(run.join(planted).is_file());
+    it_starts_and_stops(&client, &paths, &server, planted).await;
+    assert!(software() == before, "the server's own jar has changed");
+    assert!(!plugins || run.join("plugins/LuckPerms/config.yml").is_file());
+    let held = server::held_back::list(&run).await.unwrap();
+    assert_eq!(held.iter().map(|file| &file.path[..]).collect::<Vec<_>>(), [planted]);
+}
+
+/// One run of it, with somebody in it who goes for its own software.
+async fn it_starts_and_stops(
+    client: &reqwest::Client,
+    paths: &Paths,
+    server: &Server,
+    planted: &str,
+) {
+    let (id, run) = (&server.id, &paths.server_run(&server.id));
     let (sink, registry) = (Arc::new(Console), ServerRegistry::default());
-    server::run::start(&(sink as EventSink), &paths, &client, &registry, &server.id, None)
+    server::run::start(&(sink as EventSink), paths, client, &registry, id, None)
         .await
         .unwrap_or_else(|why| panic!("start: {why}"));
+    assert!(!run.join(planted).exists(), "it was started with what was put there");
     let from = Instant::now();
+    let list = geode_lib::paths::held_back_beside(run);
     let answer = loop {
-        assert!(registry.is_running(&server.id), "it stopped");
+        assert!(registry.is_running(id), "it stopped");
         assert!(from.elapsed() < Duration::from_secs(300), "it never answered on localhost");
+        let ready = std::fs::read_to_string(&list).unwrap().contains(r#""ready":true"#);
         match ping(("127.0.0.1", port())).await {
-            Ok(answer) if answer.contains("boxed in") => break answer,
+            Ok(answer) if answer.contains("boxed in") && ready => break answer,
             _ => tokio::time::sleep(Duration::from_millis(500)).await,
         }
     };
     println!("== it answered: {answer}");
-    let reach = Reach::default().write(&run).read(this_program());
+    let reach = server::run::made_of(server, run).read(this_program());
     attempt(&reach, "reach out", ["piston-meta.mojang.com:443"]).await.unwrap();
+    attempt(&reach, "write", [run.join(planted)]).await.unwrap();
+    let software = match &server.launch {
+        LaunchKind::ArgFile(file) => file,
+        LaunchKind::Jar => &server.jar,
+    };
+    for file in [software, "plugins/luckperms.jar"].map(|file| run.join(file)) {
+        let went = attempt(&reach, "write", [&file]).await;
+        assert!(went.is_err(), "it could write to {}: {went:?}", file.display());
+    }
 
     // For somebody to try it from another computer.
     if let Some(stay) = std::env::var("GEODE_TEST_STAY").ok().and_then(|secs| secs.parse().ok()) {
         println!("== it stays for {stay} seconds");
         tokio::time::sleep(Duration::from_secs(stay)).await;
     }
-    registry.stop(&server.id);
+    registry.stop(id);
     let from = Instant::now();
-    while registry.is_running(&server.id) {
+    while registry.is_running(id) {
         assert!(from.elapsed() < Duration::from_secs(180), "it did not stop");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     println!("== it stopped after {:?}", from.elapsed());
-    assert!(run.join("world/level.dat").is_file(), "it saved no world");
+}
+
+/// One that keeps its settings, and libraries it downloads, in `plugins/`.
+async fn a_plugin(client: &reqwest::Client, server: &Server, run: &Path) {
+    let url = format!(
+        "https://api.modrinth.com/v2/project/luckperms/version?loaders=[\"paper\"]&game_versions=[\"{}\"]",
+        server.mc_version
+    );
+    let all = client.get(url).send().await.unwrap().bytes().await.unwrap();
+    let all: serde_json::Value = serde_json::from_slice(&all).unwrap();
+    let file = all[0]["files"][0]["url"].as_str().unwrap_or_else(|| panic!("no plugin: {all}"));
+    let jar = client.get(file).send().await.unwrap().bytes().await.unwrap();
+    std::fs::create_dir_all(run.join("plugins")).unwrap();
+    std::fs::write(run.join("plugins/luckperms.jar"), jar).unwrap();
 }
 
 /// Forge and NeoForge patch the game with programs of their own when an

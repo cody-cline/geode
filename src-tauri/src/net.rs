@@ -589,10 +589,12 @@ impl Drop for Part {
 /// One at a time per destination. The `.part` name comes from the destination,
 /// so two of these at once would write one file through two handles, each
 /// hashing the bytes it received rather than the ones that landed.
-pub async fn fetch_one(client: &reqwest::Client, d: &Download) -> Result<()> {
+///
+/// Returns the SHA-256 of what arrived, when there was no SHA-1 to hold it to.
+pub async fn fetch_one(client: &reqwest::Client, d: &Download) -> Result<Option<String>> {
     let _turn = turn(&d.dest).await;
     if already_valid(d).await {
-        return Ok(());
+        return Ok(None);
     }
     if let Some(parent) = d.dest.parent() {
         tokio::fs::create_dir_all(parent).await?;
@@ -608,7 +610,7 @@ pub async fn fetch_one(client: &reqwest::Client, d: &Download) -> Result<()> {
         // backoff before trying the other one is a minute of nothing per file.
         for url in [Some(&d.url), d.mirror.as_ref()].into_iter().flatten() {
             match try_fetch(client, d, url).await {
-                Ok(()) => return Ok(()),
+                Ok(hash) => return Ok(hash),
                 Err(e) => last_err = Some(e),
             }
         }
@@ -655,7 +657,7 @@ fn unprotected(url: &reqwest::Url) -> bool {
         && !matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
 }
 
-async fn try_fetch(client: &reqwest::Client, d: &Download, url: &str) -> Result<()> {
+async fn try_fetch(client: &reqwest::Client, d: &Download, url: &str) -> Result<Option<String>> {
     let known = d.sha1.is_some() || d.sha256.is_some();
     let looked_up;
     let d = if d.hash_beside && !known {
@@ -689,14 +691,14 @@ async fn try_fetch(client: &reqwest::Client, d: &Download, url: &str) -> Result<
         d.dest.extension().and_then(|e| e.to_str()).unwrap_or("tmp")
     )));
     let mut file = tokio::fs::File::create(&part.0).await?;
-    // Only hash what we were given something to compare against.
+    // What we were given to compare against, and one to tell it by later.
     let mut sha1 = d.sha1.as_ref().map(|_| Sha1::new());
-    let mut sha256 = d.sha256.as_ref().map(|_| Sha256::new());
+    let mut sha256 = (d.sha256.is_some() || sha1.is_none()).then(Sha256::new);
     // The size stands in for a hash where there is none, exactly as it does in
     // [`already_valid`], and does not second-guess one where there is: a pack
     // index states a size for a progress bar to use, and bytes that match
     // their hash are the right bytes whatever it says.
-    let promised = d.size.filter(|_| sha1.is_none() && sha256.is_none());
+    let promised = d.size.filter(|_| d.sha1.is_none() && d.sha256.is_none());
     let mut received = 0u64;
     let mut stream = resp.bytes_stream();
 
@@ -724,8 +726,9 @@ async fn try_fetch(client: &reqwest::Client, d: &Download, url: &str) -> Result<
         )));
     }
 
+    let sha256 = sha256.map(|h| hex::encode(h.finalize()));
     let checked = [
-        (d.sha256.as_ref(), sha256.map(|h| hex::encode(h.finalize()))),
+        (d.sha256.as_ref(), sha256.clone()),
         (d.sha1.as_ref(), sha1.map(|h| hex::encode(h.finalize()))),
     ];
     for (expect, actual) in checked {
@@ -742,7 +745,7 @@ async fn try_fetch(client: &reqwest::Client, d: &Download, url: &str) -> Result<
     }
 
     tokio::fs::rename(&part.0, &d.dest).await?;
-    Ok(())
+    Ok(sha256)
 }
 
 /// Run a batch of downloads with bounded concurrency, reporting per-file

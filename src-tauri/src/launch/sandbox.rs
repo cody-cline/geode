@@ -22,6 +22,7 @@ use tokio::task::JoinSet;
 
 use super::{split_words, LaunchPlan};
 use crate::error::{Context, Error, Result};
+use crate::instance::content::ContentKind;
 use crate::instance::Instance;
 use crate::paths::Paths;
 use crate::sandbox::{is_java, Reach};
@@ -136,6 +137,9 @@ pub async fn command(
         .read(paths.tools())
         .write(&home)
         .write(&plan.game_dir)
+        // One mod cannot rewrite the others, or itself. The folder stays open,
+        // because mods keep caches in it.
+        .fixed_jars(plan.game_dir.join(ContentKind::Mod.folder()))
         .through_links(&plan.game_dir, &paths.root, "the game", |line| say(line, "INFO"))?
         .option([OsStr::new("--chdir"), plan.game_dir.as_os_str()]);
     if skins.is_dir() {

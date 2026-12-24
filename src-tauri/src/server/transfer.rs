@@ -131,9 +131,10 @@ const CHUNK: usize = 256 * 1024;
 /// The sender's list of what to walk and the receiver's list of what to accept,
 /// which is why it is one list. `logs/` and `crash-reports/` are in `run/` and
 /// travel with it: unlike a backup, a transfer is the same server afterwards,
-/// and its history is part of it. What it put in its own mods folders is held
-/// back from players on the other machine as it was on this one.
-const CARRIED: &[&str] = &["server.json", "run", "media", "backups", "held-back.json"];
+/// and its history is part of it. What it put among its own mods and plugins is
+/// held back on the other machine as it was on this one.
+const CARRIED: &[&str] =
+    &["server.json", "run", "media", "backups", "held-back.json", "held-back"];
 
 /// What only a move carries: the server's sharing. See the module header for
 /// each one, and why a `share.json` is not among them.
@@ -2059,8 +2060,8 @@ mod tests {
         );
     }
 
-    /// What a server put in its own mods folders is held back from players on
-    /// the next machine too, or copying it there and back would send them.
+    /// What a server put among its own mods is held back on the next machine
+    /// too, or copying it there and back would send players all of it.
     #[tokio::test]
     async fn what_players_are_not_sent_travels_with_the_server() {
         let here = Scratch::new("transfer-held-from");
@@ -2068,14 +2069,20 @@ mod tests {
         let run = here.paths.server_run("survival");
         held_back::starting(&run).await.unwrap();
         tokio::fs::write(run.join("client-mods/planted.jar"), b"planted").await.unwrap();
+        tokio::fs::create_dir_all(run.join("mods")).await.unwrap();
+        tokio::fs::write(run.join("mods/planted.jar"), b"planted").await.unwrap();
+        held_back::stopped(&run).await.unwrap();
+        // Which moves one of them out of the server's way.
+        held_back::starting(&run).await.unwrap();
         held_back::stopped(&run).await.unwrap();
 
         for mode in [Mode::Copy, Mode::Move] {
             let there = Scratch::new("transfer-held-to");
             let bundle = joined(&bundled(&here.paths, "survival", mode).await);
             received_as(&there.paths, "survival", mode, bundle).await.unwrap();
-            let held = held_back::list(&there.paths.server_run("survival"), &[]).await.unwrap();
-            assert_eq!(held[0].path, "client-mods/planted.jar");
+            let held = held_back::list(&there.paths.server_run("survival")).await.unwrap();
+            let held: Vec<_> = held.iter().map(|file| file.path.as_str()).collect();
+            assert_eq!(held, ["client-mods/planted.jar", "mods/planted.jar"]);
         }
     }
 

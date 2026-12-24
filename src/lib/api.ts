@@ -555,15 +555,20 @@ export const api = {
   addCardboard: (id: string) => invoke<Server>("add_cardboard", { id }),
   addLocalServerContent: (id: string, kind: ContentKind, files: string[]) =>
     invoke<number>("add_local_server_content", { id, kind, files }),
-  /** What this server put in its own mods folders, which players do not get. */
+  /**
+   * What this server put among its own mods and plugins, which it does not load
+   * and players do not get.
+   */
   listServerHeldBack: (id: string) =>
     invoke<HeldBack[]>("list_server_held_back", { id }),
   /**
-   * Let players have some of those. Rust asks first, in a dialog of the
-   * system's own that names each one, and refuses without a yes.
+   * Let some of those through. Rust asks first, in a dialog of the system's
+   * own that names each one, and refuses without a yes.
    */
-  sendServerHeldBack: (id: string, files: HeldBack[]) =>
-    invoke<void>("send_server_held_back", { id, files }),
+  allowServerHeldBack: (id: string, files: HeldBack[]) =>
+    invoke<void>("allow_server_held_back", { id, files }),
+  deleteServerHeldBack: (id: string, files: HeldBack[]) =>
+    invoke<void>("delete_server_held_back", { id, files }),
   checkServerContentUpdates: (id: string) =>
     invoke<UpdateCandidate[]>("check_server_content_updates", { id }),
   linkUntrackedServerContent: (id: string) =>

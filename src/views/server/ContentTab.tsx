@@ -152,7 +152,7 @@ export default function ServerContentTab({
   const [failed, setFailed] = useState<string | null>(null);
   const [clientOnly, setClientOnly] = useState<ListedClientOnly[]>([]);
   const [heldBack, setHeldBack] = useState<HeldBack[]>([]);
-  const [sending, setSending] = useState(false);
+  const [answering, setAnswering] = useState(false);
   const [filter, setFilter] = useState("");
   const filterBox = useRef<HTMLInputElement>(null);
   const [updates, setUpdates] = useState<UpdateCandidate[]>([]);
@@ -216,7 +216,7 @@ export default function ServerContentTab({
     try {
       setHeldBack(await api.listServerHeldBack(server.id));
     } catch (e) {
-      reportError("Could not read which files players do not get", e);
+      reportError("Could not read which files are held back", e);
     }
   }, [server.id, folder, reportError]);
 
@@ -409,22 +409,35 @@ export default function ServerContentTab({
     }
   }
 
-  /** Let players have these. Rust asks first, outside this window. */
-  async function sendToPlayers(files: HeldBack[]) {
-    setSending(true);
+  /** Let these through. Rust asks first, outside this window. */
+  async function allowHeld(files: HeldBack[]) {
+    setAnswering(true);
     try {
-      await api.sendServerHeldBack(server.id, files);
+      await api.allowServerHeldBack(server.id, files);
       toast({
         kind: "success",
         title:
           files.length === 1
-            ? `Players now get ${files[0].path}`
-            : `Players now get these ${files.length} files`,
+            ? `Allowed ${files[0].path}`
+            : `Allowed these ${files.length} files`,
+        body: "The server loads what is its own the next time it starts.",
       });
     } catch (e) {
-      reportError("Players still do not get this", e);
+      reportError("This is still held back", e);
     } finally {
-      setSending(false);
+      setAnswering(false);
+      await load();
+    }
+  }
+
+  async function deleteHeld(file: HeldBack) {
+    setAnswering(true);
+    try {
+      await api.deleteServerHeldBack(server.id, [file]);
+    } catch (e) {
+      reportError(`Could not delete ${file.path}`, e);
+    } finally {
+      setAnswering(false);
       await load();
     }
   }
@@ -763,19 +776,26 @@ export default function ServerContentTab({
         <div className={styles.offer}>
           <p className={styles.offerLead}>
             {heldBack.length === 1
-              ? "This file was added or changed while the server was running, and not by Geode. Players do not get it until you say so."
-              : `These ${heldBack.length} files were added or changed while the server was running, and not by Geode. Players do not get them until you say so.`}{" "}
-            Only send what you know.
+              ? "This file was added or changed while the server was running, and not by Geode. The server does not load it again and players do not get it until you allow it."
+              : `These ${heldBack.length} files were added or changed while the server was running, and not by Geode. The server does not load them again and players do not get them until you allow them.`}{" "}
+            Only allow what you know.
           </p>
           {heldBack.slice(0, HELD_BACK_AT_ONCE).map((file) => (
-            <div key={file.path} className={styles.offerRow}>
+            <div key={file.path + file.sha256} className={styles.offerRow}>
               <span className={styles.fileName}>{file.path}</span>
               <button
                 className="btn btn-sm"
-                onClick={() => void sendToPlayers([file])}
-                disabled={sending}
+                onClick={() => void allowHeld([file])}
+                disabled={answering}
               >
-                Send to players
+                Allow
+              </button>
+              <button
+                className="btn btn-sm"
+                onClick={() => void deleteHeld(file)}
+                disabled={answering}
+              >
+                Delete
               </button>
             </div>
           ))}
@@ -784,13 +804,13 @@ export default function ServerContentTab({
               <button
                 className="btn btn-sm"
                 onClick={() =>
-                  void sendToPlayers(heldBack.slice(0, HELD_BACK_AT_ONCE))
+                  void allowHeld(heldBack.slice(0, HELD_BACK_AT_ONCE))
                 }
-                disabled={sending}
+                disabled={answering}
               >
                 {heldBack.length > HELD_BACK_AT_ONCE
-                  ? `Send these ${HELD_BACK_AT_ONCE}`
-                  : `Send all ${heldBack.length}`}
+                  ? `Allow these ${HELD_BACK_AT_ONCE}`
+                  : `Allow all ${heldBack.length}`}
               </button>
               {heldBack.length > HELD_BACK_AT_ONCE && (
                 <span>

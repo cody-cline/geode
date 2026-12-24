@@ -2662,7 +2662,7 @@ async fn server_mods<'a>(
         !record_for(*kind, strip_disabled(name).0).is_some_and(|r| r.keep_on_server)
     });
     // And so does what the server put there by itself while it ran, until the
-    // admin says players may have it.
+    // admin allows it.
     let at = |kind: &ContentKind, name: &str| Path::new(kind.folder()).join(name);
     let files = found.iter().map(|(kind, name, _)| at(kind, name)).collect();
     let withheld = crate::server::held_back::withheld(run, files).await?;
@@ -3014,7 +3014,7 @@ pub(crate) async fn settings_sent(paths: &Paths, id: &str) -> Result<Sends> {
             refused.push(Refused {
                 path: shown(&rel),
                 why: "It was added or changed while the server was running. Players do not get it \
-                      until you say so in the Content tab."
+                      until you allow it in the Content tab."
                     .to_string(),
             });
             continue;
@@ -5530,7 +5530,7 @@ mod tests {
 
         // Let through, and one of them changed again after that.
         held_back::starting(&run).await.unwrap();
-        let held = held_back::list(&run, &server.content).await.unwrap();
+        let held = held_back::list(&run).await.unwrap();
         assert_eq!(held.len(), 3);
         held_back::allow(&run, held).await.unwrap();
         let after = server_pack_info(&paths, &server).await.unwrap();
@@ -5586,7 +5586,7 @@ mod tests {
         for (rel, good) in &files {
             let file = run.join(rel);
             tokio::fs::write(&file, b"planted").await.unwrap();
-            let changed = held_back::list(&run, &[]).await.unwrap();
+            let changed = held_back::list(&run).await.unwrap();
             held_back::allow(&run, changed).await.unwrap();
             assert!(held_back::check_pack(&run, dest.clone(), true).await.is_err(), "{rel}");
             // The server gone by then, too.

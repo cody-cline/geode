@@ -423,11 +423,16 @@ fn named(dir: PathBuf, name: &str) -> PathBuf {
     }
 }
 
-/// The list of what a server's players may be sent, by its `run/`. Beside that
-/// and not inside it, where the server could write to it. See
+/// The list of what a server may load and its players be sent, by its `run/`.
+/// Beside that and not inside it, where the server could write to it. See
 /// [`crate::server::held_back`].
 pub fn held_back_beside(run: &Path) -> PathBuf {
     run.with_file_name("held-back.json")
+}
+
+/// And where the files go that it does not name.
+pub fn set_aside_beside(run: &Path) -> PathBuf {
+    run.with_file_name("held-back")
 }
 
 /// How a file on disk goes into a zip Geode writes.
