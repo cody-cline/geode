@@ -297,6 +297,8 @@ export interface ServerSettings {
   readCommands: boolean;
   /** Start a Minecraft that has Log4Shell without closing it. Off by default. */
   allowLog4shell: boolean;
+  /** Start it with no sandbox around it. Off by default. */
+  allowUnsandboxed: boolean;
   /**
    * Whether a headless host starts this server when it starts.
    *
@@ -448,6 +450,11 @@ export interface Server {
    * any count shown to a reader; `content` answers a different question.
    */
   contentCount: number;
+  /**
+   * Why this computer cannot sandbox a server and what to do about it, in
+   * whole sentences, or null when it can.
+   */
+  sandboxMissing: string | null;
   /**
    * Capabilities of this server rather than of its kind — a Fabric server with
    * Cardboard installed takes Bukkit plugins, which `ServerKindInfo` cannot say.

@@ -30,6 +30,7 @@ import {
 
 import ImageField from "../components/ImageField";
 import Log4ShellSetting from "../components/Log4ShellSetting";
+import SandboxSetting from "../components/SandboxSetting";
 import LogFilesPanel from "../components/LogFilesPanel";
 import type { LogSource } from "../components/LogFilesPanel";
 import InstanceIcon from "../components/InstanceIcon";
@@ -612,6 +613,15 @@ export default function ServerView({ id }: { id: string }) {
                 </span>
               ))}
             {server.running && <span className={styles.live}>running</span>}
+            {(server.sandboxMissing || server.settings.allowUnsandboxed) && (
+              <button
+                className={clsx("badge badge-warn", styles.packLink)}
+                onClick={() => setActive("settings")}
+                title="See why in Settings"
+              >
+                not sandboxed
+              </button>
+            )}
           </div>
           {server.pack?.summary && (
             <p className={styles.packSummary}>{server.pack.summary}</p>
@@ -1522,6 +1532,12 @@ function SettingsTab({ server }: { server: Server }) {
             onChange={(allowLog4shell) => setDraft({ ...draft, allowLog4shell })}
           />
         )}
+        <SandboxSetting
+          what="server"
+          missing={server.sandboxMissing}
+          allowed={draft.allowUnsandboxed}
+          onChange={(allowUnsandboxed) => setDraft({ ...draft, allowUnsandboxed })}
+        />
       </section>
 
       <section className={styles.section}>

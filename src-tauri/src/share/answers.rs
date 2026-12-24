@@ -297,7 +297,11 @@ async fn launch(packs: &Path, port: u16, _: Limits) -> Result<Launched> {
     let mut command = if unsandboxed.is_some() {
         Command::new(&program)
     } else {
-        sandbox::command(&program, &Reach::default().read(needed_to_run(&program)).read(packs).offline())
+        let reach = Reach::default().read(needed_to_run(&program)).read(packs);
+        // See below: it is handed the one thing it needs from the network.
+        #[cfg(target_os = "linux")]
+        let reach = reach.option(["--unshare-net"]);
+        sandbox::command(&program, &reach)
     };
     // Linux lets a port that is already open be handed over, and a process that
     // has that needs no other way to the network: not to the internet, not to

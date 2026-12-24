@@ -825,13 +825,20 @@ where
     let bytes = tokio::fs::read(staging.join("server.json"))
         .await
         .map_err(|_| Error::msg("what arrived holds no server.json, so it is not a server"))?;
-    let record: crate::server::Server = serde_json::from_slice(&bytes)
+    let mut record: crate::server::Server = serde_json::from_slice(&bytes)
         .map_err(|e| Error::json("the transferred server.json", e))?;
     if record.id != id {
         return Err(Error::msg(format!(
             "that transfer holds the server '{}', not '{id}'",
             record.id
         )));
+    }
+    // Neither is anybody else's to turn off on this computer.
+    if record.settings.allow_unsandboxed || record.settings.allow_log4shell {
+        record.settings.allow_unsandboxed = false;
+        record.settings.allow_log4shell = false;
+        let whole = serde_json::to_vec_pretty(&record)?;
+        crate::server::write_atomic(&staging.join("server.json"), &whole).await?;
     }
 
     // Checked again: the clash check at the start of a transfer is minutes old
@@ -1480,6 +1487,26 @@ mod tests {
         assert!(there.paths.server_run("survival").join("client-mods").is_dir());
         // And the original is exactly where it was: a copy takes nothing away.
         assert!(here.paths.server_run("survival").join("world/level.dat").exists());
+    }
+
+    /// Both are a person saying what may happen to their own computer, so
+    /// neither arrives with a server from somebody else's.
+    #[tokio::test]
+    async fn a_server_does_not_bring_its_protections_turned_off() {
+        let here = Scratch::new("transfer-off-from");
+        let there = Scratch::new("transfer-off-to");
+        let mut server = a_server(&here.paths, "survival").await;
+        server.settings.allow_unsandboxed = true;
+        server.settings.allow_log4shell = true;
+        server.settings.memory_mb = 1234;
+        server.save(&here.paths).await.unwrap();
+
+        let bundle = joined(&bundled(&here.paths, "survival", Mode::Copy).await);
+        received(&there.paths, "survival", bundle).await.unwrap();
+
+        let settings = crate::server::load(&there.paths, "survival").await.unwrap().settings;
+        assert!(!settings.allow_unsandboxed && !settings.allow_log4shell);
+        assert_eq!(settings.memory_mb, 1234, "and the rest of them did");
     }
 
     /// A world kept somewhere else on the machine is still the server's world.

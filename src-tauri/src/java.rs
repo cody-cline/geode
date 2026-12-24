@@ -185,7 +185,7 @@ pub fn parse_major(version: &str) -> Option<u32> {
 /// Windows answers with `\\?\` in front, which is taken off again: nobody
 /// writes a path that way, [`Paths`] included. `\\?\UNC\`, a network share,
 /// is another shape and is left as it came.
-fn resolved(path: &Path) -> PathBuf {
+pub(crate) fn resolved(path: &Path) -> PathBuf {
     let Ok(real) = std::fs::canonicalize(path) else {
         return path.to_path_buf();
     };

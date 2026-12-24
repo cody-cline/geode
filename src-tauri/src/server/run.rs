@@ -6,7 +6,7 @@
 //! that loses whatever had not been saved.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -19,6 +19,7 @@ use tokio::sync::{broadcast, mpsc};
 use crate::error::{Error, Result};
 use crate::net::Progress;
 use crate::paths::Paths;
+use crate::sandbox::Reach;
 
 use super::installer::LaunchKind;
 use super::{Server, ServerKind};
@@ -1245,6 +1246,35 @@ async fn spawn(
         return Err(super::probe::unshielded());
     }
 
+    // Everything in this JVM is somebody else's: the server software, the
+    // admin's mods and plugins, whatever a plugin loads. It reaches the folder
+    // it runs in and the one its command tree goes to, and is told nothing of
+    // Geode's own. See [`crate::sandbox`].
+    let mut reach = Reach::default().outlives_geode().write(&run);
+    if agent.is_some() {
+        reach = reach.read(super::probe::agent_jar(paths));
+    }
+    if let Some(folder) = tree.as_deref().and_then(Path::parent) {
+        tokio::fs::create_dir_all(folder).await?;
+        reach = reach.write(folder);
+    }
+    let reach = if server.settings.allow_unsandboxed {
+        None
+    } else if let Some(why) = crate::sandbox::unavailable().await {
+        super::schedule::announce(sink, &server.id, format!("Starting with no sandbox. {why}"));
+        Some(reach)
+    } else {
+        Some(reach_through_links(sink, paths, &server.id, reach)?)
+    };
+    let mut command = crate::sandbox::java(&java, reach).await?;
+    command
+        .args(build_args(server, agent.as_deref()))
+        .current_dir(&run)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        // The console lives here.
+        .stdin(Stdio::piped());
+
     // Asked a second time, here, as the last thing before the process exists.
     // `start` asks at the top, and between the two are the minutes this start
     // spends downloading a 50 MB jar, installing a JDK, building a Spigot
@@ -1262,21 +1292,7 @@ async fn spawn(
         ));
     }
 
-    let mut command = tokio::process::Command::new(&java);
-    // Everything in this JVM is somebody else's: the server software, the
-    // admin's mods and plugins, whatever a plugin loads. A host tells `geoded`
-    // its token through the environment, and a child inherits that block
-    // whole, so without this `System.getenv("GEODE_TOKEN")` inside a mod is
-    // the host's only credential — every server on the machine, including the
-    // transfer that copies one off it and then deletes the source.
-    crate::childenv::keep_geodes_own_out(&mut command);
     let mut child = command
-        .args(build_args(server, agent.as_deref()))
-        .current_dir(&run)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        // The console lives here.
-        .stdin(Stdio::piped())
         .spawn()
         .map_err(|e| Error::msg(format!("could not start Java at {}: {e}", java.display())))?;
 
@@ -1386,6 +1402,71 @@ async fn spawn(
     });
 
     Ok(pid)
+}
+
+/// What an admin keeps somewhere else and has linked to from the server's
+/// folder, like a world on a bigger disk, is the server's too.
+///
+/// Followed without a question, because making the link was the answer to it:
+/// nothing in a sandbox can make one. Said in the console all the same, as is
+/// the one kind that is not followed, which is to Geode's own files or to a
+/// folder with them in it.
+fn reach_through_links(
+    sink: &EventSink,
+    paths: &Paths,
+    id: &str,
+    mut reach: Reach,
+) -> Result<Reach> {
+    let geode = std::fs::canonicalize(&paths.root)?;
+    let run = std::fs::canonicalize(paths.server_run(id))?;
+    // As deep as anybody puts one by hand. A map plugin alone can keep a
+    // million files further down.
+    let mut folders = vec![(run.clone(), 3)];
+    while let Some((folder, deeper)) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let link = entry.path();
+            if deeper > 0 && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                folders.push((link, deeper - 1));
+                continue;
+            }
+            let Ok(text) = std::fs::read_link(&link) else { continue };
+            // One that leads nowhere leads nowhere in there as well.
+            let Ok(real) = std::fs::canonicalize(&link) else { continue };
+            if real.starts_with(&run) || real.starts_with("/usr") || real.starts_with("/dev") {
+                continue;
+            }
+            let another_servers = real
+                .strip_prefix(geode.join("servers"))
+                .is_ok_and(|rest| rest.components().nth(1).is_some_and(|dir| dir.as_os_str() == "run"));
+            let geodes = geode.starts_with(&real) || real.starts_with(&geode) && !another_servers;
+            let (name, at) = (link.strip_prefix(&run).unwrap_or(&link).display(), real.display());
+            super::schedule::announce(
+                sink,
+                id,
+                if geodes {
+                    format!("{name} is a link to {at}. Geode keeps its own files there, so this server cannot follow it.")
+                } else {
+                    format!("{name} is a link to {at}, so this server can use that too.")
+                },
+            );
+            if !geodes {
+                // By the name the link has for it, with each `..` worked out,
+                // and by its real one, which the core adds.
+                let mut named = PathBuf::new();
+                for part in folder.join(text).components() {
+                    match part {
+                        std::path::Component::ParentDir => _ = named.pop(),
+                        part => named.push(part),
+                    }
+                }
+                reach = reach.write(named);
+                if deeper > 0 && real.is_dir() {
+                    folders.push((real, deeper - 1));
+                }
+            }
+        }
+    }
+    Ok(reach)
 }
 
 /// Do what an exit was judged to deserve: say so in the console, wait out the
@@ -2015,31 +2096,30 @@ mod tests {
         let registry = ServerRegistry::default();
         let recorder = std::sync::Arc::new(crate::events::Recorder::default());
         let sink: EventSink = recorder.clone();
-        // A java that does not exist, so the only thing left between the
-        // check and the end of this function is the spawn itself.
-        let java = std::path::PathBuf::from("/nonexistent/geode-test-java");
         let http = crate::net::client();
-        let attempt = || {
+        let attempt = |java: &str| {
             spawn(
                 &sink,
                 &scratch.paths,
                 &http,
                 &server,
-                java.clone(),
+                java.into(),
                 &registry,
                 None,
                 0,
             )
         };
 
-        let reached = attempt().await.expect_err("there is no java there");
+        // One that does not exist, which is as far as this can go and start
+        // nothing. Then one that does, or that would be the refusal.
+        let reached = attempt("/nonexistent/geode-test-java").await.expect_err("there is no java there");
         assert!(
             reached.to_string().contains("could not start Java"),
             "while Geode is up the start should get all the way to the spawn: {reached}"
         );
 
         registry.close();
-        let refused = attempt().await.expect_err("Geode is on its way out");
+        let refused = attempt("/bin/sh").await.expect_err("Geode is on its way out");
         assert!(
             refused.to_string().contains("stopping"),
             "it should give up rather than spawn into a closed registry: {refused}"
@@ -2514,6 +2594,58 @@ mod tests {
         assert_eq!((&last["done"], &last["error"]), (&true.into(), &why.into()), "{said:?}");
     }
 
+    /// A world on another disk goes on working, by the name the server has for
+    /// it, and a link is not a way to Geode's own files.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_sandboxed_server_reaches_what_was_linked_and_not_the_accounts() {
+        use std::os::unix::fs::symlink;
+
+        if crate::sandbox::unavailable().await.is_some() {
+            return;
+        }
+        let scratch = crate::paths::Scratch::new("run-links");
+        let disk = crate::paths::Scratch::new("run-links-disk");
+        let (geode, disk) = (&scratch.paths.root, &disk.paths.root);
+        let run = scratch.paths.server_run("survival");
+        let shared = scratch.paths.server_run("creative").join("config");
+        for dir in [&run.join("plugins"), &shared, &disk.join("world"), &disk.join("nether")] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("file"), "x").unwrap();
+        }
+        std::fs::write(geode.join("accounts.json"), "x").unwrap();
+        std::fs::write(scratch.paths.server("creative").join("share.json"), "x").unwrap();
+
+        symlink(disk.join("world"), run.join("world")).unwrap();
+        symlink(disk.join("nether"), disk.join("world/DIM-1")).unwrap();
+        symlink("../../../creative/run/config", run.join("plugins/shared")).unwrap();
+        symlink("../../../accounts.json", run.join("accounts")).unwrap();
+        symlink("../../creative", run.join("creative")).unwrap();
+        symlink(geode.parent().unwrap(), run.join("above")).unwrap();
+        symlink("/nowhere", run.join("nowhere")).unwrap();
+
+        let recorder = std::sync::Arc::new(crate::events::Recorder::default());
+        let sink: EventSink = recorder.clone();
+        let reach = Reach::default().write(&run);
+        let reach = reach_through_links(&sink, &scratch.paths, "survival", reach).unwrap();
+        let can = |script: &str| {
+            let mut command = crate::sandbox::command(Path::new("/bin/sh"), &reach);
+            command.args(["-c", script]).current_dir(&run);
+            async move { command.output().await.unwrap().status.success() }
+        };
+        for file in ["world/file", "world/DIM-1/file", "plugins/shared/file"] {
+            assert!(can(&format!("cat {file} && echo y > {file}")).await, "{file} cannot be used");
+        }
+        let above = format!("above/{}/accounts.json", geode.file_name().unwrap().display());
+        for file in ["accounts", "creative/share.json", &above] {
+            assert!(run.join(file).is_file(), "{file} is not there to be reached at all");
+            assert!(!can(&format!("cat {file}")).await, "{file} can be reached");
+        }
+        let said: Vec<_> = recorder.events().iter().map(|(_, e)| e["line"].to_string()).collect();
+        assert_eq!(said.iter().filter(|line| line.contains("can use that too")).count(), 3, "{said:?}");
+        assert_eq!(said.iter().filter(|line| line.contains("cannot follow it")).count(), 3, "{said:?}");
+    }
+
     /// Off means off: the commands Geode learned while the probe was on are a
     /// thing read out of that server, and the setting says the console falls
     /// back to no suggestions from the next start. The file outlived it, so
@@ -2535,7 +2667,9 @@ mod tests {
             .await
             .unwrap();
         let tree = r#"{"type":"root","children":{"list":{"type":"literal"}}}"#;
-        std::fs::write(super::super::probe::tree_file(&scratch.paths, &server.id), tree).unwrap();
+        let file = super::super::probe::tree_file(&scratch.paths, &server.id);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, tree).unwrap();
 
         let recorder = std::sync::Arc::new(crate::events::Recorder::default());
         let sink: EventSink = recorder.clone();
