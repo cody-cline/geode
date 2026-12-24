@@ -23,6 +23,7 @@ pub struct Reach {
     write: Vec<PathBuf>,
     outlives_geode: bool,
     no_sockets: bool,
+    makes_its_own: bool,
     #[cfg(target_os = "linux")]
     options: Vec<std::ffi::OsString>,
 }
@@ -47,6 +48,13 @@ impl Reach {
     /// stop at once, and Geode is the quicker of the two.
     pub fn outlives_geode(mut self) -> Self {
         self.outlives_geode = true;
+        self
+    }
+
+    /// Let it make sandboxes, and symbolic links, as nothing else in one may.
+    /// For Geode's own host, which starts servers and unpacks Javas.
+    pub fn makes_its_own(mut self) -> Self {
+        self.makes_its_own = true;
         self
     }
 
@@ -110,7 +118,7 @@ pub async fn java(java: &Path, reach: Option<Reach>) -> Result<Command> {
 
 /// Whether `dir` is a Java and not only a folder with a `bin` in it. A script
 /// called `java` in `~/bin` would otherwise open the whole home folder.
-fn is_java(dir: &Path) -> bool {
+pub(crate) fn is_java(dir: &Path) -> bool {
     ["lib/jvm.cfg", "lib/rt.jar", "jre/lib/rt.jar"].iter().any(|file| dir.join(file).is_file())
 }
 

@@ -283,6 +283,15 @@ pub(super) async fn respond(
     };
 
     match (&method, segments.as_slice()) {
+        // What keeps whoever breaks in from the rest of the machine, and why
+        // not when nothing does.
+        (&Method::GET, ["v1", "host"]) => json(
+            StatusCode::OK,
+            &serde_json::json!({
+                "unsandboxed": host.unlocked,
+                "serversUnsandboxed": crate::sandbox::unavailable().await,
+            }),
+        ),
         (&Method::GET, ["v1", "servers"]) => list(host).await,
         (&Method::POST, ["v1", "servers"]) => create(host, &body).await,
 

@@ -74,7 +74,8 @@ fn in_a_container() -> bool {
 }
 
 pub fn command(program: &Path, reach: &Reach) -> Command {
-    build(program, reach, WORKS.get().copied().unwrap_or_default())
+    let flags = if reach.makes_its_own { None } else { WORKS.get().copied() };
+    build(program, reach, flags.unwrap_or_default())
 }
 
 fn build(program: &Path, reach: &Reach, flags: &[&str]) -> Command {
@@ -153,7 +154,8 @@ fn build(program: &Path, reach: &Reach, flags: &[&str]) -> Command {
     // SAFETY: nothing but system calls, which is all that is allowed
     // between the fork and the exec.
     unsafe { command.pre_exec(shut_behind) };
-    if let Ok(rules) = refused_calls(reach.no_sockets && !can_shut_out_sockets()) {
+    let refused = refused_calls(reach.no_sockets && !can_shut_out_sockets()).ok();
+    if let Some(rules) = refused.filter(|_| !reach.makes_its_own) {
         command.arg("--seccomp").arg(rules.as_raw_fd().to_string());
         let hand_over = move || {
             // SAFETY: two system calls on a file this closure owns.
