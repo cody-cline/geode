@@ -1,18 +1,19 @@
 //! The management listener: the socket, and the ceilings on it.
 //!
-//! One plain HTTP listener on one port. **No TLS of its own**: it expects to be
-//! reached over a loopback-published port, a reverse proxy, a tunnel or a VPN,
-//! and [`DEFAULT_LISTEN`](super::settings::DEFAULT_LISTEN) is loopback so that
-//! is the shape by default. That is a different decision from
-//! [`crate::share::host`], which faces the open internet and therefore carries
-//! its own certificate; this port is the admin's own, and the thing in front of
-//! it is theirs to choose.
+//! One listener on one port, over TLS with the host's own certificate:
+//! [`Identity::for_host`](crate::share::identity::Identity::for_host), which
+//! nobody but this host holds the key to and the app knows by its fingerprint.
+//! So the token crosses no network in the clear, with nothing for anybody to
+//! set up. An admin whose own proxy does the encrypting turns that off with
+//! `GEODE_PLAIN_HTTP`, and this is then plain HTTP and says so at start.
+//! [`DEFAULT_LISTEN`](super::settings::DEFAULT_LISTEN) is loopback either way:
+//! reaching the network is asked for, never assumed.
 //!
 //! What it serves is [`super::api`]'s. This file is the part below that: the
 //! accept loop, and the ceilings on anything a stranger can make it allocate.
 //! Those are three of `share/host.rs`'s: a cap on connections being served,
-//! checked before anything is spent on one; a deadline on reading request
-//! headers, so an opened socket that says nothing holds a place for only so
+//! checked before anything is spent on one; a deadline on the handshake and on
+//! reading request headers, so an opened socket that says nothing holds a place for only so
 //! long; and, when every place is held, room made for a newcomer by closing a
 //! connection that has not shown the token, so holding them all keeps nobody
 //! out. Two kinds of its ceilings are not here: the ones that need a server's
@@ -28,6 +29,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::TcpListener;
 use tokio::sync::{watch, Notify};
+use tokio_rustls::TlsAcceptor;
 
 use crate::error::{Error, Result};
 use crate::share::host::source_of;
@@ -41,7 +43,8 @@ use super::{api, Host};
 /// purpose. Reaching it does not shut anybody out: see [`Gate::admit`].
 const MAX_CONNECTIONS: usize = 64;
 
-/// How long a connection has to send its request headers.
+/// How long a connection has to finish its TLS handshake, and then to send its
+/// request headers.
 ///
 /// Also the idle limit between requests on a kept-alive connection, which is
 /// what stops an opened socket holding one of the places above for as long as
@@ -151,13 +154,19 @@ pub struct Listener {
 }
 
 impl Listener {
-    pub async fn start(addr: SocketAddr, host: Arc<Host>) -> Result<Self> {
+    /// `tls` is `None` for plain HTTP, behind something that encrypts.
+    pub async fn start(
+        addr: SocketAddr,
+        host: Arc<Host>,
+        tls: Option<Arc<rustls::ServerConfig>>,
+    ) -> Result<Self> {
         let listener = bind(addr).and_then(TcpListener::from_std).map_err(|e| {
             Error::msg(format!(
                 "could not listen on {addr}: {e} — another program may be using that port"
             ))
         })?;
         let local_addr = listener.local_addr()?;
+        let tls = tls.map(TlsAcceptor::from);
 
         let (stop, mut stopped) = watch::channel(false);
         let gate = Arc::new(Gate::default());
@@ -187,6 +196,7 @@ impl Listener {
                 let admitted = Arc::new(admitted);
                 let mut cut = cut.clone();
                 let host = host.clone();
+                let tls = tls.clone();
                 tokio::spawn(async move {
                     let place = admitted.clone();
                     let service = hyper::service::service_fn(move |request| {
@@ -197,14 +207,27 @@ impl Listener {
                             )
                         }
                     });
+                    let mut http = hyper::server::conn::http1::Builder::new();
+                    http.timer(TokioTimer::new()).header_read_timeout(HEADER_TIMEOUT);
                     // `with_upgrades`, because the console route hands its
                     // connection over to a WebSocket; without it the 101 goes
                     // out and the upgrade never completes.
-                    let served = hyper::server::conn::http1::Builder::new()
-                        .timer(TokioTimer::new())
-                        .header_read_timeout(HEADER_TIMEOUT)
-                        .serve_connection(TokioIo::new(tcp), service)
-                        .with_upgrades();
+                    let served = async {
+                        let Some(tls) = tls else {
+                            let _ = http
+                                .serve_connection(TokioIo::new(tcp), service)
+                                .with_upgrades()
+                                .await;
+                            return;
+                        };
+                        let shaken = tokio::time::timeout(HEADER_TIMEOUT, tls.accept(tcp)).await;
+                        if let Ok(Ok(tls)) = shaken {
+                            let _ = http
+                                .serve_connection(TokioIo::new(tls), service)
+                                .with_upgrades()
+                                .await;
+                        }
+                    };
                     // Cut when the host is stopping. Not for the port's sake —
                     // that is freed by the accept loop above ending, which
                     // drops the listening socket — but because without it a
@@ -222,7 +245,7 @@ impl Listener {
                     // worth watching, and they see every chunk saved and every
                     // exit, until the process itself goes.
                     tokio::select! {
-                        _ = served => {}
+                        () = served => {}
                         _ = cut.changed() => {}
                         // Its place was given to a newcomer.
                         _ = admitted.cut.notified() => {}
@@ -321,8 +344,17 @@ pub(super) mod tests {
         ))
     }
 
+    /// Plain HTTP, so that what is asserted is what a plain socket reads. What
+    /// TLS adds is tested where the app is on the other end: see `api`.
     pub async fn started(host: Arc<Host>) -> Listener {
-        Listener::start(SocketAddr::from(([127, 0, 0, 1], 0)), host)
+        started_over(host, None).await
+    }
+
+    pub async fn started_over(
+        host: Arc<Host>,
+        tls: Option<Arc<rustls::ServerConfig>>,
+    ) -> Listener {
+        Listener::start(SocketAddr::from(([127, 0, 0, 1], 0)), host, tls)
             .await
             .expect("loopback, port chosen by the OS")
     }
@@ -413,6 +445,7 @@ pub(super) mod tests {
         let listening = Listener::start(
             SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
             host(&scratch),
+            None,
         )
         .await
         .expect("the IPv6 wildcard, port chosen by the OS");

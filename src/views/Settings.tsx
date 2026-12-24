@@ -25,6 +25,7 @@ import {
 
 import AccountAvatar from "../components/AccountAvatar";
 import AccountsModal from "../components/AccountsModal";
+import Modal from "../components/Modal";
 import { api, errorMessage } from "../lib/api";
 import { rovingKey } from "../lib/rovingFocus";
 import { DEFAULT_SHARE_PORT, parsePort } from "../lib/share";
@@ -835,8 +836,8 @@ function AccountsSettings() {
  *
  * One token per host and no accounts at all, which is `daemon/token.rs`'s
  * decision rather than this panel's: whoever holds a host's token can do
- * everything on it. So the panel says that, says plainly that a plain `http://`
- * address carries the token in the clear, and never shows a token back — not
+ * everything on it. So the panel says that, asks whether a host is the right
+ * one before it is ever sent the token, and never shows a token back — not
  * even a masked one, because what is kept is on disk and what crosses the IPC
  * boundary has no token field at all.
  */
@@ -859,6 +860,8 @@ function HostSettings() {
   const [address, setAddress] = useState("");
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
+  /** The certificate a host showed that nobody vouches for, until answered. */
+  const [unproven, setUnproven] = useState<string | null>(null);
 
   const load = useCallback(
     () =>
@@ -880,10 +883,15 @@ function HostSettings() {
     void load();
   }, [load]);
 
-  async function add() {
+  async function add(at: string) {
     setBusy(true);
     try {
-      setHosts(await api.addRemoteHost(name, address, token));
+      const added = await api.addRemoteHost(name, at, token);
+      if (added.kind === "unproven") {
+        setUnproven(added.fingerprint);
+        return;
+      }
+      setHosts(added.hosts);
       // Cleared the moment it is saved: nothing here ever reads a token back,
       // and a field still holding one is a field that can be read over a
       // shoulder.
@@ -965,7 +973,6 @@ function HostSettings() {
                   {host.name}
                   <span className={styles.accountKind}>
                     {host.address}
-                    {host.plainHttp && " · the token crosses in the clear"}
                   </span>
                 </span>
                 <button
@@ -1024,7 +1031,7 @@ function HostSettings() {
         <div className={styles.inlineRow}>
           <button
             className="btn btn-primary"
-            onClick={() => void add()}
+            onClick={() => void add(address)}
             disabled={busy || !name.trim() || !address.trim() || !token.trim()}
           >
             {busy && <Loader2 size={13} className="spin" />}
@@ -1043,11 +1050,10 @@ function HostSettings() {
             API key, and generate a new one on the host if it ever leaks.
           </p>
           <p>
-            A host serves plain HTTP and expects a tunnel, a VPN or a reverse
-            proxy with TLS in front of it. Over a bare <code>http://</code>{" "}
-            address the token is readable by anything between here and there —
-            so on anything but your own network, put something in front of it
-            and give Geode the <code>https://</code> address instead.
+            Everything between Geode and a host is encrypted. The first time,
+            Geode shows you the host&apos;s fingerprint to check against the one
+            it printed when it started. After that it only ever sends the token
+            to that host.
           </p>
           <p className={styles.calloutNote}>
             Forgetting a host removes nothing but this machine&apos;s note of how
@@ -1055,6 +1061,47 @@ function HostSettings() {
           </p>
         </div>
       </section>
+
+      {unproven && (
+        <Modal
+          title="Is this your host?"
+          onClose={() => setUnproven(null)}
+          width={560}
+          footer={
+            <>
+              <button className="btn" onClick={() => setUnproven(null)}>
+                Cancel
+              </button>
+              <button
+                className="btn btn-primary"
+                // Said after looking, so never by an Enter that was meant for
+                // the form behind this.
+                data-enter="never"
+                onClick={() => {
+                  setUnproven(null);
+                  void add(`${address} ${unproven}`);
+                }}
+              >
+                It is the same, add it
+              </button>
+            </>
+          }
+        >
+          <p>
+            Look at what the host printed when it started. The line about its
+            certificate fingerprint has to end in exactly this:
+          </p>
+          <p className={styles.fingerprint}>{unproven}</p>
+          <p>
+            If it does not, press Cancel. Another machine may be answering in
+            the host&apos;s place, and it would get your token.
+          </p>
+          <p className="hint">
+            To have Geode compare them for you, press Cancel and paste the
+            host&apos;s fingerprint after the address.
+          </p>
+        </Modal>
+      )}
     </div>
   );
 }

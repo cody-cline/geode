@@ -33,10 +33,10 @@
 
 /// The variables stripped from every child.
 ///
-/// `GEODE_LISTEN` and `GEODE_MAX_HEAP_MB` are not secrets, and go for a
-/// different reason: they say where the management API is and how it is
-/// configured, which is the other half of what a mod would otherwise have to
-/// guess. `GEODE_HOME` stays — a server's own working directory is already
+/// `GEODE_LISTEN`, `GEODE_PLAIN_HTTP` and `GEODE_MAX_HEAP_MB` are not secrets,
+/// and go for a different reason: they say where the management API is and how
+/// it is configured, which is the other half of what a mod would otherwise have
+/// to guess. `GEODE_HOME` stays — a server's own working directory is already
 /// inside it, so there is nothing left to withhold.
 ///
 /// `GEODE_TOKEN_FILE` is a third reason again. A path is not itself a secret,
@@ -47,10 +47,11 @@
 /// of what moving the token out of the environment took away. It is the name
 /// of where the credential is, which is worth no more to a mod than the
 /// credential and no less.
-pub const GEODES_OWN: [&str; 6] = [
+pub const GEODES_OWN: [&str; 7] = [
     "GEODE_TOKEN",
     "GEODE_TOKEN_FILE",
     "GEODE_LISTEN",
+    "GEODE_PLAIN_HTTP",
     "GEODE_MAX_HEAP_MB",
     "GEODE_CURSEFORGE_KEY",
     "GEODE_CLIENT_ID",

@@ -5,11 +5,15 @@
 //! process would find them. Offline, and part of a normal `cargo test`.
 #![cfg(target_os = "linux")]
 
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
+
+use geode_lib::paths::Paths;
+use geode_lib::remote::{self, Added, Hosts};
+use geode_lib::share::link::Pin;
+use geode_lib::share::trust::{Trust, TrustedClient};
 
 const TOKEN: &str = "a-token-that-is-long-enough-to-be-one-0123456789";
 
@@ -17,6 +21,8 @@ const TOKEN: &str = "a-token-that-is-long-enough-to-be-one-0123456789";
 struct Host {
     outside: Child,
     port: u16,
+    /// The certificate it said it has, or `None` when it encrypts nothing.
+    pin: Option<Pin>,
     root: PathBuf,
 }
 
@@ -35,6 +41,10 @@ fn until(what: &str, is_so: impl Fn() -> bool) {
         assert!(waiting.elapsed() < Duration::from_secs(20), "{what}");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+fn waited_for<T>(work: impl std::future::Future<Output = T>) -> T {
+    tokio::runtime::Runtime::new().unwrap().block_on(work)
 }
 
 fn is_free(port: u16) -> bool {
@@ -66,10 +76,14 @@ impl Host {
             .stdin(Stdio::null())
             .stdout(std::fs::File::create(root.join("said")).unwrap());
         change(&mut command);
-        let mut host = Self { outside: command.spawn().unwrap(), port: 0, root };
+        let mut host = Self { outside: command.spawn().unwrap(), port: 0, pin: None, root };
         let port = |said: String| said.split("listening on 127.0.0.1:").nth(1)?.split(',').next()?.parse().ok();
         until("the host never listened", || port(host.said()).is_some());
         host.port = port(host.said()).unwrap();
+        let pin = |said: String| Pin::from_hex(said.split("about this host: ").nth(1)?.get(..64)?);
+        let plain = |said: String| said.contains("encrypts nothing");
+        until("it never said who it is", || pin(host.said()).is_some() || plain(host.said()));
+        host.pin = pin(host.said());
         host
     }
 
@@ -77,16 +91,18 @@ impl Host {
         std::fs::read_to_string(self.root.join("said")).unwrap()
     }
 
+    fn address(&self) -> String {
+        format!("127.0.0.1:{}", self.port)
+    }
+
+    /// Asked over TLS, and only of the certificate it said it has.
     fn get(&self, path: &str) -> String {
-        let mut to = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
-        write!(
-            to,
-            "GET {path} HTTP/1.1\r\nHost: h\r\nAuthorization: Bearer {TOKEN}\r\nConnection: close\r\n\r\n"
-        )
-        .unwrap();
-        let mut answer = String::new();
-        to.read_to_string(&mut answer).unwrap();
-        answer
+        let trust = Trust::Pinned(self.pin.expect("a host that encrypts"));
+        let url = format!("https://{}{path}", self.address());
+        waited_for(async {
+            let client = TrustedClient::new(trust).unwrap().client;
+            client.get(url).bearer_auth(TOKEN).send().await.unwrap().text().await.unwrap()
+        })
     }
 
     /// Ask it to stop the way a system or a container does.
@@ -223,6 +239,81 @@ fn a_host_in_the_apps_own_folder_says_so() {
         assert_eq!(host.said().contains("Set GEODE_HOME"), warns, "{}", host.said());
         host.stops_when_asked();
     }
+}
+
+/// What a person does in the app, against a host that is really running: it is
+/// added by the fingerprint it printed, and is the same host after a restart
+/// and another one after its folder has gone.
+#[test]
+fn the_app_adds_a_host_by_the_fingerprint_it_printed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = Host::folder("tls");
+    let app = Paths { root: root.join("app") };
+    let add = |address: String| {
+        waited_for(remote::add(&app, "the cupboard".into(), address, TOKEN.into()))
+    };
+    let listed = || {
+        waited_for(async { remote::servers(&Hosts::load(&app).await.unwrap().hosts[0]).await })
+    };
+
+    // The same port each time, because the address is what a host is known by.
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let start = || {
+        // A folder for what each says, since the end of one takes its own away.
+        let kept = root.join("runs").join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&kept).unwrap();
+        Host::start(kept, |command| {
+            command
+                .env("GEODE_HOME", root.join("home"))
+                .env("GEODE_TOKEN_FILE", root.join("token"))
+                .env("GEODE_LISTEN", format!("127.0.0.1:{port}"));
+        })
+    };
+
+    let mut host = start();
+    let pin = host.pin.unwrap();
+    assert!(!host.said().contains(TOKEN));
+    let key = root.join("home/host/identity.key");
+    assert_eq!(std::fs::metadata(key).unwrap().permissions().mode() & 0o777, 0o600);
+
+    match add(host.address()).unwrap() {
+        Added::Unproven { fingerprint } => assert_eq!(fingerprint, pin),
+        Added::Saved { .. } => panic!("nobody was asked about it"),
+    }
+    let added = add(format!("{} {}", host.address(), pin.to_hex())).unwrap();
+    assert!(matches!(added, Added::Saved { .. }));
+    assert!(listed().unwrap().is_empty());
+    host.stops_when_asked();
+    drop(host);
+
+    let host = start();
+    assert_eq!(host.pin, Some(pin), "a restart made it another host");
+    assert!(listed().unwrap().is_empty());
+    drop(host);
+
+    std::fs::remove_dir_all(root.join("home/host")).unwrap();
+    let host = start();
+    assert_ne!(host.pin, Some(pin));
+    let refused = listed().expect_err("it is not the host that was added").to_string();
+    assert!(refused.contains("not sent the token"), "{refused}");
+    drop(host);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// For somebody whose own proxy does the encrypting.
+#[test]
+fn a_host_told_to_serve_plain_http_does_and_says_so() {
+    let mut host = Host::start(Host::folder("plain"), |command| {
+        command.env("GEODE_PLAIN_HTTP", "1");
+    });
+    assert_eq!(host.pin, None);
+    let health = waited_for(async {
+        reqwest::get(format!("http://{}/health", host.address())).await.unwrap().text().await
+    });
+    assert!(health.unwrap().contains(r#"{"ok":true}"#));
+    assert!(!host.root.join("home/host").exists());
+    host.stops_when_asked();
 }
 
 #[test]

@@ -11,6 +11,8 @@
 //! GEODE_TOKEN         that secret itself. One of these two is required, and
 //!                     setting both is refused — see [`read_token`].
 //! GEODE_LISTEN        address:port for the management API. 127.0.0.1:8765.
+//! GEODE_PLAIN_HTTP    1 to serve it unencrypted, for a proxy of your own that
+//!                     does the encrypting. Unset means TLS.
 //! GEODE_MAX_HEAP_MB   ceiling on one server's heap. Unset means no ceiling.
 //! GEODE_HOME          where everything lives. Read by `paths.rs`, not here.
 //! ```
@@ -23,9 +25,9 @@ use super::token::{Token, MIN_LENGTH};
 
 /// Where the management API listens when nothing says otherwise.
 ///
-/// Loopback, not `0.0.0.0`: this listener has no TLS of its own, and a default
-/// that reaches the network is a default that puts somebody's worlds on the
-/// internet because they did not read far enough. The container image sets
+/// Loopback, not `0.0.0.0`: what crosses the network is encrypted, but a default
+/// that reaches it is a default that puts somebody's worlds on the internet
+/// because they did not read far enough. The container image sets
 /// `GEODE_LISTEN=0.0.0.0:8765` for itself, where the only way in is a port the
 /// person running it chose to publish.
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:8765";
@@ -34,6 +36,9 @@ pub const DEFAULT_LISTEN: &str = "127.0.0.1:8765";
 pub struct Settings {
     pub token: Token,
     pub listen: SocketAddr,
+    /// Whether to serve plain HTTP, because something in front of this host
+    /// encrypts what reaches it.
+    pub plain_http: bool,
     /// The most heap any one server may be started with, if the admin set a
     /// ceiling. `None` means a server is started with whatever it asks for,
     /// which is what the desktop app does.
@@ -76,6 +81,23 @@ impl Settings {
             ))
         })?;
 
+        let plain_http = match get("GEODE_PLAIN_HTTP").unwrap_or_default().trim() {
+            "" | "0" | "false" => false,
+            "1" | "true" => {
+                warnings.push(
+                    "GEODE_PLAIN_HTTP is on, so this host encrypts nothing itself, the token \
+                     included. Let only your own proxy reach its port."
+                        .into(),
+                );
+                true
+            }
+            other => {
+                return Err(Error::msg(format!(
+                    "GEODE_PLAIN_HTTP is {other:?}. Set it to 1 to serve plain HTTP behind a proxy of your own, or leave it out."
+                )))
+            }
+        };
+
         let max_heap_mb = match get("GEODE_MAX_HEAP_MB").map(|raw| raw.trim().to_string()) {
             None => None,
             Some(raw) if raw.is_empty() => None,
@@ -89,6 +111,7 @@ impl Settings {
         Ok(Self {
             token,
             listen,
+            plain_http,
             max_heap_mb,
             warnings,
         })
@@ -439,7 +462,7 @@ mod tests {
         assert!(quiet.warnings.is_empty(), "{:?}", quiet.warnings);
     }
 
-    /// The default must not reach the network: this listener has no TLS.
+    /// Reaching the network is for whoever runs the host to ask for.
     #[test]
     fn it_listens_on_loopback_unless_told_otherwise() {
         let settings = Settings::read(vars(&[("GEODE_TOKEN", GOOD)])).unwrap();
@@ -450,6 +473,28 @@ mod tests {
             Settings::read(vars(&[("GEODE_TOKEN", GOOD), ("GEODE_LISTEN", "0.0.0.0:8765")]))
                 .unwrap();
         assert_eq!(container.listen.to_string(), "0.0.0.0:8765");
+    }
+
+    /// Encrypted unless somebody plainly said not to, and then it says so.
+    #[test]
+    fn it_encrypts_unless_told_otherwise() {
+        for off in ["", " ", "0", "false"] {
+            let settings =
+                Settings::read(vars(&[("GEODE_TOKEN", GOOD), ("GEODE_PLAIN_HTTP", off)])).unwrap();
+            assert!(!settings.plain_http, "{off:?}");
+            assert!(settings.warnings.is_empty(), "{:?}", settings.warnings);
+        }
+        assert!(!Settings::read(vars(&[("GEODE_TOKEN", GOOD)])).unwrap().plain_http);
+
+        for on in ["1", "true"] {
+            let settings =
+                Settings::read(vars(&[("GEODE_TOKEN", GOOD), ("GEODE_PLAIN_HTTP", on)])).unwrap();
+            assert!(settings.plain_http, "{on:?}");
+            assert!(settings.warnings.join(" ").contains("encrypts nothing"), "{on:?}");
+        }
+        let refused = Settings::read(vars(&[("GEODE_TOKEN", GOOD), ("GEODE_PLAIN_HTTP", "maybe")]))
+            .expect_err("neither one nor the other");
+        assert!(refused.to_string().contains("GEODE_PLAIN_HTTP"), "{refused}");
     }
 
     /// Mistyping the address must not quietly land on the default, which would

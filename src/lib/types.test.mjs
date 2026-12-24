@@ -104,9 +104,8 @@ test("the JVM default the Reset button restores is the one Rust ships", async ()
   );
 });
 
-// Three more fields where `undefined` reads as good news: a certificate that
-// has not changed, a token that does not travel in the clear, an account that
-// does not need signing in again. Each one takes a warning off the screen and
+// Two more fields where `undefined` reads as good news: a certificate that has
+// not changed, and an account that does not need signing in again. Each one takes a warning off the screen and
 // leaves what it warned about still on offer.
 //
 // `tsc` holds the TypeScript half, since each is read off a typed object. What
@@ -115,7 +114,6 @@ test("the JVM default the Reset button restores is the one Rust ships", async ()
 // that comes out as the one `types.ts` declares.
 for (const [file, struct, field, mirror] of [
   ["share/join.rs", "ExistingInstance", "certificate_changed", "ExistingInstance"],
-  ["remote.rs", "HostView", "plain_http", "RemoteHost"],
   ["auth/store.rs", "AccountView", "needs_reauth", "Account"],
 ]) {
   test(`${struct}.${field} is sent under the name the screens read`, async () => {

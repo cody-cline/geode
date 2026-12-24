@@ -1149,7 +1149,8 @@ mod tests {
     use crate::server::ServerKind;
     use std::collections::HashSet;
 
-    use super::super::serve::tests::{body_of, get, host, signed, started, TOKEN};
+    use super::super::serve::tests::{body_of, get, host, signed, started, started_over, TOKEN};
+    use crate::share::identity::Identity;
 
     /// One route of each shape, including the ones that would change or delete
     /// something. Written out rather than derived from the router, because the
@@ -2074,7 +2075,7 @@ mod tests {
         listening.stop().await;
     }
 
-    /// The whole feature, over a real socket: a server pushed from one machine
+    /// The whole feature, over a real socket and TLS: a server pushed from one machine
     /// to a host, and then brought back onto a third that has never seen it.
     ///
     /// Here rather than beside `remote`'s own tests because this is the only
@@ -2094,8 +2095,7 @@ mod tests {
         .await
         .unwrap();
 
-        let listening = started(host(&there)).await;
-        let cupboard = a_host(listening.local_addr);
+        let (_, listening, cupboard) = encrypted(&there).await;
 
         let arrived = crate::remote::push(
             &here.paths,
@@ -2391,9 +2391,8 @@ mod tests {
         listening.stop().await;
     }
 
-    /// `https://` pointed straight at `geoded`, which serves plain HTTP. An
-    /// easy way to get the address wrong, since the app asks for an `https://`
-    /// one — and not a port that is shut, which is what it was reported as.
+    /// A host told to serve plain HTTP, reached past the proxy that was to
+    /// encrypt it. Not a port that is shut, which is what it was reported as.
     ///
     /// Here rather than beside `remote`'s own tests because what it turns on
     /// is what this listener really says to a TLS handshake.
@@ -2405,7 +2404,7 @@ mod tests {
         cupboard.address = cupboard.address.replace("http://", "https://");
 
         let refused = crate::remote::servers(&cupboard).await.expect_err("not TLS").to_string();
-        assert!(refused.contains("not in https"), "{refused}");
+        assert!(refused.contains("without encryption"), "{refused}");
         assert!(!refused.contains("port is open"), "{refused}");
 
         listening.stop().await;
@@ -2418,6 +2417,103 @@ mod tests {
             name: "the cupboard".into(),
             address: format!("http://{addr}"),
             token: TOKEN.into(),
+            pin: None,
         }
+    }
+
+    /// A host over TLS as `geoded` serves it, and as the app would hold it.
+    async fn encrypted(scratch: &Scratch) -> (Arc<Host>, serve::Listener, crate::remote::Host) {
+        let identity = Identity::for_host(&scratch.paths).await.unwrap();
+        let host = host(scratch);
+        let listening = started_over(host.clone(), Some(identity.server_config().unwrap())).await;
+        let held = crate::remote::Host {
+            address: format!("https://{}", listening.local_addr),
+            pin: Some(identity.pin()),
+            ..a_host(listening.local_addr)
+        };
+        (host, listening, held)
+    }
+
+    /// The console goes over the same TLS as the rest, both ways and past the
+    /// handover from HTTP.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_console_is_watched_over_tls() {
+        use futures::StreamExt;
+        use hyper::header::*;
+        use tokio_tungstenite::tungstenite::protocol::Role;
+
+        let scratch = Scratch::new("daemon-tls-console");
+        let server = with_a_server(&scratch).await;
+        let (host, listening, cupboard) = encrypted(&scratch).await;
+
+        let answer = crate::remote::client(&cupboard)
+            .unwrap()
+            .get(format!("{}/v1/servers/{}/console", cupboard.address, server.id))
+            .bearer_auth(TOKEN)
+            .header(CONNECTION, "Upgrade")
+            .header(UPGRADE, "websocket")
+            .header(SEC_WEBSOCKET_KEY, "dGhlIHNhbXBsZSBub25jZQ==")
+            .header(SEC_WEBSOCKET_VERSION, "13")
+            .send()
+            .await
+            .expect("the certificate it was added with");
+        assert_eq!(answer.status(), StatusCode::SWITCHING_PROTOCOLS);
+        let socket = answer.upgrade().await.unwrap();
+        let mut console =
+            tokio_tungstenite::WebSocketStream::from_raw_socket(socket, Role::Client, None).await;
+
+        // Said until it is heard, since the socket starts to listen a moment
+        // after it is handed over.
+        let heard = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let line = serde_json::json!({ "serverId": server.id, "line": "Done (8.2s)" });
+                host.sink.emit("geode://server-log", line);
+                let wait = std::time::Duration::from_millis(50);
+                if let Ok(message) = tokio::time::timeout(wait, console.next()).await {
+                    return message.expect("still open").expect("a line");
+                }
+            }
+        })
+        .await
+        .expect("nothing was heard");
+        assert!(heard.to_text().unwrap().contains("Done (8.2s)"), "{heard:?}");
+
+        listening.stop().await;
+    }
+
+    /// `GEODE_PLAIN_HTTP`, and somebody's own proxy with a certificate of its
+    /// own in front of it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_host_behind_somebodys_own_proxy_is_added_and_asked() {
+        let there = Scratch::new("daemon-proxied");
+        let proxys = Scratch::new("daemon-proxy");
+        let here = Scratch::new("daemon-proxied-from");
+        let server = with_a_server(&there).await;
+        let listening = started(host(&there)).await;
+        let behind = listening.local_addr;
+
+        let identity = Identity::for_host(&proxys.paths).await.unwrap();
+        let tls = tokio_rustls::TlsAcceptor::from(identity.server_config().unwrap());
+        let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = proxy.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((client, _)) = proxy.accept().await {
+                let Ok(mut client) = tls.accept(client).await else { continue };
+                let mut host = tokio::net::TcpStream::connect(behind).await.unwrap();
+                tokio::spawn(async move {
+                    let _ = tokio::io::copy_bidirectional(&mut client, &mut host).await;
+                });
+            }
+        });
+
+        let said = format!("{address} {}", identity.pin().to_hex());
+        crate::remote::add(&here.paths, "the cupboard".into(), said, TOKEN.into())
+            .await
+            .expect("the proxy's own certificate");
+        let hosts = crate::remote::Hosts::load(&here.paths).await.unwrap();
+        let listed = crate::remote::servers(&hosts.hosts[0]).await.unwrap();
+        assert_eq!(listed[0].id, server.id);
+
+        listening.stop().await;
     }
 }

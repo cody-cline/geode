@@ -40,6 +40,11 @@ impl Paths {
     pub fn share_dir(&self) -> PathBuf {
         self.root.join("share")
     }
+    /// `geoded`'s identity: the certificate the app accepts it by. Not the one
+    /// above, which is shown to strangers.
+    pub fn host_dir(&self) -> PathBuf {
+        self.root.join("host")
+    }
     pub fn accounts_file(&self) -> PathBuf {
         self.root.join("accounts.json")
     }

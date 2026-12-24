@@ -9,10 +9,15 @@
 //! Generated once and kept. Regenerating it would invalidate every link ever
 //! handed out, which is why it lives beside the rest of Geode's data rather
 //! than being derived from anything that might change.
+//!
+//! `geoded` has one of its own ([`Identity::for_host`]), made and kept the same
+//! way, for the port its admin manages it over. Never this one: sharing answers
+//! strangers, and the machine they reach should have nothing to do with the one
+//! that takes the admin's token.
 
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use rustls::crypto::ring::sign::any_ecdsa_type;
@@ -45,8 +50,24 @@ const CERT_NAME: &str = "geode-share.invalid";
 /// the faster one had half-written instead of simply reading them.
 static CREATING: Mutex<()> = Mutex::new(());
 
+/// Which identity a message is about, and what losing it would do.
+#[derive(Clone, Copy)]
+struct Whose {
+    name: &'static str,
+    lost: &'static str,
+}
+
+const SHARING: Whose = Whose {
+    name: "sharing",
+    lost: "stop every link already handed out from working",
+};
+const HOST: Whose = Whose {
+    name: "host",
+    lost: "make every Geode that uses this host refuse it until it is added again",
+};
+
 /// A certificate and its private key, loaded from or written to
-/// [`Paths::share_dir`].
+/// [`Paths::share_dir`], or [`Paths::host_dir`] for a host's.
 pub struct Identity {
     /// DER-encoded, self-signed.
     pub cert_der: Vec<u8>,
@@ -64,10 +85,18 @@ impl Identity {
     /// replaced — replacing it would break every link out there without saying
     /// why.
     pub async fn load_or_create(paths: &Paths) -> Result<Self> {
-        let dir = paths.share_dir();
-        tokio::task::spawn_blocking(move || load_or_create_in(&dir))
+        Self::kept_in(paths.share_dir(), SHARING).await
+    }
+
+    /// The same for `geoded`'s management port, in `host/`.
+    pub async fn for_host(paths: &Paths) -> Result<Self> {
+        Self::kept_in(paths.host_dir(), HOST).await
+    }
+
+    async fn kept_in(dir: PathBuf, whose: Whose) -> Result<Self> {
+        tokio::task::spawn_blocking(move || load_or_create_in(&dir, whose))
             .await
-            .map_err(|e| Error::msg(format!("loading the sharing certificate panicked: {e}")))?
+            .map_err(|e| Error::msg(format!("loading the {} certificate panicked: {e}", whose.name)))?
     }
 
     /// What goes in a link: SHA-256 over the certificate's DER bytes.
@@ -89,7 +118,7 @@ impl Identity {
     pub fn server_config(&self) -> Result<Arc<rustls::ServerConfig>> {
         self.rustls_server_config()
             .map(Arc::new)
-            .map_err(|e| Error::msg(format!("the sharing certificate cannot be used: {e}")))
+            .map_err(|e| Error::msg(format!("the certificate cannot be used: {e}")))
     }
 
     /// Building the configuration is also the check that the files are sound:
@@ -107,7 +136,7 @@ impl Identity {
     }
 }
 
-fn load_or_create_in(dir: &Path) -> Result<Identity> {
+fn load_or_create_in(dir: &Path, whose: Whose) -> Result<Identity> {
     let _creating = CREATING.lock().unwrap_or_else(|p| p.into_inner());
     let cert_path = dir.join(CERT_FILE);
     let key_path = dir.join(KEY_FILE);
@@ -117,10 +146,11 @@ fn load_or_create_in(dir: &Path) -> Result<Identity> {
             let identity = Identity { cert_der, key_der };
             identity.rustls_server_config().map_err(|e| {
                 Error::msg(format!(
-                    "this machine's sharing certificate in {} cannot be read ({e}). It has been \
-                     left as it is, because a new one would stop every link already handed out \
-                     from working.",
-                    dir.display()
+                    "this machine's {} certificate in {} cannot be read ({e}). It has been \
+                     left as it is, because a new one would {}.",
+                    whose.name,
+                    dir.display(),
+                    whose.lost
                 ))
             })?;
             Ok(identity)
@@ -129,15 +159,15 @@ fn load_or_create_in(dir: &Path) -> Result<Identity> {
         // Half an identity is not one to quietly finish: a lone key is still
         // the machine's secret, and a lone certificate is what every link out
         // there names. Either way the person who can fix it needs to know.
-        (Some(_), None) => Err(half_missing(&key_path, &cert_path)),
-        (None, Some(_)) => Err(half_missing(&cert_path, &key_path)),
+        (Some(_), None) => Err(half_missing(&key_path, &cert_path, whose)),
+        (None, Some(_)) => Err(half_missing(&cert_path, &key_path, whose)),
     }
 }
 
 fn create(dir: &Path, cert_path: &Path, key_path: &Path) -> Result<Identity> {
     let rcgen::CertifiedKey { cert, signing_key } =
         rcgen::generate_simple_self_signed(vec![CERT_NAME.to_string()])
-            .map_err(|e| Error::msg(format!("could not generate a sharing certificate: {e}")))?;
+            .map_err(|e| Error::msg(format!("could not generate a certificate: {e}")))?;
     let identity = Identity {
         cert_der: cert.der().to_vec(),
         key_der: signing_key.serialize_der(),
@@ -198,13 +228,14 @@ fn read_if_present(path: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 
-fn half_missing(missing: &Path, remaining: &Path) -> Error {
+fn half_missing(missing: &Path, remaining: &Path, whose: Whose) -> Error {
     Error::msg(format!(
-        "{} is missing from this machine's sharing identity. Restore it from a backup, or \
-         delete {} as well to make a new identity — which stops every link already handed out \
-         from working.",
+        "{} is missing from this machine's {} identity. Restore it from a backup, or \
+         delete {} as well to make a new identity, which would {}.",
         missing.display(),
-        remaining.display()
+        whose.name,
+        remaining.display(),
+        whose.lost
     ))
 }
 
@@ -245,6 +276,19 @@ mod tests {
         let stored = std::fs::read(paths.share_dir().join(CERT_FILE)).unwrap();
         assert_eq!(first.pin().0, <[u8; 32]>::from(Sha256::digest(&stored)));
         second.server_config().expect("a reloaded identity serves");
+    }
+
+    /// Strangers are answered with one, and the admin's token goes to the
+    /// other. In the folder the app uses too, they are both there.
+    #[tokio::test]
+    async fn a_host_and_a_sharer_in_one_folder_are_two_machines() {
+        let temp = Scratch::new("identity-host");
+        let sharing = Identity::load_or_create(&temp.paths).await.unwrap();
+        let host = Identity::for_host(&temp.paths).await.unwrap();
+
+        assert_ne!(sharing.pin(), host.pin());
+        assert_ne!(sharing.key_der, host.key_der);
+        assert_eq!(host.pin(), Identity::for_host(&temp.paths).await.unwrap().pin());
     }
 
     /// Whatever has happened to the files, a damaged identity is reported and
@@ -300,12 +344,12 @@ mod tests {
         let temp = Scratch::new("identity-mode");
         crate::paths::insist_others_could_read_a_plain_file(&temp.paths.share_dir());
         Identity::load_or_create(&temp.paths).await.unwrap();
+        Identity::for_host(&temp.paths).await.unwrap();
 
-        let mode = std::fs::metadata(temp.paths.share_dir().join(KEY_FILE))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
+        for dir in [temp.paths.share_dir(), temp.paths.host_dir()] {
+            let mode = std::fs::metadata(dir.join(KEY_FILE)).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "{}", dir.display());
+        }
     }
 
     /// The same for Windows, where the key's access list is asked for as the
@@ -316,8 +360,10 @@ mod tests {
     async fn the_key_carries_an_owner_only_access_list() {
         let temp = Scratch::new("identity-acl");
         Identity::load_or_create(&temp.paths).await.unwrap();
+        Identity::for_host(&temp.paths).await.unwrap();
 
         crate::auth::store::winacl::assert_owner_only(&temp.paths.share_dir().join(KEY_FILE));
+        crate::auth::store::winacl::assert_owner_only(&temp.paths.host_dir().join(KEY_FILE));
     }
 
     /// The first share on a machine can ask for the identity from two places

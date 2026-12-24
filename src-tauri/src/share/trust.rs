@@ -73,12 +73,7 @@ impl TrustedClient {
     /// `builder_with_provider(ring)`, never `builder()`, and passed through
     /// `use_preconfigured_tls` — see the note in Cargo.toml about providers.
     pub fn new(trust: Trust) -> Result<Self> {
-        let seen = Arc::new(Mutex::new(None));
-        // `Domain` is https-only too: the address is already `https://`, and
-        // this is what stops a redirect from walking it back to plain HTTP,
-        // where no certificate is checked at all.
-        //
-        // And nothing is decompressed, in any mode. A sharing machine never
+        // Nothing is decompressed, in any mode. A sharing machine never
         // compresses what it sends, and with these off no request offers to
         // accept it, so nothing in front of the machine has reason to either.
         // A compressed reply is a megabyte meant to inflate to gigabytes, and
@@ -89,11 +84,21 @@ impl TrustedClient {
             .user_agent(USER_AGENT)
             .connect_timeout(CONNECT_TIMEOUT)
             .read_timeout(READ_TIMEOUT)
-            .https_only(true)
             .no_gzip()
             .no_brotli()
             .no_deflate()
             .no_zstd();
+        Self::over(builder, trust)
+    }
+
+    /// The same trust for a client with other timeouts and rules, which is
+    /// what [`crate::remote`] needs of it.
+    pub(crate) fn over(builder: reqwest::ClientBuilder, trust: Trust) -> Result<Self> {
+        let seen = Arc::new(Mutex::new(None));
+        // `Domain` is https-only too: the address is already `https://`, and
+        // this is what stops a redirect from walking it back to plain HTTP,
+        // where no certificate is checked at all.
+        let builder = builder.https_only(true);
         let builder = match trust {
             Trust::Pinned(pin) => builder.use_preconfigured_tls(machine_tls(Some(pin), &seen)?),
             Trust::FirstUse => builder.use_preconfigured_tls(machine_tls(None, &seen)?),

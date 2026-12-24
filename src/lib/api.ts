@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   Account,
+  AddedHost,
   AppInfo,
   BackupInfo,
   BuildReport,
@@ -774,9 +775,12 @@ export const api = {
   // host. Both directions are cancelled with
   // cancelTask(`server-transfer:${serverId}`).
   remoteHosts: () => invoke<RemoteHost[]>("remote_hosts"),
-  /** Remembers the host and its token; an address already listed is replaced. */
+  /**
+   * Remembers the host and its token; an address already listed is replaced. The
+   * address may have the host's fingerprint after it. The token is not sent.
+   */
   addRemoteHost: (name: string, address: string, token: string) =>
-    invoke<RemoteHost[]>("add_remote_host", { name, address, token }),
+    invoke<AddedHost>("add_remote_host", { name, address, token }),
   /** Forgets how to reach a host. Nothing on it is touched. */
   forgetRemoteHost: (id: string) => invoke<RemoteHost[]>("forget_remote_host", { id }),
   remoteHostServers: (host: string) =>

@@ -15,15 +15,12 @@
 //!
 //! Reads [`Settings`] from the environment, prepares `GEODE_HOME`, runs the
 //! scheduled tasks every server has, serves [`api`]'s routes and [`console`]'s
-//! sockets through [`serve`]'s listener, and on SIGTERM stops every running
+//! sockets through [`serve`]'s listener, over TLS with a certificate it makes
+//! for itself and whose fingerprint it says at start, and on SIGTERM stops every running
 //! server the way the app stops one before exiting ([`shutdown`]).
 //!
 //! # What it does not do
 //!
-//! * **No TLS of its own.** The management port is plain HTTP and expects a
-//!   loopback publish, a reverse proxy, a tunnel or a VPN in front of it. See
-//!   [`serve`], which says why that is a different answer from
-//!   [`crate::share::host`]'s.
 //! * **No users.** One token, held by whoever administers the host. There are
 //!   no accounts, no roles and no audit of who did what; a person you give the
 //!   token to can do everything.
@@ -74,6 +71,7 @@ use tokio::sync::Semaphore;
 use crate::error::{Context, Result};
 use crate::events::EventSink;
 use crate::paths::Paths;
+use crate::share::identity::Identity;
 use crate::state::AppState;
 
 pub use console::Console;
@@ -238,7 +236,12 @@ pub async fn run(unlocked: Option<String>) -> Result<()> {
         host.state.servers.clone(),
     ));
 
-    let listener = serve::Listener::start(settings.listen, host.clone()).await?;
+    let identity = match settings.plain_http {
+        true => None,
+        false => Some(Identity::for_host(&paths).await?),
+    };
+    let tls = identity.as_ref().map(Identity::server_config).transpose()?;
+    let listener = serve::Listener::start(settings.listen, host.clone(), tls).await?;
     notice(
         &host.sink,
         format!(
@@ -247,6 +250,16 @@ pub async fn run(unlocked: Option<String>) -> Result<()> {
             paths.root.display()
         ),
     );
+    // Last on its line, so it can be picked up with a double click.
+    if let Some(identity) = &identity {
+        notice(
+            &host.sink,
+            format!(
+                "certificate fingerprint, to check when Geode asks about this host: {}",
+                identity.pin().to_hex()
+            ),
+        );
+    }
 
     // After the listener, so a server that takes a while to come up does not
     // hold off the route that would let somebody ask what is going on.

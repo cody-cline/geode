@@ -10,17 +10,23 @@
 //!
 //! # The address, and what crosses it
 //!
-//! `geoded` serves plain HTTP and expects a loopback publish, a reverse proxy,
-//! a tunnel or a VPN in front of it (`daemon/serve.rs` says why that is a
-//! different answer from the pack listener's). So an address typed here without
-//! a scheme is assumed to be `http://`, and the UI says plainly what that
-//! means: over plain HTTP the token crosses the network in the clear, and the
-//! thing in front of the host is the admin's to choose. An `https://` address
-//! is taken at its word and verified against the public certificate
-//! authorities, by the list of them built into Geode. This machine's own list
-//! is not consulted, so a certificate from an authority the admin runs is
-//! refused even where a browser accepts it — [`unreachable`] says that, rather
-//! than leaving a refused certificate looking like a port that is shut.
+//! Everything goes over TLS, so an address typed here without a scheme is
+//! `https://`, and who is on the other end is settled when a host is added,
+//! before it has been sent anything ([`add`]):
+//!
+//! * A public certificate authority vouches for it, by the list of them built
+//!   into Geode. That is a proxy with a certificate of its own, which it
+//!   renews, so what is held to from then on is the authority and not the one
+//!   certificate.
+//! * Otherwise it is `geoded` itself, with a certificate it made. The person
+//!   compares its fingerprint with the one the host printed when it started,
+//!   or pastes that after the address and Geode compares it. From then on that
+//!   certificate is the only one accepted, by the same check a shared pack's
+//!   link gets ([`crate::share::trust`]).
+//!
+//! `http://` is for this same computer only, which is what the near end of an
+//! SSH tunnel looks like. To anywhere else it would carry the token in the
+//! clear, so [`base`] refuses it.
 //!
 //! # The token
 //!
@@ -39,6 +45,8 @@ use crate::net::Progress;
 use crate::paths::Paths;
 use crate::server::transfer::{self, Arrived, Measure, Mode};
 use crate::server::ServerKind;
+use crate::share::link::Pin;
+use crate::share::trust::{Trust, TrustedClient};
 
 /// How long a management request may take to reach a host, and how long it may
 /// go quiet mid-answer before Geode gives up on it.
@@ -57,8 +65,8 @@ const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 /// is a few hundred bytes of it: this is room for a hundred servers of five
 /// hundred mods. It is here because nothing else bounds an answer. There is no
 /// deadline on one, for the reason above, and what arrives may be compressed,
-/// so a few megabytes from a host — or from anything on the way to one over
-/// plain HTTP — could be gigabytes by the time they were read.
+/// so a few megabytes from a host could be gigabytes by the time they were
+/// read.
 ///
 /// A server on its way here is not held to this, because it is not held at
 /// all: it goes to the disk as it lands, against
@@ -79,6 +87,11 @@ pub struct Host {
     /// a path onto it without thinking about it again.
     pub address: String,
     pub token: String,
+    /// The one certificate accepted from it. `None` when public certificate
+    /// authorities vouch for whatever it shows, or for this same computer over
+    /// `http://`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<Pin>,
 }
 
 /// A host as the frontend sees it: everything but the token.
@@ -88,9 +101,6 @@ pub struct HostView {
     pub id: String,
     pub name: String,
     pub address: String,
-    /// Whether the token travels in the clear to reach it, so the UI can say
-    /// so where the admin is deciding rather than in documentation.
-    pub plain_http: bool,
 }
 
 impl Host {
@@ -99,7 +109,6 @@ impl Host {
             id: self.id.clone(),
             name: self.name.clone(),
             address: self.address.clone(),
-            plain_http: self.address.starts_with("http://"),
         }
     }
 }
@@ -141,13 +150,28 @@ impl Hosts {
     }
 }
 
+/// What came of adding a host.
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Added {
+    Saved { hosts: Vec<HostView> },
+    /// Nothing was saved. Nobody vouches for the certificate it showed, so the
+    /// person has to say it is the right one, which they do by adding the host
+    /// again with this after its address.
+    Unproven { fingerprint: Pin },
+}
+
 /// Remember a host, with the token it answers to.
-pub async fn add(paths: &Paths, name: String, address: String, token: String) -> Result<Vec<HostView>> {
+///
+/// It has to answer now, so that who it is can be settled first. The token is
+/// not part of that, and is not sent.
+pub async fn add(paths: &Paths, name: String, address: String, token: String) -> Result<Added> {
     let name = name.trim().to_string();
     if name.is_empty() {
         return Err(Error::msg("give the host a name, so you can tell it apart later"));
     }
-    let address = base(&address)?;
+    let (address, pasted) = split_fingerprint(&address)?;
+    let address = base(address)?;
     let token = token.trim().to_string();
     // The same floor the host itself holds its token to. Checked here as well
     // so a typo is caught where it can be corrected, rather than as a uniform
@@ -161,22 +185,83 @@ pub async fn add(paths: &Paths, name: String, address: String, token: String) ->
     }
 
     let mut hosts = Hosts::load(paths).await?;
-    if let Some(existing) = hosts.hosts.iter_mut().find(|host| host.address == address) {
+    let existing = hosts.hosts.iter().position(|host| host.address == address);
+    let mut host = Host {
+        id: match existing {
+            Some(at) => hosts.hosts[at].id.clone(),
+            None => uuid::Uuid::new_v4().to_string(),
+        },
+        name,
+        address,
+        token,
+        pin: existing.and_then(|at| hosts.hosts[at].pin),
+    };
+    host.pin = match meet(&host, pasted).await? {
+        Met::Known(pin) => pin,
+        Met::Unproven(fingerprint) => return Ok(Added::Unproven { fingerprint }),
+    };
+    match existing {
         // The same machine, said again. Replacing it is what somebody pasting
         // a rotated token means, and a second row for one host would leave
         // them guessing which of the two to pick.
-        existing.name = name;
-        existing.token = token;
-    } else {
-        hosts.hosts.push(Host {
-            id: uuid::Uuid::new_v4().to_string(),
-            name,
-            address,
-            token,
-        });
+        Some(at) => hosts.hosts[at] = host,
+        None => hosts.hosts.push(host),
     }
     hosts.save(paths).await?;
-    Ok(hosts.views())
+    Ok(Added::Saved { hosts: hosts.views() })
+}
+
+/// Who a host turned out to be.
+enum Met {
+    /// And what to hold it to from now on: see [`Host::pin`].
+    Known(Option<Pin>),
+    Unproven(Pin),
+}
+
+/// Meet a host for the first time, or again if it has a pin already, without
+/// sending it the token.
+async fn meet(host: &Host, pasted: Option<Pin>) -> Result<Met> {
+    let hello = |client: reqwest::Client| async move {
+        client.get(format!("{}/health", host.address)).send().await
+    };
+    if host.address.starts_with("http://") {
+        if pasted.is_some() {
+            return Err(Error::msg(
+                "Leave out http:// or the fingerprint. Over http:// there is no certificate to \
+                 check it against.",
+            ));
+        }
+        hello(client(host)?).await.map_err(|e| unreachable(host, e))?;
+        return Ok(Met::Known(None));
+    }
+
+    let anybody = TrustedClient::over(builder(), Trust::FirstUse)?;
+    hello(anybody.client.clone()).await.map_err(|e| unreachable(host, e))?;
+    let shown = anybody
+        .seen_pin()
+        .ok_or_else(|| Error::msg(format!("{} showed no certificate", host.address)))?;
+    // The person has said this is the right one, now or the last time.
+    if pasted.or(host.pin) == Some(shown) {
+        return Ok(Met::Known(Some(shown)));
+    }
+    if pasted.is_some() {
+        return Err(Error::msg(format!(
+            "Check the fingerprint against what the host printed when it last started. {} shows \
+             a certificate with a different one, so it was not sent the token. If what you \
+             pasted is right, another machine may be answering in its place.",
+            host.address
+        )));
+    }
+    let vouched = TrustedClient::over(builder(), Trust::Domain)?;
+    match hello(vouched.client).await {
+        Ok(_) => Ok(Met::Known(None)),
+        Err(e) => match cause(&e) {
+            Some(rustls::Error::InvalidCertificate(why)) if refused_because(why).is_none() => {
+                Ok(Met::Unproven(shown))
+            }
+            _ => Err(unreachable(host, e)),
+        },
+    }
 }
 
 /// Forget a host. The servers on it are untouched; this is only this machine's
@@ -188,11 +273,26 @@ pub async fn forget(paths: &Paths, id: &str) -> Result<Vec<HostView>> {
     Ok(hosts.views())
 }
 
+/// The address, and the fingerprint if one was pasted after it.
+fn split_fingerprint(typed: &str) -> Result<(&str, Option<Pin>)> {
+    let Some((address, last)) = typed.trim().rsplit_once(char::is_whitespace) else {
+        return Ok((typed, None));
+    };
+    match Pin::from_hex(last) {
+        Some(pin) => Ok((address, Some(pin))),
+        None => Err(Error::msg(format!(
+            "'{last}' is not a fingerprint — it is the 64 letters and digits the host prints when \
+             it starts"
+        ))),
+    }
+}
+
 /// What the admin typed, as something a path can be joined onto.
 ///
-/// A bare `box.example:9090` is `http://box.example:9090`, because that is what
-/// `geoded` serves and pretending otherwise would fail with a TLS error instead
-/// of a readable one. Anything with a path, a query or credentials in it is
+/// A bare `box.example:9090` is `https://box.example:9090`, because that is what
+/// `geoded` serves. `http://` is refused unless it names this same computer:
+/// anywhere else, the token would cross the network for anybody on the way to
+/// read. Anything with a path, a query or credentials in it is
 /// refused rather than quietly trimmed: a host is an origin, and an address
 /// that looked like it pointed somewhere specific but did not would be a
 /// confusing thing to have accepted.
@@ -204,13 +304,13 @@ pub fn base(address: &str) -> Result<String> {
     let with_scheme = if typed.contains("://") {
         typed.to_string()
     } else {
-        format!("http://{typed}")
+        format!("https://{typed}")
     };
     let url = url::Url::parse(&with_scheme)
         .map_err(|_| unreachable_address(address))?;
     if !matches!(url.scheme(), "http" | "https") {
         return Err(Error::msg(format!(
-            "'{address}' is not an address Geode can reach — a host is http:// or https://"
+            "'{address}' is not an address Geode can reach — a host is https://"
         )));
     }
     let Some(host) = url.host_str() else {
@@ -225,6 +325,18 @@ pub fn base(address: &str) -> Result<String> {
     if url.query().is_some() || !url.username().is_empty() {
         return Err(unreachable_address(address));
     }
+    let this_computer = match url.host() {
+        Some(url::Host::Domain(name)) => name == "localhost",
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    };
+    if url.scheme() == "http" && !this_computer {
+        return Err(Error::msg(
+            "Leave out http://. The token would cross the network where others could read it, so \
+             Geode only uses that to reach this same computer.",
+        ));
+    }
     match url.port() {
         Some(port) => Ok(format!("{}://{host}:{port}", url.scheme())),
         None => Ok(format!("{}://{host}", url.scheme())),
@@ -237,31 +349,39 @@ fn unreachable_address(address: &str) -> Error {
     ))
 }
 
-/// Built once and shared: a client holds its own connection pool.
+/// What every client that talks to a host has in common.
 ///
 /// A request is not followed off the address the host was added under.
 /// `reqwest` takes the token off one sent on to another host or port, so all
 /// that waited there was a refusal that read as a wrong token, and whatever
 /// went wrong there was reported against the address here. [`refusal_or`] says
 /// where it was being sent instead.
-fn client() -> &'static reqwest::Client {
-    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .user_agent(crate::net::USER_AGENT)
-            .connect_timeout(CONNECT_TIMEOUT)
-            .read_timeout(READ_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::custom(|attempt| {
-                let from = attempt.previous().last().map(url::Url::origin);
-                if from == Some(attempt.url().origin()) {
-                    reqwest::redirect::Policy::default().redirect(attempt)
-                } else {
-                    attempt.stop()
-                }
-            }))
-            .build()
-            .expect("http client")
-    })
+fn builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .user_agent(crate::net::USER_AGENT)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(READ_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            let from = attempt.previous().last().map(url::Url::origin);
+            if from == Some(attempt.url().origin()) {
+                reqwest::redirect::Policy::default().redirect(attempt)
+            } else {
+                attempt.stop()
+            }
+        }))
+}
+
+/// The client for one host, and the only kind its token is sent with: one that
+/// ends the connection before a request goes out unless the host is still who
+/// it was when it was added.
+pub(crate) fn client(host: &Host) -> Result<reqwest::Client> {
+    // Asked again, because `hosts.json` is a file somebody can edit.
+    if base(&host.address)?.starts_with("http://") {
+        // A proxy this computer is set to use is another computer.
+        return Ok(builder().no_proxy().build()?);
+    }
+    let trust = host.pin.map_or(Trust::Domain, Trust::Pinned);
+    Ok(TrustedClient::over(builder(), trust)?.client)
 }
 
 /// A server on a host, as the app lists it.
@@ -307,7 +427,7 @@ struct Listed {
 /// missing from the picker would be a server the admin could not reach and
 /// could not be told why.
 pub async fn servers(host: &Host) -> Result<Vec<RemoteServer>> {
-    let listed: Vec<Listed> = answered(asked(host, client().get(route(host, ""))).await?)
+    let listed: Vec<Listed> = answered(asked(host, client(host)?.get(route(host, ""))).await?)
         .await
         .map_err(|e| Error::msg(format!("{} did not answer with a list of servers: {e}", host.name)))?;
     rows(&host.name, listed)
@@ -348,7 +468,7 @@ fn rows(host: &str, listed: Vec<Listed>) -> Result<Vec<RemoteServer>> {
 /// How big bringing one of a host's servers here would be.
 pub async fn measure(host: &Host, id: &str, mode: Mode) -> Result<Measure> {
     let path = format!("{id}/transfer/size{}", query(mode));
-    answered(asked(host, client().get(route(host, &path))).await?)
+    answered(asked(host, client(host)?.get(route(host, &path))).await?)
         .await
         .map_err(|e| Error::msg(format!("{} did not say how big {id} is: {e}", host.name)))
 }
@@ -394,7 +514,7 @@ pub async fn push(
             }
         })
     };
-    let sent = client()
+    let sent = client(host)?
         // The mode is in the query for the host's sake, not for the route's: a
         // bundle says nothing about which it is, and the receiving side has to
         // know to hold a copy to "no sharing at all" rather than take the
@@ -435,7 +555,7 @@ pub async fn pull(
     // been verified, so a server of a kind this copy cannot run would be
     // refused after the whole world had crossed the network. Asked for first,
     // it is refused now.
-    let theirs: Listed = answered(asked(host, client().get(route(host, id))).await?)
+    let theirs: Listed = answered(asked(host, client(host)?.get(route(host, id))).await?)
         .await
         .map_err(|e| Error::msg(format!("{} did not say what {id} is: {e}", host.name)))?;
     if ServerKind::parse(&theirs.kind).is_none() {
@@ -447,7 +567,7 @@ pub async fn pull(
     }
 
     let path = format!("{id}/transfer{}", query(mode));
-    let answer = asked(host, client().get(route(host, &path))).await?;
+    let answer = asked(host, client(host)?.get(route(host, &path))).await?;
 
     // What the host said it was about to send, which is what the progress bar
     // is measured against. Counted as it lands all the same.
@@ -465,7 +585,7 @@ pub async fn pull(
 /// Delete a server on a host — the second half of a move, sent only once what
 /// arrived here has been verified.
 pub async fn delete_server(host: &Host, id: &str) -> Result<()> {
-    asked(host, client().delete(route(host, id))).await?;
+    asked(host, client(host)?.delete(route(host, id))).await?;
     Ok(())
 }
 
@@ -581,21 +701,27 @@ async fn refusal_or(
 fn unreachable(host: &Host, e: reqwest::Error) -> Error {
     // Before the question of whether anything answered, because something did:
     // `reqwest` calls a failed handshake a failure to connect, and an admin
-    // told to check a port when the certificate was refused is one whose next
-    // try is `http://`, with the token in the clear.
+    // told to check a port when the certificate was refused goes looking in the
+    // wrong place.
     let (name, address) = (&host.name, &host.address);
-    match tls_error(&e) {
+    match cause(&e) {
         Some(rustls::Error::InvalidCertificate(why)) => {
+            let why = refused_because(why).unwrap_or(
+                "could not be traced to a public authority, as it could when you added it. If \
+                 you changed it, add the host again and check its fingerprint. If you did not, \
+                 the proxy in front of it may not be sending its full chain, or another machine \
+                 may be answering in its place.",
+            );
             return Error::msg(format!(
-                "{name} answered at {address} but was not sent the token: its certificate {}",
-                refused_because(why)
-            ))
+                "{name} answered at {address} but was not sent the token: its certificate {why}"
+            ));
         }
         // The first bytes back were not TLS at all.
         Some(rustls::Error::InvalidMessage(_)) => {
             return Error::msg(format!(
-                "{name} answered at {address}, but not in https — an https:// address has to be \
-                 the proxy or tunnel in front of the host, not the host's own port"
+                "{name} answered at {address}, but without encryption, so it was not sent the \
+                 token. If GEODE_PLAIN_HTTP is on there, give the address of the proxy in front \
+                 of it, or turn that off."
             ))
         }
         Some(other) => {
@@ -604,6 +730,13 @@ fn unreachable(host: &Host, e: reqwest::Error) -> Error {
             ))
         }
         None => {}
+    }
+    // And the other way round: TLS came back for plain HTTP.
+    if cause(&e).is_some_and(hyper::Error::is_parse) && address.starts_with("http://") {
+        return Error::msg(format!(
+            "Leave out http://. {name} answered at {address}, but it encrypts, as a host does \
+             unless it is told not to."
+        ));
     }
     if e.is_connect() || e.is_timeout() {
         return Error::msg(format!(
@@ -614,43 +747,49 @@ fn unreachable(host: &Host, e: reqwest::Error) -> Error {
     Error::msg(format!("could not talk to {}: {e}", host.name))
 }
 
-/// What is wrong with a certificate, and what to do about it.
+/// What is wrong with a certificate, and what to do about it. `None` when it is
+/// only that nobody Geode knows vouches for it, which is so of any that a host
+/// made for itself.
 ///
 /// In words of our own, because `rustls` has none for most of these: it prints
 /// the name of the error, and the dates in the rest as seconds since 1970.
-fn refused_because(why: &rustls::CertificateError) -> &'static str {
+fn refused_because(why: &rustls::CertificateError) -> Option<&'static str> {
     use rustls::CertificateError::*;
     match why {
-        Expired | ExpiredContext { .. } => "has expired — renew it where it is served from",
+        // Not the one that was accepted, or a copy of it shown by somebody
+        // without its key.
+        ApplicationVerificationFailure | BadSignature => Some(
+            "is not the one you accepted when you added it. If you set the host up again, add it \
+             here again and check its new fingerprint. If you did not, another machine may be \
+             answering in its place.",
+        ),
+        Expired | ExpiredContext { .. } => Some("has expired — renew it where it is served from"),
         NotValidYet | NotValidYetContext { .. } => {
-            "is not valid yet — check the clock on this machine"
+            Some("is not valid yet — check the clock on this machine")
         }
         NotValidForName | NotValidForNameContext { .. } => {
-            "is for a different address — add the host again under the one it names"
+            Some("is for a different address — add the host again under the one it names")
         }
-        // Two faults nothing here can tell apart, so both are named. A private
-        // authority's certificate and a public one served without its
-        // intermediate each lead to nobody Geode knows; and what `openssl
-        // req -x509` makes is refused for being an authority's own, by an
-        // error `rustls` does not name.
-        _ => {
-            "could not be traced to a public authority — usually because it is self-signed or \
-             signed by an authority of your own, which Geode does not accept even when this \
-             machine does, or because the proxy is not sending its full chain"
-        }
+        // Several faults nothing here can tell apart. A certificate the host or
+        // its admin made, a private authority's, and a public one served
+        // without its intermediate each lead to nobody Geode knows; and what
+        // `openssl req -x509` makes is refused for being an authority's own, by
+        // an error `rustls` does not name.
+        _ => None,
     }
 }
 
-/// What ended a TLS handshake, if that is what went wrong.
+/// What ended a request, if it was an error of this kind: `rustls`'s for a
+/// handshake, `hyper`'s for an answer that was not HTTP.
 ///
 /// It arrives wrapped in an `io::Error`, sometimes inside another, and
 /// `io::Error::source` answers with what is *behind* the error it wraps — so
 /// those are opened by hand or the one being looked for is stepped over.
-fn tls_error(e: &reqwest::Error) -> Option<&rustls::Error> {
+fn cause<E: std::error::Error + 'static>(e: &reqwest::Error) -> Option<&E> {
     let mut next: Option<&(dyn std::error::Error + 'static)> = Some(e);
     while let Some(e) = next {
-        if let Some(tls) = e.downcast_ref() {
-            return Some(tls);
+        if let Some(found) = e.downcast_ref() {
+            return Some(found);
         }
         next = match e.downcast_ref::<std::io::Error>() {
             Some(io) => io.get_ref().map(|inner| inner as _),
@@ -664,15 +803,14 @@ fn tls_error(e: &reqwest::Error) -> Option<&rustls::Error> {
 mod tests {
     use super::*;
     use crate::paths::Scratch;
+    use crate::share::identity::Identity;
 
     #[test]
     fn an_address_is_an_origin_and_nothing_else() {
         // What somebody actually types.
-        assert_eq!(base("box.example:9090").unwrap(), "http://box.example:9090");
-        assert_eq!(base(" box.example:9090/ ").unwrap(), "http://box.example:9090");
-        assert_eq!(base("http://10.0.0.4:9090").unwrap(), "http://10.0.0.4:9090");
-        // A proxy in front of it, which is the posture `daemon/serve.rs` asks
-        // for, and the scheme is then taken at its word.
+        assert_eq!(base("box.example:9090").unwrap(), "https://box.example:9090");
+        assert_eq!(base(" box.example:9090/ ").unwrap(), "https://box.example:9090");
+        assert_eq!(base("10.0.0.4:9090").unwrap(), "https://10.0.0.4:9090");
         assert_eq!(base("https://geode.example").unwrap(), "https://geode.example");
 
         for refused in [
@@ -684,6 +822,31 @@ mod tests {
             "box.example:9090?token=hunter2",
         ] {
             assert!(base(refused).is_err(), "{refused:?} should not be accepted");
+        }
+    }
+
+    /// The token in the clear is only for a wire that does not leave this
+    /// computer, whichever way the address got there.
+    #[tokio::test]
+    async fn plain_http_is_for_this_same_computer_and_nowhere_else() {
+        for near in ["http://localhost:8765", "http://127.0.0.1:8765", "http://[::1]:8765"] {
+            assert_eq!(base(near).unwrap(), near);
+        }
+        for far in [
+            "http://10.0.0.4:8765",
+            "http://box.example:8765",
+            "HTTP://box.example:8765",
+            "http://localhost.example:8765",
+            "http://127.0.0.1.example",
+            "http://0.0.0.0:8765",
+            "http://[2001:db8::1]:8765",
+        ] {
+            let refused = base(far).expect_err(far).to_string();
+            assert!(refused.contains("Leave out http://"), "{refused}");
+            // In `hosts.json` already, where nothing checked it going in.
+            let host = Host { address: far.into(), ..held("", None) };
+            let refused = servers(&host).await.expect_err(far).to_string();
+            assert!(refused.contains("Leave out http://"), "{refused}");
         }
     }
 
@@ -730,27 +893,94 @@ mod tests {
         }
     }
 
+    const TOKEN: &str = "f3a9c1d7e5b204860000";
+
+    /// A host as `hosts.json` holds one.
+    fn held(address: &str, pin: Option<Pin>) -> Host {
+        Host {
+            id: "cupboard".into(),
+            name: "the cupboard".into(),
+            address: address.into(),
+            token: TOKEN.into(),
+            pin,
+        }
+    }
+
+    /// A machine that shows a certificate it made itself and answers everything
+    /// with an empty list: its address, its fingerprint, and all it was sent.
+    async fn encrypting(tag: &str) -> (String, Pin, std::sync::Arc<std::sync::Mutex<String>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let made = Scratch::new(tag);
+        let identity = Identity::for_host(&made.paths).await.unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(identity.server_config().unwrap());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let received = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let heard = received.clone();
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let Ok(mut socket) = acceptor.accept(socket).await else { continue };
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    match socket.read_u8().await {
+                        Ok(byte) => head.push(byte),
+                        Err(_) => break,
+                    }
+                }
+                heard.lock().unwrap().push_str(&String::from_utf8_lossy(&head));
+                let _ = socket.write_all(&reply("200 OK", "", b"[]")).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+        (address, identity.pin(), received)
+    }
+
+    /// What adding a host came to, when it was saved.
+    fn saved(added: Added) -> Vec<HostView> {
+        match added {
+            Added::Saved { hosts } => hosts,
+            Added::Unproven { .. } => panic!("it asked about a certificate it should know"),
+        }
+    }
+
+    fn asked_about(added: Added) -> Pin {
+        match added {
+            Added::Unproven { fingerprint } => fingerprint,
+            Added::Saved { .. } => panic!("it took a certificate nobody had vouched for"),
+        }
+    }
+
     #[tokio::test]
     async fn a_host_is_remembered_without_its_token_crossing_the_boundary() {
         let scratch = Scratch::new("remote-hosts");
         let paths = &scratch.paths;
-        let token = "f3a9c1d7e5b204860000";
+        let (address, pin, received) = encrypting("remote-hosts-there").await;
+        let add = |address: String| add(paths, "Cupboard".into(), address, TOKEN.into());
 
-        let views = add(paths, "Cupboard".into(), "box.example:9090".into(), token.into())
-            .await
-            .unwrap();
+        // Nobody vouches for it, so it is asked about and nothing is kept.
+        assert_eq!(asked_about(add(address.clone()).await.unwrap()), pin);
+        assert!(Hosts::load(paths).await.unwrap().hosts.is_empty());
+
+        // Which is answered by saying it with its fingerprint.
+        let views = saved(add(format!("{address} {}", pin.to_hex())).await.unwrap());
         assert_eq!(views.len(), 1);
-        assert_eq!(views[0].address, "http://box.example:9090");
-        assert!(views[0].plain_http, "the UI has to be able to say so");
+        assert_eq!(views[0].address, format!("https://{address}"));
+        assert!(
+            !received.lock().unwrap().contains(TOKEN),
+            "adding a host is no reason to send it the token"
+        );
 
         // What the frontend is handed cannot be made to say the token, whatever
         // it does with it.
         let json = serde_json::to_string(&views).unwrap();
-        assert!(!json.contains(token), "the token reached the frontend: {json}");
+        assert!(!json.contains(TOKEN), "the token reached the frontend: {json}");
 
         // And it is on disk for the next launch.
         let hosts = Hosts::load(paths).await.unwrap();
-        assert_eq!(hosts.get(&views[0].id).unwrap().token, token);
+        let host = hosts.get(&views[0].id).unwrap();
+        assert_eq!((host.token.as_str(), host.pin), (TOKEN, Some(pin)));
+        assert!(servers(host).await.expect("the host that was accepted").is_empty());
 
         let empty = forget(paths, &views[0].id).await.unwrap();
         assert!(empty.is_empty());
@@ -761,22 +991,99 @@ mod tests {
     async fn the_same_host_said_twice_is_one_host_with_the_newer_token() {
         let scratch = Scratch::new("remote-again");
         let paths = &scratch.paths;
-        add(paths, "Cupboard".into(), "box.example:9090".into(), "f3a9c1d7e5b204860000".into())
+        let (address, pin, _) = encrypting("remote-again-there").await;
+        let first = format!("{address}  {}\n", pin.to_hex().to_uppercase());
+        add(paths, "Cupboard".into(), first, TOKEN.into()).await.unwrap();
+        // Without its fingerprint: it is still the one that was accepted.
+        let views = saved(
+            add(
+                paths,
+                "The cupboard".into(),
+                format!("https://{address}/"),
+                "0000f3a9c1d7e5b20486".into(),
+            )
             .await
-            .unwrap();
-        let views = add(
-            paths,
-            "The cupboard".into(),
-            "http://box.example:9090/".into(),
-            "0000f3a9c1d7e5b20486".into(),
-        )
-        .await
-        .unwrap();
+            .unwrap(),
+        );
 
         assert_eq!(views.len(), 1, "one machine, one row");
         assert_eq!(views[0].name, "The cupboard");
         let hosts = Hosts::load(paths).await.unwrap();
         assert_eq!(hosts.hosts[0].token, "0000f3a9c1d7e5b20486");
+        assert_eq!(hosts.hosts[0].pin, Some(pin));
+    }
+
+    /// Every way the token leaves this machine, to a host that is not showing
+    /// the certificate it was added with.
+    #[tokio::test]
+    async fn a_changed_certificate_is_refused_before_the_token_goes_out() {
+        let here = Scratch::new("remote-changed");
+        let paths = &here.paths;
+        let server = crate::server::create(
+            paths,
+            "Survival".into(),
+            ServerKind::Paper,
+            "1.21.1".into(),
+        )
+        .await
+        .unwrap();
+        let (address, now, received) = encrypting("remote-changed-now").await;
+        let (_, before, _) = encrypting("remote-changed-before").await;
+        let host = held(&format!("https://{address}"), Some(before));
+        let quiet = Progress::silent("t");
+
+        let refusals = [
+            servers(&host).await.map(drop),
+            measure(&host, "survival", Mode::Copy).await.map(drop),
+            push(paths, &host, &server.id, Mode::Copy, &quiet).await.map(drop),
+            pull(paths, &host, "elsewhere", Mode::Copy, &quiet).await.map(drop),
+            delete_server(&host, "survival").await,
+        ];
+        for refused in refusals {
+            let refused = refused.expect_err("another certificate").to_string();
+            assert!(refused.contains("not the one you accepted"), "{refused}");
+            assert!(refused.contains("not sent the token"), "{refused}");
+        }
+        assert_eq!(*received.lock().unwrap(), "", "it was sent something");
+
+        // Adding it again asks, rather than taking the new one for the old.
+        Hosts { hosts: vec![host.clone()] }.save(paths).await.unwrap();
+        let again = |address: String| add(paths, "Cupboard".into(), address, TOKEN.into());
+        assert_eq!(asked_about(again(address.clone()).await.unwrap()), now);
+        // And a fingerprint that is not the one it shows is not asked about.
+        let wrong = again(format!("{address} {}", before.to_hex())).await;
+        let wrong = wrong.expect_err("not its fingerprint").to_string();
+        assert!(wrong.contains("Check the fingerprint"), "{wrong}");
+        assert_eq!(Hosts::load(paths).await.unwrap().hosts[0].pin, Some(before));
+        assert!(!received.lock().unwrap().contains(TOKEN));
+
+        // The same machine, had it been the one that was accepted. Or nothing
+        // above would show that this one hears what it is sent.
+        servers(&Host { pin: Some(now), ..host }).await.expect("the right one");
+        assert!(received.lock().unwrap().contains(TOKEN));
+    }
+
+    /// The near end of an SSH tunnel, to a host that encrypts and to one that
+    /// leaves it to something else.
+    #[tokio::test]
+    async fn a_host_on_this_same_computer_may_be_added_over_plain_http() {
+        let scratch = Scratch::new("remote-near");
+        let add = |address: String| {
+            add(&scratch.paths, "Cupboard".into(), address, TOKEN.into())
+        };
+        let (plain, _) = answering(|_| reply("200 OK", "", b"[]")).await;
+        let views = saved(add(plain.address.clone()).await.expect("nothing to ask about"));
+        assert_eq!(views[0].address, plain.address);
+
+        let (address, pin, _) = encrypting("remote-near-there").await;
+        let refused = add(format!("http://{address}")).await.expect_err("TLS").to_string();
+        assert!(refused.contains("Leave out http://"), "{refused}");
+        let both = add(format!("http://{address} {}", pin.to_hex())).await;
+        assert!(both.expect_err("nothing to compare").to_string().contains("no certificate"));
+
+        // And what is after an address is a fingerprint or a mistake.
+        let mistake = add(format!("{address} hunter2")).await.expect_err("not one").to_string();
+        assert!(mistake.contains("not a fingerprint"), "{mistake}");
     }
 
     /// A host that gives `answer` for whatever path it is asked, and a record
@@ -807,13 +1114,7 @@ mod tests {
                 let _ = socket.shutdown().await;
             }
         });
-        let host = Host {
-            id: "cupboard".into(),
-            name: "the cupboard".into(),
-            address: format!("http://{addr}"),
-            token: "f3a9c1d7e5b204860000".into(),
-        };
-        (host, asked)
+        (held(&format!("http://{addr}"), None), asked)
     }
 
     /// One whole HTTP answer, with `headers` beside the ones every answer has.
@@ -983,22 +1284,15 @@ mod tests {
 
     /// What asking a host at `https://localhost:{port}` for its servers says.
     async fn refused_at(port: u16) -> String {
-        let host = Host {
-            id: "cupboard".into(),
-            name: "the cupboard".into(),
-            address: format!("https://localhost:{port}"),
-            token: "f3a9c1d7e5b204860000".into(),
-        };
+        let host = held(&format!("https://localhost:{port}"), None);
         servers(&host).await.expect_err("nothing there to trust").to_string()
     }
 
     /// A certificate Geode will not accept is not a port that is shut.
     ///
     /// Both fail while connecting, and both used to be reported as the second:
-    /// an admin who had put a proxy with its own certificate in front of the
-    /// host, which is what this module asks for, was sent to check a firewall
-    /// — and the one address that then worked was the `http://` one, with the
-    /// token in the clear.
+    /// an admin whose proxy had a certificate of its own was sent to check a
+    /// firewall.
     #[tokio::test]
     async fn a_certificate_geode_does_not_trust_is_not_reported_as_a_closed_port() {
         let plain = showing(|_| {}).await;
@@ -1048,13 +1342,12 @@ mod tests {
             expected: rustls::pki_types::ServerName::try_from("box.example").unwrap(),
             presented: vec!["DnsName(\"geode.example\")".into()],
         });
-        assert!(name.contains("different address"), "{name}");
+        assert!(name.unwrap().contains("different address"), "{name:?}");
         assert_eq!(name, refused_because(&Why::NotValidForName));
-        assert!(refused_because(&Why::NotValidYet).contains("clock"));
+        assert!(refused_because(&Why::NotValidYet).unwrap().contains("clock"));
     }
 
-    /// A proxy that turns `http://` into `https://` is the ordinary one, and an
-    /// address typed without a scheme is `http://`.
+    /// A proxy sends on what it does not serve itself.
     ///
     /// Followed there, the request arrived with no token, because `reqwest`
     /// takes it off one sent to another host or port: a good token was
@@ -1127,12 +1420,7 @@ mod tests {
                 let _ = tokio::io::AsyncReadExt::read_to_end(&mut socket, &mut read).await;
             }
         });
-        let host = Host {
-            id: "cupboard".into(),
-            name: "the cupboard".into(),
-            address: format!("http://{addr}"),
-            token: "f3a9c1d7e5b204860000".into(),
-        };
+        let host = held(&format!("http://{addr}"), None);
 
         let reported = push(&here.paths, &host, "survival", Mode::Copy, &Progress::silent("t"))
             .await

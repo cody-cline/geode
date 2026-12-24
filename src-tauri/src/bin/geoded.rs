@@ -15,7 +15,7 @@ fn main() -> std::process::ExitCode {
         let unexpected: Vec<String> = std::env::args().skip(1).collect();
         eprintln!(
             "geoded: takes no arguments, and was given {}.\n\
-             Set GEODE_TOKEN_FILE (or GEODE_TOKEN), GEODE_LISTEN, GEODE_MAX_HEAP_MB and GEODE_HOME in the environment instead.",
+             Set GEODE_TOKEN_FILE (or GEODE_TOKEN), GEODE_LISTEN, GEODE_PLAIN_HTTP, GEODE_MAX_HEAP_MB and GEODE_HOME in the environment instead.",
             unexpected.join(" ")
         );
         return std::process::ExitCode::FAILURE;

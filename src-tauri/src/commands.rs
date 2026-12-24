@@ -3447,7 +3447,7 @@ pub async fn add_remote_host(
     name: String,
     address: String,
     token: String,
-) -> Result<Vec<crate::remote::HostView>> {
+) -> Result<crate::remote::Added> {
     crate::remote::add(&state.paths, name, address, token).await
 }
 

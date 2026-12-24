@@ -1627,9 +1627,16 @@ export interface RemoteHost {
   name: string;
   /** Normalised when it was added: a scheme, a host and a port, nothing else. */
   address: string;
-  /** True when the token travels in the clear to reach it, so the UI can say so. */
-  plainHttp: boolean;
 }
+
+/**
+ * What came of adding a host. `unproven` saved nothing: nobody vouches for the
+ * certificate it showed, so the person compares its fingerprint, and adds the
+ * host again with that after the address.
+ */
+export type AddedHost =
+  | { kind: "saved"; hosts: RemoteHost[] }
+  | { kind: "unproven"; fingerprint: string };
 
 /** A server on one of those hosts. */
 export interface RemoteServer {
