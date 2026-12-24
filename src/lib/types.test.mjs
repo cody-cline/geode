@@ -151,3 +151,18 @@ for (const [file, struct, field, mirror] of [
     );
   });
 }
+
+// The window shows this many files a server put in its own mods folders and
+// sends them in one go. Rust names every one of them when it asks, so it
+// refuses more than fit in its dialog, and a bigger number here is a button
+// that never works.
+test("the window sends as many held files at once as Rust will ask about", async () => {
+  const types = await readFile(new URL("./types.ts", import.meta.url), "utf8");
+  const rust = await readFile(
+    new URL("../../src-tauri/src/server/held_back.rs", import.meta.url),
+    "utf8",
+  );
+  const [, shown] = types.match(/HELD_BACK_AT_ONCE = (\d+);/);
+  const [, asked] = rust.match(/ASKED_AT_ONCE: usize = (\d+);/);
+  assert.equal(shown, asked);
+});

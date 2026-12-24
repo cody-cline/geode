@@ -177,7 +177,7 @@ pub async fn install_into(
 
     crate::net::fetch_one(
         client,
-        &Download::new(file.url.clone(), dest)
+        &Download::new(file.url.clone(), dest.clone())
             .sha1(file.sha1.clone())
             .size(file.size)
             .label(display_name.to_string()),
@@ -199,6 +199,9 @@ pub async fn install_into(
         }
         records.retain(|r| !(r.file_name == old && r.kind == kind));
     }
+    // Best effort: a file a server's list does not say is Geode's is one the
+    // admin is asked about, not one that failed to install.
+    let _ = crate::server::held_back::downloaded(&dest, file.sha1.as_deref()).await;
 
     records.retain(|r| !(r.file_name == file.filename && r.kind == kind));
     records.push(ContentRecord {
@@ -1011,6 +1014,47 @@ mod tests {
         // And the sentence that explains the swap left through the handle this
         // caller passed in.
         assert_eq!(recorder.topics(), vec!["geode://notice"]);
+    }
+
+    /// The one place every download into a server lands, so the one that says it
+    /// was Geode and not the running server that changed its mods.
+    #[tokio::test]
+    async fn an_update_while_a_server_runs_is_not_taken_for_the_servers_own() {
+        use crate::server::held_back;
+
+        let scratch = Scratch::new("update-while-running");
+        let run = scratch.paths.server_run("smp");
+        let dir = run.join("mods");
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        tokio::fs::write(dir.join("cool-1.2.2.jar"), b"the older build").await.unwrap();
+        held_back::starting(&run).await.unwrap();
+
+        let base = modrinth_holding("mr-cool-1.2.3.jar").await;
+        let progress = Progress::silent("t");
+        let mut had = server_record("cool-1.2.2.jar", "CF-5001");
+        had.provider = "curseforge".into();
+        had.origin = crate::instance::content::Origin::User;
+        install_into(
+            &crate::net::client(),
+            &dir,
+            &mut vec![had],
+            &a_blocked_curseforge_file(),
+            ContentKind::Mod,
+            "Cool Mod",
+            None,
+            None,
+            false,
+            None,
+            blocked::Fallback::at(&base, &progress),
+        )
+        .await
+        .unwrap();
+        assert!(dir.join("mr-cool-1.2.3.jar").is_file());
+        assert_eq!(held_back::list(&run, &[]).await.unwrap(), []);
+
+        // The build it replaced, put back by the server.
+        tokio::fs::write(dir.join("cool-1.2.2.jar"), b"the older build").await.unwrap();
+        assert_eq!(held_back::list(&run, &[]).await.unwrap()[0].path, "mods/cool-1.2.2.jar");
     }
 
     /// A user who already had this mod from CurseForge, updating to a build

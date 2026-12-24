@@ -27,8 +27,10 @@ import { actionHint } from "../../lib/shortcuts";
 import { useActionShortcut } from "../../lib/useActionShortcut";
 import { useRowSelection } from "../../lib/useRowSelection";
 import { useStore } from "../../lib/store";
+import { HELD_BACK_AT_ONCE } from "../../lib/types";
 import type {
   ContentItem,
+  HeldBack,
   ListedClientOnly,
   Server,
   Sided,
@@ -149,6 +151,8 @@ export default function ServerContentTab({
    */
   const [failed, setFailed] = useState<string | null>(null);
   const [clientOnly, setClientOnly] = useState<ListedClientOnly[]>([]);
+  const [heldBack, setHeldBack] = useState<HeldBack[]>([]);
+  const [sending, setSending] = useState(false);
   const [filter, setFilter] = useState("");
   const filterBox = useRef<HTMLInputElement>(null);
   const [updates, setUpdates] = useState<UpdateCandidate[]>([]);
@@ -208,6 +212,11 @@ export default function ServerContentTab({
       );
     } catch {
       setClientOnly([]);
+    }
+    try {
+      setHeldBack(await api.listServerHeldBack(server.id));
+    } catch (e) {
+      reportError("Could not read which files players do not get", e);
     }
   }, [server.id, folder, reportError]);
 
@@ -397,6 +406,26 @@ export default function ServerContentTab({
       });
     } catch (e) {
       reportError(`Could not keep ${mod.name} in Mods`, e);
+    }
+  }
+
+  /** Let players have these. Rust asks first, outside this window. */
+  async function sendToPlayers(files: HeldBack[]) {
+    setSending(true);
+    try {
+      await api.sendServerHeldBack(server.id, files);
+      toast({
+        kind: "success",
+        title:
+          files.length === 1
+            ? `Players now get ${files[0].path}`
+            : `Players now get these ${files.length} files`,
+      });
+    } catch (e) {
+      reportError("Players still do not get this", e);
+    } finally {
+      setSending(false);
+      await load();
     }
   }
 
@@ -725,6 +754,51 @@ export default function ServerContentTab({
             {addingCardboard && <Loader2 size={12} className="spin" />}
             Add Cardboard
           </button>
+        </div>
+      )}
+
+      {/* In every folder and not only Mods: a server that takes no mods can
+          have been given one all the same. */}
+      {heldBack.length > 0 && (
+        <div className={styles.offer}>
+          <p className={styles.offerLead}>
+            {heldBack.length === 1
+              ? "This file was added or changed while the server was running, and not by Geode. Players do not get it until you say so."
+              : `These ${heldBack.length} files were added or changed while the server was running, and not by Geode. Players do not get them until you say so.`}{" "}
+            Only send what you know.
+          </p>
+          {heldBack.slice(0, HELD_BACK_AT_ONCE).map((file) => (
+            <div key={file.path} className={styles.offerRow}>
+              <span className={styles.fileName}>{file.path}</span>
+              <button
+                className="btn btn-sm"
+                onClick={() => void sendToPlayers([file])}
+                disabled={sending}
+              >
+                Send to players
+              </button>
+            </div>
+          ))}
+          {heldBack.length > 1 && (
+            <div className={styles.offerRow}>
+              <button
+                className="btn btn-sm"
+                onClick={() =>
+                  void sendToPlayers(heldBack.slice(0, HELD_BACK_AT_ONCE))
+                }
+                disabled={sending}
+              >
+                {heldBack.length > HELD_BACK_AT_ONCE
+                  ? `Send these ${HELD_BACK_AT_ONCE}`
+                  : `Send all ${heldBack.length}`}
+              </button>
+              {heldBack.length > HELD_BACK_AT_ONCE && (
+                <span>
+                  {heldBack.length - HELD_BACK_AT_ONCE} more are not shown here.
+                </span>
+              )}
+            </div>
+          )}
         </div>
       )}
 

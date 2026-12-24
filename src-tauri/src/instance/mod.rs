@@ -114,7 +114,7 @@ pub(crate) fn without_a_sandbox(what: &str) -> String {
 
 /// A command as the dialog shows it: on one line, with every character that
 /// would not be seen written out, and saying so when there is more of it.
-fn nothing_hidden(command: &str) -> String {
+pub(crate) fn nothing_hidden(command: &str) -> String {
     // Enough for a real command, and few enough lines to leave the buttons on
     // the screen when there are two.
     const SHOWN: usize = 300;

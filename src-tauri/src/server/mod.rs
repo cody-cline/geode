@@ -14,6 +14,7 @@ pub mod backup;
 pub mod from_pack;
 pub mod from_plan;
 pub mod git;
+pub mod held_back;
 pub mod install;
 pub mod installer;
 pub mod logs;
@@ -1114,7 +1115,7 @@ pub async fn move_mod(
             record.kind = to;
         }
     }
-    Ok(())
+    held_back::renamed(&from_dir.join(file), &to_dir.join(file)).await
 }
 
 /// Say which side one of this server's mods belongs on, or go back to being

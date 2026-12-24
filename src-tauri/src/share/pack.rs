@@ -2661,6 +2661,12 @@ async fn server_mods<'a>(
     found.retain(|(kind, name, _)| {
         !record_for(*kind, strip_disabled(name).0).is_some_and(|r| r.keep_on_server)
     });
+    // And so does what the server put there by itself while it ran, until the
+    // admin says players may have it.
+    let at = |kind: &ContentKind, name: &str| Path::new(kind.folder()).join(name);
+    let files = found.iter().map(|(kind, name, _)| at(kind, name)).collect();
+    let withheld = crate::server::held_back::withheld(run, files).await?;
+    found.retain(|(kind, name, _)| !withheld.contains(&at(kind, name)));
 
     let project = |r: &'a instance::content::ContentRecord| {
         (!r.provider.is_empty() && !r.project_id.is_empty())
@@ -2907,7 +2913,7 @@ pub(crate) struct Sent {
 /// One function because a path is matched by text on the other side — in a
 /// revision line, against a pack's settings half, against a row the admin
 /// ticked — so two spellings of one file are two files.
-fn shown(rel: &Path) -> String {
+pub(crate) fn shown(rel: &Path) -> String {
     rel.to_string_lossy().replace('\\', "/")
 }
 
@@ -2984,7 +2990,16 @@ pub(crate) async fn settings_sent(paths: &Paths, id: &str) -> Result<Sends> {
 
     let mut files = Vec::new();
     let mut refused: Vec<Refused> = Vec::new();
-    for (rel, size) in settings_candidates(&run).await? {
+    let candidates = settings_candidates(&run).await?;
+    // Only a client file is ever held back: a server writes its own `config/`
+    // all the time, so what it wrote there says nothing.
+    let client_files = candidates
+        .iter()
+        .map(|(rel, _)| rel.clone())
+        .filter(|rel| rel.starts_with(instance::modpack::CLIENT_FILES))
+        .collect();
+    let withheld = crate::server::held_back::withheld(&run, client_files).await?;
+    for (rel, size) in candidates {
         // Not a row the admin could tick: it would tell them where a player
         // gets the file, and ticking it would fail the whole save. The reason
         // stands in its place, picked or not.
@@ -2992,6 +3007,15 @@ pub(crate) async fn settings_sent(paths: &Paths, id: &str) -> Result<Sends> {
             refused.push(Refused {
                 path: shown(&rel),
                 why,
+            });
+            continue;
+        }
+        if withheld.contains(&rel) {
+            refused.push(Refused {
+                path: shown(&rel),
+                why: "It was added or changed while the server was running. Players do not get it \
+                      until you say so in the Content tab."
+                    .to_string(),
             });
             continue;
         }
@@ -3493,6 +3517,7 @@ pub async fn export_server(
 ) -> Result<()> {
     let (loader, loader_version) = client_loader(server)?;
     let run = paths.server_run(&server.id);
+    let was_running = crate::server::held_back::running(&run).await?;
     let mods = server_mods(&run, &server.content).await?;
     let include_config = sends_config(paths, &server.id).await?;
     let forbidden = forbidden_for(paths, &server.id).await?;
@@ -3593,7 +3618,7 @@ pub async fn export_server(
     }
 
     let input = instance::modpack::PackInput {
-        root: run,
+        root: run.clone(),
         name: &server.name,
         notes: &server.notes,
         version: server
@@ -3613,9 +3638,8 @@ pub async fn export_server(
     };
     // The report is for somebody choosing what to send. Nobody is here: this
     // pack is built on demand for whoever presented the share code.
-    instance::modpack::write_mrpack(input, dest, half, &catalogue, progress)
-        .await
-        .map(|_| ())
+    instance::modpack::write_mrpack(input, dest.clone(), half, &catalogue, progress).await?;
+    crate::server::held_back::check_pack(&run, dest, was_running).await
 }
 
 /// `My Pack 1.2` becomes `My Pack 1.2.geodepack`.
@@ -5451,6 +5475,127 @@ mod tests {
         let info = server_pack_info(&paths, &server).await.unwrap();
         let manifest = read_manifest(&dest).unwrap().expect("a Geode pack");
         assert_eq!(manifest.revision, Some(info.revision));
+    }
+
+    /// Somebody who broke into a running server can put a jar in its folders,
+    /// and that must not be how it gets to every player. Everything here reads
+    /// the same two functions, so what the pack leaves out is in no revision,
+    /// no count and no preview either.
+    #[tokio::test]
+    async fn what_a_running_server_puts_in_its_folders_waits_for_the_admin() {
+        use crate::server::held_back;
+
+        let files = vec![
+            ("mods/homemade.jar", fabric_jar("homemade", "*")),
+            ("mods/sodium-mr.jar", b"from modrinth".to_vec()),
+            ("client-files/options.txt", b"fov:1".to_vec()),
+        ];
+        let (scratch, mut server) = small_server("own-mods", &files, true).await;
+        server.content = vec![record("modrinth", "sodium-mr.jar", ContentKind::Mod)];
+        let paths = scratch.paths.clone();
+        pick(&paths, &server.id, &[("client-files", Policy::ShipOnce)]).await;
+        let run = paths.server_run(&server.id);
+        let dest = paths.root.join("server.geodepack");
+        let sent = || async {
+            export_server(&paths, &server, dest.clone(), &Progress::silent("t")).await.unwrap();
+            let mut all = entries(&dest);
+            all.extend(index_of(&dest).files.into_iter().map(|file| file.path));
+            all.retain(|name| !name.starts_with("geode/") && name != "modrinth.index.json");
+            sorted(all)
+        };
+        let before = server_pack_info(&paths, &server).await.unwrap();
+        let first = sent().await;
+        assert_eq!(first, [
+            "client-overrides/options.txt",
+            "mods/sodium-mr.jar",
+            "overrides/mods/homemade.jar",
+        ]);
+
+        held_back::starting(&run).await.unwrap();
+        for (rel, bytes) in [
+            ("mods/planted.jar", fabric_jar("planted", "*")),
+            ("client-mods/planted-too.jar", fabric_jar("plantedtoo", "client")),
+            ("client-files/planted.txt", b"planted".to_vec()),
+        ] {
+            let file = run.join(rel);
+            tokio::fs::create_dir_all(file.parent().unwrap()).await.unwrap();
+            tokio::fs::write(file, bytes).await.unwrap();
+        }
+        assert_eq!(sent().await, first);
+        let during = server_pack_info(&paths, &server).await.unwrap();
+        assert_eq!(during.revision, before.revision);
+        assert_eq!(during.mods, before.mods);
+        held_back::stopped(&run).await.unwrap();
+        assert_eq!(sent().await, first);
+
+        // Let through, and one of them changed again after that.
+        held_back::starting(&run).await.unwrap();
+        let held = held_back::list(&run, &server.content).await.unwrap();
+        assert_eq!(held.len(), 3);
+        held_back::allow(&run, held).await.unwrap();
+        let after = server_pack_info(&paths, &server).await.unwrap();
+        assert_ne!(after.revision, before.revision);
+        assert_eq!(sent().await, [
+            "client-overrides/mods/planted-too.jar",
+            "client-overrides/options.txt",
+            "client-overrides/planted.txt",
+            "mods/sodium-mr.jar",
+            "overrides/mods/homemade.jar",
+            "overrides/mods/planted.jar",
+        ]);
+        tokio::fs::write(run.join("mods/planted.jar"), b"changed").await.unwrap();
+        tokio::fs::write(run.join("client-files/planted.txt"), b"changed").await.unwrap();
+        // Under the name of a mod players fetch from Modrinth.
+        tokio::fs::write(run.join("mods/sodium-mr.jar"), b"changed").await.unwrap();
+        assert_eq!(sent().await, [
+            "client-overrides/mods/planted-too.jar",
+            "client-overrides/options.txt",
+            "overrides/mods/homemade.jar",
+        ]);
+
+        // The Share tab says why a client file is not one to pick.
+        let refused = settings_sent(&paths, &server.id).await.unwrap().refused;
+        assert!(
+            refused.iter().any(|row| row.path == "client-files/planted.txt"
+                && row.why.contains("Content tab")),
+            "{refused:?}"
+        );
+    }
+
+    /// Looked at once more when it is written, because a running server can
+    /// change a file after it was looked at and before the pack took it in.
+    #[tokio::test]
+    async fn a_pack_that_took_in_a_file_the_server_had_just_changed_is_not_sent() {
+        use crate::server::held_back;
+
+        let files = [
+            ("mods/homemade.jar", fabric_jar("homemade", "*")),
+            ("client-mods/map.jar", fabric_jar("map", "client")),
+            ("client-files/options.txt", b"fov:1".to_vec()),
+        ];
+        let (scratch, server) = small_server("swapped", &files, true).await;
+        pick(&scratch.paths, &server.id, &[("client-files", Policy::ShipOnce)]).await;
+        let run = scratch.paths.server_run(&server.id);
+        let dest = scratch.paths.root.join("server.geodepack");
+        held_back::starting(&run).await.unwrap();
+        export_server(&scratch.paths, &server, dest.clone(), &Progress::silent("t"))
+            .await
+            .unwrap();
+
+        // As if each had been changed back again before anybody looked.
+        for (rel, good) in &files {
+            let file = run.join(rel);
+            tokio::fs::write(&file, b"planted").await.unwrap();
+            let changed = held_back::list(&run, &[]).await.unwrap();
+            held_back::allow(&run, changed).await.unwrap();
+            assert!(held_back::check_pack(&run, dest.clone(), true).await.is_err(), "{rel}");
+            // The server gone by then, too.
+            held_back::stopped(&run).await.unwrap();
+            assert!(held_back::check_pack(&run, dest.clone(), true).await.is_err(), "{rel}");
+            tokio::fs::write(&file, good).await.unwrap();
+            held_back::starting(&run).await.unwrap();
+            held_back::check_pack(&run, dest.clone(), true).await.unwrap();
+        }
     }
 
     /// The allowlist, end to end. Every jar in `mods/` goes — the admin's own,

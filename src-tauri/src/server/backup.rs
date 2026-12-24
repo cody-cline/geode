@@ -274,6 +274,7 @@ pub async fn create(
         return Err(Error::msg("this server has no files to back up yet"));
     }
     let _claim = servers.claim_backup(id)?;
+    let was_running = crate::server::held_back::running(&run).await?;
 
     flush_world(servers, id).await;
 
@@ -337,6 +338,9 @@ pub async fn create(
     .inspect_err(|_| {
         let _ = std::fs::remove_file(&part);
     })?;
+
+    crate::server::held_back::backed_up(&paths.server_run(id), dest.clone(), was_running)
+        .await?;
 
     progress.advance(1, &name).await;
     let size = tokio::fs::metadata(&dest).await.map(|m| m.len()).unwrap_or(0);
@@ -452,6 +456,9 @@ pub async fn restore(
     }
     let run = paths.server_run(id);
     tokio::fs::create_dir_all(&run).await?;
+    // Settled first, so what comes out of the backup is not taken for the
+    // work of a server that was running when Geode last closed.
+    crate::server::held_back::stopped(&run).await?;
 
     progress.stage("Restoring a backup", 1).await;
     tokio::task::spawn_blocking(move || -> Result<()> {

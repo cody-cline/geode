@@ -2928,7 +2928,8 @@ pub async fn remove_server_content(
     let mut server = crate::server::load(&state.paths, &id).await?;
     let dir = crate::server::content_dir(&state.paths, &id, kind).await?;
     instance::content::remove_in(&dir, &mut server.content, kind, &file).await?;
-    server.save(&state.paths).await
+    server.save(&state.paths).await?;
+    crate::server::held_back::removed(&dir.join(&file)).await
 }
 
 #[tauri::command]
@@ -2941,7 +2942,9 @@ pub async fn set_server_content_enabled(
 ) -> Result<String> {
     let kind = parse_kind(&kind)?;
     let dir = crate::server::content_dir(&state.paths, &id, kind).await?;
-    instance::content::set_enabled_in(&dir, &file, enabled).await
+    let now = instance::content::set_enabled_in(&dir, &file, enabled).await?;
+    crate::server::held_back::renamed(&dir.join(&file), &dir.join(&now)).await?;
+    Ok(now)
 }
 
 /// Copy files the user picked into one of a server's folders.
@@ -2959,6 +2962,7 @@ pub async fn add_local_server_content(
     let kind = parse_kind(&kind)?;
     let dir = crate::server::content_dir(&state.paths, &id, kind).await?;
     tokio::fs::create_dir_all(&dir).await?;
+    let servers = tokio::fs::canonicalize(state.paths.servers()).await?;
 
     let mut added = 0;
     for file in files {
@@ -2968,9 +2972,46 @@ pub async fn add_local_server_content(
         };
         if tokio::fs::copy(&source, dir.join(name)).await.is_ok() {
             added += 1;
+            // The file picked, and not the copy, which a running server could
+            // have changed by now. One out of a server's own folder is no more
+            // the admin's for being copied, so nothing says that it is.
+            let from = tokio::fs::canonicalize(&source).await?;
+            if !from.starts_with(&servers) {
+                let picked = crate::net::sha256_file(&from).await?;
+                crate::server::held_back::put(&dir.join(name), picked).await?;
+            }
         }
     }
     Ok(added)
+}
+
+/// What this server put in its own mods folders while it ran, which players do
+/// not get until the admin says so.
+#[tauri::command]
+pub async fn list_server_held_back(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<crate::server::held_back::HeldBack>> {
+    let server = crate::server::load(&state.paths, &id).await?;
+    crate::server::held_back::list(&state.paths.server_run(&id), &server.content).await
+}
+
+/// Let players have some of those, once the admin has said yes to each by name
+/// outside the window.
+#[tauri::command]
+pub async fn send_server_held_back(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    files: Vec<crate::server::held_back::HeldBack>,
+) -> Result<()> {
+    use crate::server::held_back;
+
+    let server = crate::server::load(&state.paths, &id).await?;
+    let run = state.paths.server_run(&id);
+    let about = held_back::question(&run, &server.content, &server.name, &files).await?;
+    crate::desktop::ask_to(&app, "Send this to your players?", about, "sent", "").await?;
+    held_back::allow(&run, files).await
 }
 
 /// Newer versions available for what is installed in a server.

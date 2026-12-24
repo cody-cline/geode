@@ -16,7 +16,8 @@ use crate::events::{self, EventSink};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{broadcast, mpsc};
 
-use crate::error::{Error, Result};
+use crate::error::{Context, Error, Result};
+use crate::instance::nothing_hidden;
 use crate::net::Progress;
 use crate::paths::Paths;
 use crate::sandbox::Reach;
@@ -1153,7 +1154,13 @@ async fn start_again(
         },
     };
 
-    let pid = spawn(
+    // Last, because everything above may still move or fetch a file, and what
+    // is there now is what goes to players while this server runs.
+    let held = super::held_back::starting(&paths.server_run(id))
+        .await
+        .ctx("writing down which mods players get")?;
+    say_held(sink, id, &held);
+    let spawned = spawn(
         sink,
         paths,
         http,
@@ -1163,7 +1170,11 @@ async fn start_again(
         heap_ceiling_mb,
         restarts,
     )
-    .await?;
+    .await;
+    if spawned.is_err() {
+        let _ = super::held_back::stopped(&paths.server_run(id)).await;
+    }
+    let pid = spawned?;
 
     // Before the save, and not for tidiness: from here on there is a process,
     // and anything that went wrong afterwards must not leave a screen showing
@@ -1368,6 +1379,12 @@ async fn spawn(
             }
         };
 
+        // Before it counts as stopped, so that nothing starts it again first,
+        // and Geode closing waits for this as it waits for the server.
+        match super::held_back::stopped(&paths_for_wait.server_run(&id)).await {
+            Ok(held) => say_held(&sink_for_wait, &id, &held),
+            Err(e) => crate::ownlog::failed(Some(&format!("server:{id}")), &e.to_string()),
+        }
         registry.remove(&id);
         let (code, success) = match status {
             Ok(s) => (s.code(), s.success()),
@@ -1410,6 +1427,29 @@ async fn spawn(
     });
 
     Ok(pid)
+}
+
+/// Say in the console that a server left these files and players do not get
+/// them. The first few by name, since a server can make any number.
+fn say_held(sink: &EventSink, id: &str, held: &[String]) {
+    const NAMED: usize = 5;
+    if held.is_empty() {
+        return;
+    }
+    let mut names: Vec<_> =
+        held.iter().take(NAMED).map(|name| nothing_hidden(name)).collect();
+    if held.len() > NAMED {
+        names.push(format!("and {} more", held.len() - NAMED));
+    }
+    super::schedule::announce(
+        sink,
+        id,
+        format!(
+            "Added or changed while the server was running, so players do not get it until you \
+             say so in the server's Content tab: {}",
+            names.join(", ")
+        ),
+    );
 }
 
 /// What an admin keeps somewhere else and has linked to from the server's
@@ -2860,5 +2900,56 @@ mod tests {
                 .any(|line| line.contains("8192 MB rather than 16384 MB")),
             "the restart should be held to the host's ceiling as a click is: {said:?}"
         );
+    }
+
+    /// From the click to the exit: what is there when it starts is written
+    /// down, and what it left there itself is held back and said so by the time
+    /// anything is told that it has stopped.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_server_that_adds_a_mod_as_it_runs_says_so_when_it_stops() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let scratch = Scratch::new("server-adds-a-mod");
+        let paths = scratch.paths.clone();
+        let mut server = Server::new("SMP".into(), ServerKind::Fabric, "1.21.1".into());
+        server.jar = "server.jar".into();
+        server.eula_accepted = true;
+        server.settings.read_commands = false;
+        // Not what this is about, and not every machine that tests has one.
+        server.settings.allow_unsandboxed = true;
+        let java = paths.root.join("java");
+        server.settings.java_path = Some(java.to_string_lossy().to_string());
+        server.save(&paths).await.unwrap();
+
+        let run = paths.server_run(&server.id);
+        std::fs::create_dir_all(run.join("mods")).unwrap();
+        std::fs::write(run.join("server.jar"), b"jar").unwrap();
+        std::fs::write(run.join("server.properties"), "server-port=0\n").unwrap();
+        std::fs::write(run.join("mods/mine.jar"), b"mine").unwrap();
+        std::fs::write(&java, "#!/bin/sh\nprintf planted > mods/planted.jar\n").unwrap();
+        std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let recorder = std::sync::Arc::new(crate::events::Recorder::default());
+        let sink: EventSink = recorder.clone();
+        let registry = ServerRegistry::default();
+        start(&sink, &paths, &crate::net::client(), &registry, &server.id, None).await.unwrap();
+        for _ in 0..500 {
+            if recorder.topics().iter().any(|topic| topic == "geode://server-exit") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        let held = super::super::held_back::list(&run, &[]).await.unwrap();
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].path, "mods/planted.jar");
+        assert!(!super::super::held_back::running(&run).await.unwrap());
+        let topics = recorder.topics();
+        let exit = topics.iter().position(|topic| topic == "geode://server-exit").unwrap();
+        let said = recorder.events().iter().position(|(_, payload)| {
+            payload["line"].as_str().is_some_and(|line| line.contains("mods/planted.jar"))
+        });
+        assert!(said.unwrap() < exit);
     }
 }

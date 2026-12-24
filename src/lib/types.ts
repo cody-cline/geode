@@ -250,6 +250,20 @@ export interface ListedClientOnly {
   name: string;
 }
 
+/**
+ * A file that turned up in a server's mods folders, or changed there, while the
+ * server ran and that Geode did not put there. No player gets it until the
+ * admin says so.
+ */
+export interface HeldBack {
+  /** From the server's run directory: `mods/x.jar`. */
+  path: string;
+  sha256: string;
+}
+
+/** How many of those can be asked about at once. Rust refuses more. */
+export const HELD_BACK_AT_ONCE = 15;
+
 export interface ProviderRef {
   provider: Provider;
   id: string;

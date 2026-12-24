@@ -289,6 +289,8 @@ pub fn run() {
             commands::set_instance_image,
             commands::set_server_image,
             commands::add_local_server_content,
+            commands::list_server_held_back,
+            commands::send_server_held_back,
             commands::check_server_content_updates,
             commands::apply_server_content_update,
             commands::link_untracked_server_content,

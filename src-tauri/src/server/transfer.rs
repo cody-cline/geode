@@ -131,8 +131,9 @@ const CHUNK: usize = 256 * 1024;
 /// The sender's list of what to walk and the receiver's list of what to accept,
 /// which is why it is one list. `logs/` and `crash-reports/` are in `run/` and
 /// travel with it: unlike a backup, a transfer is the same server afterwards,
-/// and its history is part of it.
-const CARRIED: &[&str] = &["server.json", "run", "media", "backups"];
+/// and its history is part of it. What it put in its own mods folders is held
+/// back from players on the other machine as it was on this one.
+const CARRIED: &[&str] = &["server.json", "run", "media", "backups", "held-back.json"];
 
 /// What only a move carries: the server's sharing. See the module header for
 /// each one, and why a `share.json` is not among them.
@@ -1268,7 +1269,7 @@ mod tests {
 
     use super::*;
     use crate::paths::Scratch;
-    use crate::server::{Server, ServerKind};
+    use crate::server::{held_back, Server, ServerKind};
 
     /// A server with one file in each of the four things a transfer carries,
     /// plus an empty folder that is part of the server too.
@@ -2049,6 +2050,26 @@ mod tests {
             Some("box.example:25566"),
             "the address the links were built from travels, so the Share tab can say it has moved on"
         );
+    }
+
+    /// What a server put in its own mods folders is held back from players on
+    /// the next machine too, or copying it there and back would send them.
+    #[tokio::test]
+    async fn what_players_are_not_sent_travels_with_the_server() {
+        let here = Scratch::new("transfer-held-from");
+        a_server(&here.paths, "survival").await;
+        let run = here.paths.server_run("survival");
+        held_back::starting(&run).await.unwrap();
+        tokio::fs::write(run.join("client-mods/planted.jar"), b"planted").await.unwrap();
+        held_back::stopped(&run).await.unwrap();
+
+        for mode in [Mode::Copy, Mode::Move] {
+            let there = Scratch::new("transfer-held-to");
+            let bundle = joined(&bundled(&here.paths, "survival", mode).await);
+            received_as(&there.paths, "survival", mode, bundle).await.unwrap();
+            let held = held_back::list(&there.paths.server_run("survival"), &[]).await.unwrap();
+            assert_eq!(held[0].path, "client-mods/planted.jar");
+        }
     }
 
     /// The password a move carries arrives readable by nobody else.

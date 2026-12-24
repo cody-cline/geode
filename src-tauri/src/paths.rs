@@ -423,6 +423,13 @@ fn named(dir: PathBuf, name: &str) -> PathBuf {
     }
 }
 
+/// The list of what a server's players may be sent, by its `run/`. Beside that
+/// and not inside it, where the server could write to it. See
+/// [`crate::server::held_back`].
+pub fn held_back_beside(run: &Path) -> PathBuf {
+    run.with_file_name("held-back.json")
+}
+
 /// How a file on disk goes into a zip Geode writes.
 ///
 /// An entry that will pass 4 GiB has to say so before its first byte, or the

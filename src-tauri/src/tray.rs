@@ -51,6 +51,7 @@
 //! which is the thing they could not do.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -534,7 +535,21 @@ pub fn teardown(app: &AppHandle) {
     // Give the router its port back. Bounded inside, so a router that has
     // stopped answering cannot hold the exit up; if this never runs — a crash —
     // the mapping's lease runs out instead.
-    tauri::async_runtime::block_on(state.share.shutdown());
+    //
+    // And wait for the servers to be gone, because what each left in its mods
+    // folders is written down as it goes, and a mod added by hand once Geode
+    // is closed is to be told from that. Bounded too: one that takes longer is
+    // looked at when it is next started.
+    let gone = async {
+        while !state.servers.running_ids().is_empty() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tauri::async_runtime::block_on(async {
+        tokio::join!(state.share.shutdown(), async {
+            let _ = tokio::time::timeout(Duration::from_secs(5), gone).await;
+        })
+    });
 }
 
 #[cfg(test)]
