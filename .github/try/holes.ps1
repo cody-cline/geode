@@ -69,6 +69,8 @@ Try-It 'speaks' { $v.Speak('hello there') }
 Try-It 'with a voice given' { $c = New-Object -ComObject SAPI.SpObjectTokenCategory; $c.SetId('HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech\Voices', $false); $t = $c.EnumerateTokens(); $v.Voice = $t.Item(0); "$($t.Count) $($v.Voice.Id) $($v.Speak('hello again'))" }
 Try-It 'outputs' { $v.GetAudioOutputs().Count }
 Try-It 'into memory' { $m = New-Object -ComObject SAPI.SpMemoryStream; $v.AudioOutputStream = $m; $r = $v.Speak('hello memory'); "$r $($m.GetData().Length)" }
+Try-It 'straight to the loudspeaker' { $v = New-Object -ComObject SAPI.SpVoice; $o = New-Object -ComObject SAPI.SpMMAudioOut; $v.AudioOutputStream = $o; "$($v.Speak('hello there loudspeaker')) $($v.Status.RunningState)" }
+Try-It 'the same, not waiting' { $v = New-Object -ComObject SAPI.SpVoice; $v.AudioOutputStream = New-Object -ComObject SAPI.SpMMAudioOut; $r = $v.Speak('hello there again', 1); "$r $($v.WaitUntilDone(8000))" }
 Try-It 'the registry' { (Get-ChildItem HKLM:\SOFTWARE\Microsoft\Speech\Voices\Tokens).Name -join ' ' }
 Try-It 'own registry' { (Get-ChildItem HKCU:\Software\Microsoft\Speech -ErrorAction Stop).Name -join ' ' }
 Try-It 'make there' { New-Item HKCU:\Software\Microsoft\Speech\Try -Force -ErrorAction Stop | Out-Null; 'made' }
@@ -77,10 +79,18 @@ Set-Content C:\try\Speak.java 'public class Speak { public static void main(Stri
 & C:\try\jdk\bin\javac.exe -d C:\try\lib C:\try\Speak.java
 foreach ($how in 'free', 'boxed') { "-- $how"; & $exe $how - $java C:\try\lib "C:\try\own-$how" -cp C:/try/lib Speak 2>&1 | Select-String -NotMatch 'Sharing is only' }
 "==== copying, by itself"
+Set-Content C:\try\lib\clip.ps1 @'
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type 'using System; using System.Runtime.InteropServices; public class C { [DllImport("user32.dll", SetLastError=true)] public static extern bool OpenClipboard(IntPtr w); [DllImport("user32.dll")] public static extern bool CloseClipboard(); [DllImport("user32.dll")] public static extern uint EnumClipboardFormats(uint f); [DllImport("user32.dll", SetLastError=true)] public static extern IntPtr GetClipboardData(uint f); [DllImport("user32.dll")] public static extern int GetClipboardFormatName(uint f, System.Text.StringBuilder b, int n); [DllImport("kernel32.dll")] public static extern UIntPtr GlobalSize(IntPtr h); }'
+$b = [C]::OpenClipboard([IntPtr]::Zero); "outside, clipboard open $b"
+$f = 0; while (($f = [C]::EnumClipboardFormats($f)) -ne 0) { $n = New-Object Text.StringBuilder 100; [void][C]::GetClipboardFormatName($f, $n, 100); $h = [C]::GetClipboardData($f); $e = [Runtime.InteropServices.Marshal]::GetLastWin32Error(); "outside, format $f $n handle $h size $(if ($h -ne 0 -and $f -ne 2) { [C]::GlobalSize($h) }) error $(if ($h -eq 0) { $e })" }
+[void][C]::CloseClipboard()
+$i = [Windows.Forms.Clipboard]::GetImage(); "outside, an image: $($i.Width)"
+'@
 foreach ($how in 'free', 'boxed') {
   "-- $how"; $log = "C:\try\front-$how.txt"
   $p = Start-Process $exe -ArgumentList $how, '-', $java, $lib, "C:\try\own-$how", '@C:\try\lib\args.txt', 'front' -PassThru -NoNewWindow -RedirectStandardOutput $log
-  $n = 0; while (-not $p.HasExited -and $n -lt 60) { Start-Sleep 1; $n++; if ((Get-Content $log -Raw) -match 'COPIED' -and -not $done) { $done = $true; "outside, an image: " + (powershell -STA -Command "Add-Type -AssemblyName System.Windows.Forms; `$i = [Windows.Forms.Clipboard]::GetImage(); `$i.Width") } }
+  $n = 0; while (-not $p.HasExited -and $n -lt 60) { Start-Sleep 1; $n++; if ((Get-Content $log -Raw) -match 'COPIED' -and -not $done) { $done = $true; Get-Content C:\try\lib\clip.ps1 -Raw | powershell -STA -NoProfile -Command - } }
   $done = $false; if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }; Get-Content $log | Select-String 'awt|front'
 }
 "==== how much room, by each Java"

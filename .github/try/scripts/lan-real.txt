@@ -2,9 +2,11 @@
 server vanilla 1.21.1 25590
 stopserver
 run New-Item -ItemType Directory -Force C:\try\geode\instances\try-a\.minecraft\saves | Out-Null; Copy-Item -Recurse (Get-ChildItem C:\try\geode\servers -Recurse -Directory -Filter world | Select-Object -First 1).FullName C:\try\geode\instances\try-a\.minecraft\saves\world; Remove-Item C:\try\geode\instances\try-a\.minecraft\saves\world\session.lock; (Get-ChildItem C:\try\geode\instances\try-a\.minecraft\saves\world).Name -join ' '
+echo the question the server had asked, answered and forgotten
+run Get-Content C:\try\scripts\allow.ps1 -Raw | iex; Start-Sleep 3; $r = Get-NetFirewallApplicationFilter -PolicyStore PersistentStore | Where-Object Program -like '*geode*java*' | Get-NetFirewallRule; "rules $(@($r).Count)"; $r | Remove-NetFirewallRule; "rules $(@(Get-NetFirewallApplicationFilter -PolicyStore PersistentStore | Where-Object Program -like '*geode*java*').Count)"
 option guiScale:2
 game A vanilla 1.21.1 boxed
-wait A 200 Sound engine started
+wait A 200 textures/atlas/gui.png-atlas
 sleep 15
 front
 echo nothing has asked yet
