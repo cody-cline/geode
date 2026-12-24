@@ -457,21 +457,12 @@ pub async fn spawn(
     let mut command = game_command(&plan, &instance.overrides);
     let mut beside = tokio::task::JoinSet::<()>::new();
     if !instance.overrides.runs_free() {
-        let say = |line: String, level: &str| {
-            let line = log::LogEntry::geode(&instance.id, line, level);
-            events::emit(&Some(sink.clone()), "geode://log", &line);
-        };
         let (window, id) = (Some(sink.clone()), instance.id.clone());
-        let microphone_refused = move || {
-            let line = "Something in this game asked for the microphone, which is off in this \
-                        instance's Settings, and did not get it.";
-            events::emit(&window, "geode://log", &log::LogEntry::geode(&id, line.into(), "WARN"));
+        let say = move |line: String, level: &str| {
+            events::emit(&window, "geode://log", &log::LogEntry::geode(&id, line, level));
         };
         match crate::sandbox::unavailable().await {
-            None => {
-                (command, beside) =
-                    sandbox::command(paths, instance, &plan, say, microphone_refused).await?
-            }
+            None => (command, beside) = sandbox::command(paths, instance, &plan, say).await?,
             Some(why) => say(format!("Starting without a sandbox. {why}"), "WARN"),
         }
     }

@@ -179,10 +179,9 @@ library with no webview in its dependency tree at all.
   home are opened to what is in one, and the app asks it in a system dialog the
   window cannot answer (`desktop.rs`). Without a yes nothing in that save is
   written. `geoded` has no window and does not ask: whoever holds its token may
-  change this. Not working in there: dragging a file onto the window, an input
-  method that needs the message bus, and a `-javaagent` or any other file named
-  by a path outside the instance, unless there is a link to its folder in
-  `.minecraft`.
+  change this. Not working in there: dragging a file onto the window, and a
+  `-javaagent` or any other file named by a path outside the instance, unless
+  there is a link to its folder in `.minecraft`.
 
   On Windows and macOS (`launch/sandbox_elsewhere.rs`) the same is there and is
   off until somebody turns it on for an instance, because nobody has played for
