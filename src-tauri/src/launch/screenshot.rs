@@ -47,11 +47,19 @@ pub fn copy(asked: &str, game_dir: &Path, copies: &Path) -> Option<OsString> {
     let mut dots = vec![0; reader.output_buffer_size()?];
     let shape = reader.next_frame(&mut dots).ok()?;
 
-    let _ = std::fs::remove_dir_all(copies);
     std::fs::create_dir_all(copies).ok()?;
-    let to = copies.join(name(rel.file_stem()?));
-    let out = BufWriter::new(File::create_new(&to).ok()?);
-    let mut encoder = png::Encoder::new(out, wide, high);
+    for old in std::fs::read_dir(copies).ok()?.flatten() {
+        let _ = std::fs::remove_file(old.path());
+    }
+    // On Windows one can still be open in a window that keeps it there.
+    let name = name(rel.file_stem()?);
+    let free = |nth| {
+        let more = if nth > 1 { format!(" ({nth})") } else { String::new() };
+        let to = copies.join(format!("{name}{more}.png"));
+        File::create_new(&to).ok().map(|out| (to, out))
+    };
+    let (to, out) = (1..100).find_map(free)?;
+    let mut encoder = png::Encoder::new(BufWriter::new(out), wide, high);
     encoder.set_color(shape.color_type);
     encoder.set_depth(shape.bit_depth);
     encoder.set_compression(png::Compression::Fast);
@@ -63,13 +71,13 @@ pub fn copy(asked: &str, game_dir: &Path, copies: &Path) -> Option<OsString> {
 
 /// Minecraft's own name for it, `2026-12-24_14.09.33`, because that is what the
 /// window it opens in is called. Any other could be a name that means something.
-fn name(stem: &OsStr) -> String {
+fn name(stem: &OsStr) -> &str {
     let own = |name: &&str| {
         name.starts_with(|c: char| c.is_ascii_digit())
             && name.len() < 40
             && name.chars().all(|c| c.is_ascii_digit() || "-_.".contains(c))
     };
-    format!("{}.png", stem.to_str().filter(own).unwrap_or("screenshot"))
+    stem.to_str().filter(own).unwrap_or("screenshot")
 }
 
 /// Open `rel` in `folder` for reading, with no link anywhere on the way: the
@@ -186,6 +194,19 @@ mod tests {
             let mut dots = vec![0; reader.output_buffer_size().unwrap()];
             reader.next_frame(&mut dots).unwrap();
             assert_eq!(dots, (0..18).collect::<Vec<u8>>());
+        }
+
+        // Clicked again while the last one is open in a window that lets nobody
+        // else have it, which only Windows knows.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let asked = "screenshots/2026-12-24_14.09.33.png";
+            let first = copy(asked).unwrap();
+            let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&first).unwrap();
+            assert_eq!(copy(asked).unwrap(), copies.join("2026-12-24_14.09.33 (2).png"));
+            drop(held);
+            assert_eq!(copy(asked).unwrap(), first);
         }
 
         for no in [
