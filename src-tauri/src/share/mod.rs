@@ -33,6 +33,7 @@
 //! itself, which keeps a pack small, keeps its mods current, and keeps Geode
 //! out of the business of redistributing other people's work.
 
+pub mod answers;
 pub mod code;
 pub mod fetch;
 pub mod host;
@@ -40,8 +41,11 @@ pub mod identity;
 pub mod join;
 pub mod link;
 pub mod manifest;
+#[cfg(target_os = "linux")]
+mod offline;
 pub mod pack;
 pub mod packlink;
 pub mod portmap;
 pub mod service;
 pub mod trust;
+mod wire;

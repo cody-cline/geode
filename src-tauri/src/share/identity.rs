@@ -15,7 +15,10 @@ use std::io::{ErrorKind, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use rustls::crypto::ring::sign::any_ecdsa_type;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::sign::Signer;
+use rustls::SignatureScheme;
 use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
@@ -25,6 +28,9 @@ use super::link::Pin;
 
 const CERT_FILE: &str = "identity.crt";
 const KEY_FILE: &str = "identity.key";
+
+/// How the key signs, which goes with the kind of key [`create`] makes.
+pub(super) const SCHEME: SignatureScheme = SignatureScheme::ECDSA_NISTP256_SHA256;
 
 /// The only name the certificate carries. Players check the fingerprint, not
 /// the name, so this one is deliberately unresolvable and says nothing about
@@ -67,6 +73,15 @@ impl Identity {
     /// What goes in a link: SHA-256 over the certificate's DER bytes.
     pub fn pin(&self) -> Pin {
         Pin(Sha256::digest(&self.cert_der).into())
+    }
+
+    /// The key, to sign with and not to hand on.
+    pub(super) fn signer(&self) -> Result<Box<dyn Signer>> {
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.key_der.clone()));
+        any_ecdsa_type(&key)
+            .ok()
+            .and_then(|key| key.choose_scheme(&[SCHEME]))
+            .ok_or_else(|| Error::msg("this machine's sharing key is not one Geode made"))
     }
 
     /// A rustls server configuration presenting this certificate, on the

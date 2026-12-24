@@ -195,6 +195,18 @@ pub(crate) fn resolved(path: &Path) -> PathBuf {
     }
 }
 
+/// The folder of each Java that is not one of the system's, by its real name
+/// and by the one it was found under, for a program that is to be shown the
+/// system and those.
+pub(crate) fn homes(paths: &Paths) -> Vec<PathBuf> {
+    candidate_binaries(paths)
+        .into_iter()
+        .flat_map(|java| [resolved(&java), java])
+        .filter_map(|java| Some(java.parent()?.parent()?.to_path_buf()))
+        .filter(|home| !home.starts_with("/usr") && crate::sandbox::is_java(home))
+        .collect()
+}
+
 /// Every distinct JVM we can find, sorted newest-major first.
 pub async fn detect(paths: &Paths) -> Vec<JavaInstall> {
     // Resolved because what it is compared with is: a data folder reached

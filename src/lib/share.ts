@@ -676,14 +676,27 @@ const portCosts =
 /** Whether the pack server itself is up, and what is being done about it. */
 export function listenLine(status: ShareStatus): StatusLine {
   if (status.listening) {
+    // What to do about it is in the reason, which is Rust's own words.
+    const open = status.unsandboxed
+      ? ` It is not in a sandbox, so someone who broke into it could reach your files. ${sentence(status.unsandboxed)}`
+      : "";
     return {
-      tone: "ok",
+      tone: open ? "warn" : "ok",
       title: `Listening on port ${status.port}`,
-      detail: `Players' Geode connects here to fetch the pack.${windowsFirewall}`,
+      detail: `Players' Geode connects here to fetch the pack.${windowsFirewall}${open}`,
     };
   }
   const retry = status.retry;
   const why = status.listenError ? `${sentence(status.listenError)} ` : "";
+  // Nothing to do with the port, so none of what follows about ports. The words
+  // are Rust's: `share/service.rs` and `share/answers.rs`.
+  if (retry && status.listenError?.startsWith("the part of Geode")) {
+    return {
+      tone: retry.needsYou ? "bad" : "warn",
+      title: "Sharing has stopped",
+      detail: `${sentenceCase(why)}Geode keeps starting it again. Nobody can download a pack until it runs.`,
+    };
+  }
   // Still trying is not broken: the usual cause is another Geode that has just
   // closed and is still giving the port back, which takes a few seconds.
   if (retry && !retry.needsYou) {

@@ -60,6 +60,7 @@
 
 pub mod api;
 pub mod console;
+pub mod lock;
 pub mod serve;
 pub mod settings;
 pub mod shutdown;
@@ -104,6 +105,9 @@ pub struct Host {
     pub transfers: Arc<Semaphore>,
     /// The installs and backups requests have started and not waited for.
     pub jobs: Arc<Jobs>,
+    /// Why this host has no sandbox of its own, or `None` when it is in one:
+    /// see [`lock`].
+    pub unlocked: Option<String>,
 }
 
 /// The work this host is still doing for requests it has already answered.
@@ -163,12 +167,14 @@ impl Host {
             sockets: Arc::new(Semaphore::new(console::MAX_SOCKETS)),
             transfers: Arc::new(Semaphore::new(1)),
             jobs: Arc::default(),
+            unlocked: None,
         }
     }
 }
 
-/// Start the host and run until it is asked to stop.
-pub async fn run() -> Result<()> {
+/// Start the host and run until it is asked to stop. `unlocked` is why it is
+/// not in a sandbox of its own, or `None` when it is in one.
+pub async fn run(unlocked: Option<String>) -> Result<()> {
     let settings = Settings::from_env()?;
     let paths = Paths::new();
     paths
@@ -185,11 +191,13 @@ pub async fn run() -> Result<()> {
         crate::ownlog::say(format!("starting with default settings: {e}"));
         crate::config::Config::default()
     });
-    let host = Arc::new(Host::new(
+    let mut host = Host::new(
         Arc::new(AppState::new(paths.clone(), config)),
         settings.token,
         settings.max_heap_mb,
-    ));
+    );
+    host.unlocked = unlocked;
+    let host = Arc::new(host);
 
     // What [`Settings`] noticed about how this host was configured and would
     // not refuse to start over — the token file's permissions, today. Through
@@ -198,6 +206,15 @@ pub async fn run() -> Result<()> {
     // and should not grow one to say a sentence.
     for warning in settings.warnings {
         notice(&host.sink, warning);
+    }
+    if let Some(why) = &host.unlocked {
+        notice(
+            &host.sink,
+            format!(
+                "not in a sandbox of its own, so somebody who broke in would reach whatever \
+                 this account can. {why}"
+            ),
+        );
     }
 
     // The scheduled backups and commands each server carries. The app runs
@@ -223,7 +240,11 @@ pub async fn run() -> Result<()> {
     // hold off the route that would let somebody ask what is going on.
     start_the_ones_asked_for(&host).await;
 
-    shutdown::asked_to_stop().await;
+    if host.unlocked.is_none() {
+        lock::told_to_stop().await;
+    } else {
+        shutdown::asked_to_stop().await;
+    }
     // The ticker first, so nothing new starts while we are stopping — a
     // scheduled backup begun now would be racing the shutdown below for the
     // same files. It does not stop one already running: `backup::create` zips

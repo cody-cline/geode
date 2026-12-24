@@ -1042,6 +1042,8 @@ export interface ShareStatus {
   port: number;
   /** Why it could not start listening, e.g. the port is already taken. */
   listenError: string | null;
+  /** While it is listening: why the part of Geode that players talk to is not in a sandbox, or null when it is in one. */
+  unsandboxed: string | null;
   /** While something is shared and nothing listens: how trying again is going. Null when nothing is being tried. */
   retry: ShareRetry | null;
   mapping: PortMappingStatus;

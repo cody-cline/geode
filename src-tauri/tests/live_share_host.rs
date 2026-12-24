@@ -122,6 +122,9 @@ struct Scratch {
 
 impl Scratch {
     fn new(tag: &str) -> Self {
+        // What players talk to is one of Geode's own programs started again,
+        // and this is not one.
+        geode_lib::share::answers::start_as(env!("CARGO_BIN_EXE_geoded"));
         let root =
             std::env::temp_dir().join(format!("geode-live-share-{tag}-{}", uuid::Uuid::new_v4()));
         // Never the real one, and never inside it. The user's own data
@@ -731,39 +734,32 @@ async fn nothing_is_built_before_a_code_matches() {
     let port = host.local_addr.port();
     let wrong = a_different_code(&code);
 
+    // Empty is not enough to say: a pack built and removed again leaves it
+    // empty too. That changes when the folder itself last changed.
     let dir = outgoing(paths);
-    assert!(
-        !dir.exists(),
-        "the host is meant to clear {} as it starts",
-        dir.display()
-    );
+    let changed = || std::fs::metadata(&dir).unwrap().modified().unwrap();
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    let before = changed();
 
     for path in [INFO_PATH, PACK_PATH] {
         for presented in [None, Some(wrong.raw()), Some("not a code at all")] {
             let reply = ask(port, pin, path, presented).await;
             assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
-            assert!(
-                !dir.exists(),
-                "a refused {path} request created {}",
-                dir.display()
-            );
+            assert_eq!(changed(), before, "a refused {path} request wrote a pack");
         }
     }
 
     let preview = join::preview(link_to("127.0.0.1", port, &code, pin))
         .await
         .unwrap();
-    assert!(
-        !dir.exists(),
-        "a preview describes the pack without writing one"
-    );
+    assert_eq!(changed(), before, "a preview describes the pack without writing one");
 
     let dest = paths.root.join("downloaded.geodepack");
     join::download(&preview.link, &dest, &Progress::silent("live-share"))
         .await
         .unwrap();
     assert!(
-        dir.exists(),
+        changed() > before,
         "an accepted download is meant to build its pack in {}",
         dir.display()
     );

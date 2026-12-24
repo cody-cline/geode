@@ -24,6 +24,7 @@ pub struct Reach {
     outlives_geode: bool,
     #[cfg(target_os = "linux")]
     no_sockets: bool,
+    makes_its_own: bool,
     #[cfg(target_os = "linux")]
     options: Vec<std::ffi::OsString>,
 }
@@ -117,6 +118,13 @@ impl Reach {
             }
         }
         Ok(self)
+    }
+
+    /// Let it make sandboxes, and symbolic links, as nothing else in one may.
+    /// For Geode's own host, which starts servers and unpacks Javas.
+    pub fn makes_its_own(mut self) -> Self {
+        self.makes_its_own = true;
+        self
     }
 
     /// One more of bubblewrap's own options, after the folders above. For the

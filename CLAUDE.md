@@ -146,13 +146,15 @@ gated by `tsc` alone, which is strict (`noUnusedLocals`,
 on its own serves a UI with no backend to talk to, which is why the palette
 page at `?palette` exists.
 
-Integration tests live in `src-tauri/tests/`. Three of the files run offline in
-a normal `cargo test` — `backup_roundtrip.rs` (five tests that write and
+Integration tests live in `src-tauri/tests/`. Five of the files run offline in
+a normal `cargo test` — `pack_host.rs` and `host_lock.rs` (the process players
+talk to and a locked `geoded`, each started for real and asked through `/proc`
+what it can reach), `backup_roundtrip.rs` (five tests that write and
 restore a real zip, and an ignored sixth that does it with a file over 4 GiB),
 `header_wire_format.rs` (one that proves a bcrypt CurseForge key reaches the
 socket unmangled) and `curseforge_fingerprints.rs` (24 that pin what a
 fingerprint lookup puts on the wire).
-All three serve themselves from a
+All five serve themselves from a
 `TcpListener` on localhost or a scratch directory; none reaches a real API. The
 fifteen `live_*` files hold 100 tests, all but two `#[ignore]`d (`live_launch.rs`
 has two offline ones, for how it judges a log and stops what it started) because
@@ -365,7 +367,14 @@ a licensing position as much as a size optimisation — see
 
 **`share/host.rs` faces the open internet.** It is the one listener strangers
 reach, so treat its ceilings, its uniform 401, and its rule that nothing is read
-from disk until a code has matched as load-bearing. A share code is compared in
+from disk until a code has matched as load-bearing. It is a process of its own,
+which `share/answers.rs` starts: `geode answer-players`, in a sandbox that holds
+the built packs and nothing else, with no network but the port it is handed.
+Write `answers.rs` as if a stranger were running the other side, because one day
+one may be. It decides everything (which code opens what, how many packs are
+built, how much disk they take), the codes and the certificate's key stay there,
+and the five questions in `share/wire.rs` are all that is ever answered. A new
+question must not name a file, a server or a program. A share code is compared in
 constant time, a certificate fingerprint never authenticates on its own without
 the handshake signature, and anything arriving back from the webview is re-parsed
 by the same strict parser as a link off the internet. The sharing traps in
@@ -521,6 +530,13 @@ to ship `ops.json`.
   running (`tray.rs`), and the same rule as the shutdown above holds in the
   other direction: nothing starts after the registry is marked closing, which
   is why `server/run.rs` asks again immediately before it spawns a JVM.
+  Outside a container the host starts itself again in a sandbox
+  (`daemon/lock.rs`) holding `GEODE_HOME`, the system and the Javas, and each
+  server gets one of its own inside that. The process outside only waits, and
+  passes on being asked to stop by closing a pipe. Whatever it hands over is
+  found without trusting anything in `GEODE_HOME`, where whoever broke in the
+  last time could have left a link. A host that cannot do this runs as it is,
+  and says so in its log and at `/v1/host`.
   Moving or copying a whole
   server between the app and a host is `server/transfer.rs` with two routes in
   `daemon/api.rs`; its rules — verify by digest, delete nothing until the other

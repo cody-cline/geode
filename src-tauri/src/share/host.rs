@@ -1,4 +1,4 @@
-//! Serving shared servers' packs to players: the admin's side of a join.
+//! The pack host: the one part of Geode strangers on the internet can talk to.
 //!
 //! One TLS listener on one port, for every server this machine shares. A
 //! request names no server; the share code in its `Authorization` header is
@@ -12,6 +12,12 @@
 //!
 //! Anything else is a 404, and a missing or wrong code is a 401 after a short,
 //! fixed delay — the same body and the same delay whichever was wrong.
+//!
+//! It runs as a process of its own, sandboxed, and is written as if somebody
+//! had already broken into it. It holds no share code, no key and no list of
+//! servers, and can read one folder: the packs being sent. Everything else it
+//! asks Geode for, down a pipe, in the few words of [`super::wire`], and
+//! [`super::answers`] is where Geode decides what to say.
 //!
 //! This is reachable from the whole internet by design, so it is written to be
 //! cheap to refuse: a cap on connections from any one source and on
@@ -33,10 +39,10 @@
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::convert::Infallible;
-use std::future::Future;
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -46,31 +52,31 @@ use hyper::body::{Bytes, Frame, Incoming};
 use hyper::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE};
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
+use rustls::pki_types::CertificateDer;
+use rustls::sign::{CertifiedKey, Signer, SigningKey, SingleCertAndKey};
+use rustls::{SignatureAlgorithm, SignatureScheme};
 use serde::{Deserialize, Serialize};
 use socket2::{Domain, Protocol, Socket, Type};
+use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{watch, Notify, Semaphore};
+use tokio::sync::{mpsc, oneshot, Notify};
 use tokio::time::Instant;
 use tokio_rustls::TlsAcceptor;
 use tokio_util::io::ReaderStream;
 
-use crate::error::{Error, Result};
-use crate::events::{self, EventSink};
-use crate::net::Progress;
-use crate::paths::Paths;
-use crate::server::share::{ServerShare, Shared};
-use crate::server::Server;
-
+use super::answers::OUTGOING_LIMIT;
+pub use super::answers::{Host, PACK_FAILED_EVENT};
+use super::identity::SCHEME;
 use super::join::MAX_PACK_BYTES;
+use super::wire::{self, Answer, Ask, Listen, Said, Start, Started};
+
+/// What makes this program the pack host instead of what it usually is. The
+/// folder it reads packs from comes after it.
+pub(super) const MODE: &str = "answer-players";
 
 /// The request paths, shared with the client in [`super::join`].
 pub const INFO_PATH: &str = "/geode/v1/info";
 pub const PACK_PATH: &str = "/geode/v1/pack";
-
-/// Sent with a [`PackFailed`] when a player's request could not be answered
-/// because the server's pack would not build. What the player is told carries
-/// no reason at all, so without this nobody but a terminal ever learns of it.
-pub const PACK_FAILED_EVENT: &str = "geode://share-pack-failed";
 
 /// Connections one source may hold at once; past this, its new ones are closed
 /// unread. A player makes one at a time — the preview, then the download — so
@@ -172,61 +178,6 @@ const DOWNLOADS_PER_SOURCE: usize = PER_SOURCE / 2;
 /// can occupy, however many connections they open.
 const MAX_PREVIEWS: usize = 16;
 
-/// Bytes of built packs kept on disk for downloads under way, together.
-///
-/// Every download sends a pack built for it alone, kept until its connection
-/// ends, so without this someone with the code reading each of
-/// [`MAX_DOWNLOADS`] downloads at the minimum pace keeps as many copies of a
-/// big pack on the admin's disk for days. Enough for every download at once of
-/// a pack up to 256 MiB, and for two at once of the largest a player's Geode
-/// accepts.
-///
-/// A download holds room from the moment it counts: as much as its server's
-/// pack took when last built, so one there is no room for is refused before
-/// its pack is built rather than after; then as much as its own pack takes.
-/// Past the limit a new download is told the server is busy.
-///
-/// Not quite the most there can be on disk. A pack still being written counts
-/// as what the last one built for its server took, and as nothing before there
-/// is one, so up to [`MAX_BUILDS`] can come out bigger than what is held for
-/// them before anybody knows.
-const OUTGOING_LIMIT: u64 = 8 << 30;
-
-/// How long a pack found to be bigger than [`MAX_PACK_BYTES`] is taken to be so
-/// still, before it is built again to see.
-///
-/// The only way to learn how big a pack is is to build it, and every joined
-/// player's Geode asks each time they press Play, so without this a server past
-/// the limit is hashed, compressed and thrown away whole for every one of them.
-/// It cannot be remembered for good for the same reason: nothing else would
-/// notice the admin taking mods out until sharing next started. Stopping
-/// `config/` or a file being sent from the Share tab does not wait for this:
-/// see [`Gate::revoke`].
-const TOO_BIG_FOR: Duration = Duration::from_secs(60);
-
-/// How long a server's description is answered from the one last worked out.
-///
-/// Working one out reads every jar in the server's `mods/` and `client-mods/`,
-/// and hashes the ones added by hand and any config sent for its revision,
-/// which for a few hundred mods takes a while, and a preview's connection holds
-/// its place for all of it — a connection that showed a code is never dropped
-/// for a newcomer. Worked out one at a time and reused for this long, a flood
-/// of previews costs one read of the mods every few seconds, and is otherwise
-/// answered at once.
-///
-/// A revision answered from here can be a few seconds older than the server,
-/// so a check made inside that window can be told nothing has changed when
-/// something just did. Nothing is missed by it: what a player keeps is the
-/// revision carried by the pack they actually received, never the one a
-/// description named, so the next check — seconds later — compares against the
-/// server as it is now and updates then.
-const PREVIEW_FRESH: Duration = Duration::from_secs(5);
-
-/// Packs being built at once. Building one hashes and compresses a server's
-/// mods, which is real work for the admin's disk and processor, and every
-/// request for a pack starts one; past this they wait their turn.
-const MAX_BUILDS: usize = 2;
-
 /// Added before every refusal of a code. Guessing is already hopeless against
 /// fifty bits; this just makes it hopeless more slowly.
 const REFUSAL_DELAY: Duration = Duration::from_millis(400);
@@ -243,22 +194,27 @@ const BUSY: &str = "this server is busy sending its pack to other players — tr
 /// asking again in a moment is answered from it.
 const DESCRIBING: &str = "this server is busy answering other players — try again in a moment";
 
+/// What a player is told when their answer could not be had. The reason is not
+/// in it, nor known here: the admin's own Geode says it to them.
+const FAILED: &str = "the server could not prepare its pack — ask its admin to check Geode";
+
 /// The limits a code holder's connections are held to, together so a test can
-/// shrink them.
+/// shrink them. The last two are about packs on disk, which are Geode's to
+/// keep: see [`super::answers`].
 #[derive(Debug, Clone, Copy)]
-struct Limits {
+pub(super) struct Limits {
     /// [`STALL_LIMIT`].
-    window: Duration,
+    pub window: Duration,
     /// [`MIN_PROGRESS`].
-    min_progress: u64,
+    pub min_progress: u64,
     /// [`MAX_DOWNLOADS`].
-    downloads: usize,
+    pub downloads: usize,
     /// [`MAX_PREVIEWS`].
-    previews: usize,
+    pub previews: usize,
     /// [`MAX_PACK_BYTES`].
-    pack: u64,
+    pub pack: u64,
     /// [`OUTGOING_LIMIT`].
-    outgoing: u64,
+    pub outgoing: u64,
 }
 
 impl Default for Limits {
@@ -356,129 +312,241 @@ pub struct PackInfo {
     pub listing: Option<super::manifest::Listing>,
 }
 
-/// A running pack server.
-pub struct Host {
-    pub local_addr: SocketAddr,
-    gate: Arc<Gate>,
-    stop: watch::Sender<bool>,
-    task: tokio::task::JoinHandle<()>,
+/// Be the pack host, and nothing else, if that is what this process was started
+/// for. Both of Geode's programs ask before they do anything at all.
+pub fn run_if_asked() {
+    let mut args = std::env::args_os().skip(1);
+    if !args.next().is_some_and(|mode| mode == MODE) {
+        return;
+    }
+    let packs = PathBuf::from(args.next().unwrap_or_default());
+    // Before there is a second thread, which this would not reach.
+    #[cfg(target_os = "linux")]
+    if let Err(e) = super::offline::go_offline() {
+        use std::io::Write;
+        // Geode reads this out to the admin.
+        let _ = writeln!(std::io::stderr(), "It could not give up the network: {e}.");
+        std::process::exit(1);
+    }
+    if let Ok(runtime) = tokio::runtime::Runtime::new() {
+        runtime.block_on(run(packs, tokio::io::stdin(), tokio::io::stdout(), Arc::default()));
+    }
+    // Rather than returning, which would wait for the thread that reads the
+    // pipe, and so for Geode to say one more thing.
+    std::process::exit(0);
 }
 
-impl Host {
-    /// Listen on `port` over IPv4 and IPv6 both, and serve until [`Host::stop`].
-    ///
-    /// Port 0 binds any free port, which is what tests use; the address actually
-    /// bound is in `local_addr`.
-    ///
-    /// `sink` is where what only the admin can put right is reported: a pack
-    /// that would not build. Nothing a player does is announced through it.
-    pub async fn start(paths: Paths, port: u16, sink: Option<EventSink>) -> Result<Self> {
-        Self::start_with(paths, port, Limits::default(), sink).await
+/// Answer players until Geode stops listening to this process, or is gone.
+///
+/// Geode going is the end of `from`, on every system and however it went. A
+/// pack host with no Geode behind it could only refuse everybody.
+pub(super) async fn run(
+    packs: PathBuf,
+    from: impl AsyncRead + Unpin,
+    mut to: impl AsyncWrite + Unpin,
+    gate: Arc<Gate>,
+) {
+    let mut from = BufReader::new(from);
+    let Some(Start { listen: at, certificate }) = wire::hear(&mut from, u64::MAX).await else {
+        return;
+    };
+    let listener = match at {
+        Listen::Port(port) => listen(port),
+        Listen::Handed(number) => handed(number),
+    };
+    let listener = match listener.and_then(TcpListener::from_std) {
+        Ok(listener) => listener,
+        Err(e) => {
+            let why = Started::Refused(e.raw_os_error().unwrap_or_default());
+            let _ = wire::say(&mut to, &why).await;
+            return;
+        }
+    };
+    let port = listener.local_addr().map_or(0, |addr| addr.port());
+    if wire::say(&mut to, &Started::On(port)).await.is_err() {
+        return;
     }
 
-    /// [`Host::start`], with limits a test can wait out.
-    async fn start_with(
-        paths: Paths,
-        port: u16,
-        limits: Limits,
-        sink: Option<EventSink>,
-    ) -> Result<Self> {
-        let identity = super::identity::Identity::load_or_create(&paths).await?;
-        let acceptor = TlsAcceptor::from(identity.server_config()?);
+    let (asks, mut asked) = mpsc::unbounded_channel();
+    let geode = Arc::new(Geode {
+        asks,
+        next: AtomicU64::default(),
+        waiting: Mutex::default(),
+    });
+    let tls = tls(hex::decode(certificate).unwrap_or_default(), &geode);
+    tokio::select! {
+        () = accept(listener, tls, packs.into(), gate.clone(), geode.clone()) => {}
+        () = geode.hear(&mut from, &gate) => {}
+        () = async {
+            while let Some(ask) = asked.recv().await {
+                if wire::say(&mut to, &ask).await.is_err() {
+                    break;
+                }
+            }
+        } => {}
+    }
+}
 
-        let listener = listen(port)
-            .and_then(TcpListener::from_std)
-            .map_err(|e| {
-                Error::msg(format!(
-                    "could not listen on port {port} for sharing: {e} — another program may be using it"
-                ))
-            })?;
-        let local_addr = listener.local_addr()?;
+/// The listener Geode opened for this process.
+#[cfg(unix)]
+fn handed(number: i32) -> std::io::Result<std::net::TcpListener> {
+    use std::os::fd::FromRawFd;
+    // SAFETY: Geode left a listener open under this number for this process to
+    // take, and it is taken once.
+    Ok(unsafe { std::net::TcpListener::from_raw_fd(number) })
+}
 
-        // A pack is built to a file per request and removed once sent. A crash
-        // mid-send leaves one behind; clear those rather than accumulate them.
-        let _ = tokio::fs::remove_dir_all(outgoing(&paths)).await;
+#[cfg(not(unix))]
+fn handed(_: i32) -> std::io::Result<std::net::TcpListener> {
+    Err(ErrorKind::Unsupported.into())
+}
 
-        let (stop, mut stopped) = watch::channel(false);
-        let gate = Arc::new(Gate {
-            limits,
-            ..Gate::default()
-        });
-        let builds = Arc::new(Semaphore::new(MAX_BUILDS));
-        let previews = Arc::new(Previews::default());
-        let alerts = Arc::new(Alerts {
-            sink,
-            told: Mutex::default(),
-        });
-        let admitted_by = gate.clone();
-
-        let task = tokio::spawn(async move {
-            loop {
-                let (tcp, peer) = tokio::select! {
-                    _ = stopped.changed() => break,
-                    accepted = listener.accept() => match accepted {
-                        Ok(accepted) => accepted,
-                        // Out of file descriptors and the like. Pause rather
-                        // than spin on an error that will repeat immediately.
-                        Err(_) => {
-                            tokio::time::sleep(Duration::from_millis(100)).await;
-                            continue;
-                        }
-                    },
-                };
-                // Over a limit: close it unread, before any TLS is spent on it.
-                let Some(admitted) = gate.admit(peer.ip()) else {
-                    continue;
-                };
-                let admitted = Arc::new(admitted);
-                let acceptor = acceptor.clone();
-                let paths = paths.clone();
-                let (builds, previews, alerts) = (builds.clone(), previews.clone(), alerts.clone());
-                tokio::spawn(async move {
-                    // Dropping the connection drops the response it was
-                    // sending, and with it the pack file that response was
-                    // streaming from.
-                    tokio::select! {
-                        () = serve(
-                            tcp, acceptor, paths, builds, previews, alerts, admitted.clone(),
-                        ) => {}
-                        () = admitted.cut.notified() => {}
-                        () = admitted.stalled() => {}
-                    }
-                });
+async fn accept(
+    listener: TcpListener,
+    tls: Arc<rustls::ServerConfig>,
+    packs: Arc<Path>,
+    gate: Arc<Gate>,
+    geode: Arc<Geode>,
+) {
+    let acceptor = TlsAcceptor::from(tls);
+    loop {
+        let (tcp, peer) = match listener.accept().await {
+            Ok(accepted) => accepted,
+            // Out of file descriptors and the like. Pause rather than spin on
+            // an error that will repeat immediately.
+            Err(_) => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        // Over a limit: close it unread, before any TLS is spent on it.
+        let Some(admitted) = gate.admit(peer.ip()) else {
+            continue;
+        };
+        let admitted = Arc::new(admitted);
+        let (acceptor, packs, geode) = (acceptor.clone(), packs.clone(), geode.clone());
+        tokio::spawn(async move {
+            // Dropping the connection drops the response it was sending, and
+            // with it the question that keeps its pack file there.
+            tokio::select! {
+                () = serve(tcp, acceptor, packs, geode, admitted.clone()) => {}
+                () = admitted.cut.notified() => {}
+                () = admitted.stalled() => {}
             }
         });
+    }
+}
 
-        Ok(Self {
-            local_addr,
-            gate: admitted_by,
-            stop,
-            task,
-        })
+/// Geode, which is another process: everything this one can ask it.
+#[derive(Debug)]
+struct Geode {
+    asks: mpsc::UnboundedSender<Ask>,
+    next: AtomicU64,
+    /// Who is waiting for the answer to which question.
+    waiting: Mutex<HashMap<u64, oneshot::Sender<Said>>>,
+}
+
+impl Geode {
+    fn waiting(&self) -> MutexGuard<'_, HashMap<u64, oneshot::Sender<Said>>> {
+        self.waiting.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Cut every connection whose server's share is no longer the one its code
-    /// matched: the server unshared, given a new code, or changed in whether
-    /// it sends `config/`.
-    ///
-    /// Shares are read fresh for every request, so a change turns the next
-    /// request away, or answers it as changed, without this. What this is for
-    /// is the preview or download already under way, which would otherwise run
-    /// on with a code the admin has taken back — or send a `config/` the admin
-    /// has stopped sending. Nothing is cut when what is shared cannot be read.
-    pub async fn cut_revoked(&self, paths: &Paths) {
-        if let Ok(shared) = crate::server::share::list(paths).await {
-            self.gate.revoke(&shared);
+    fn ask(self: &Arc<Self>, question: impl FnOnce(u64) -> Ask) -> Question {
+        let n = self.next.fetch_add(1, Ordering::Relaxed);
+        let (tell, answer) = oneshot::channel();
+        self.waiting().insert(n, tell);
+        let _ = self.asks.send(question(n));
+        Question { geode: self.clone(), n, answer }
+    }
+
+    /// Pass on what Geode says, until it says no more.
+    async fn hear(&self, from: &mut BufReader<impl AsyncRead + Unpin>, gate: &Gate) {
+        while let Some(answer) = wire::hear(from, u64::MAX).await {
+            match answer {
+                Answer::Close { doors } => gate.revoke(&doors),
+                Answer::To { n, said } => {
+                    if let Some(tell) = self.waiting().remove(&n) {
+                        let _ = tell.send(said);
+                    }
+                }
+            }
         }
     }
+}
 
-    /// Stop accepting, and cut every connection this host let in. The port is
-    /// released as soon as this returns, and a download in flight does not run
-    /// on beside whatever listens next.
-    pub async fn stop(self) {
-        let _ = self.stop.send(true);
-        let _ = self.task.await;
-        self.gate.cut_all();
+/// Something asked of Geode. Dropping it says the answer is not wanted any
+/// more, nor the pack file that came with it.
+struct Question {
+    geode: Arc<Geode>,
+    n: u64,
+    answer: oneshot::Receiver<Said>,
+}
+
+impl Question {
+    /// `None` only when Geode has gone, and this process is about to.
+    async fn answer(&mut self) -> Option<Said> {
+        (&mut self.answer).await.ok()
+    }
+}
+
+impl Drop for Question {
+    fn drop(&mut self) {
+        self.geode.waiting().remove(&self.n);
+        let _ = self.geode.asks.send(Ask::Done { n: self.n });
+    }
+}
+
+/// TLS 1.2 and 1.3 with no client authentication, showing `certificate` and
+/// asking Geode for every signature that proves it is ours to show.
+fn tls(certificate: Vec<u8>, geode: &Arc<Geode>) -> Arc<rustls::ServerConfig> {
+    let shown = vec![CertificateDer::from(certificate)];
+    let key = CertifiedKey::new(shown, Arc::new(KeyInGeode(geode.clone())));
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("ring speaks both versions")
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(SingleCertAndKey::from(key)));
+    Arc::new(config)
+}
+
+/// The key that goes with the certificate, which never comes here.
+///
+/// Players trust that certificate for as long as they have the link, so a
+/// stolen key would pass somebody else off as this machine for good. What can
+/// be taken from here is a signature on one handshake, which is no use for
+/// another.
+#[derive(Debug)]
+struct KeyInGeode(Arc<Geode>);
+
+impl SigningKey for KeyInGeode {
+    fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
+        offered.contains(&SCHEME).then(|| Box::new(KeyInGeode(self.0.clone())) as _)
+    }
+
+    fn algorithm(&self) -> SignatureAlgorithm {
+        SignatureAlgorithm::ECDSA
+    }
+}
+
+impl Signer for KeyInGeode {
+    /// rustls has no way to wait for this without holding up the thread, so the
+    /// runtime is told that it is being held up.
+    fn sign(&self, handshake: &[u8]) -> Result<Vec<u8>, rustls::Error> {
+        let handshake = hex::encode(handshake);
+        let mut question = self.0.ask(|n| Ask::Sign { n, handshake });
+        let said = tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(question.answer())
+        });
+        match said {
+            Some(Said::Signed(signature)) => hex::decode(signature).ok(),
+            _ => None,
+        }
+        .ok_or_else(|| rustls::Error::General("Geode did not sign this".into()))
+    }
+
+    fn scheme(&self) -> SignatureScheme {
+        SCHEME
     }
 }
 
@@ -561,7 +629,7 @@ fn bound(socket: Socket, addr: SocketAddr) -> std::io::Result<std::net::TcpListe
 
 /// Connections being served, oldest first.
 #[derive(Default)]
-struct Gate {
+pub(super) struct Gate {
     occupancy: Mutex<Occupancy>,
     limits: Limits,
 }
@@ -569,18 +637,11 @@ struct Gate {
 #[derive(Default)]
 struct Occupancy {
     next_id: u64,
-    /// How many times shares have been checked again by [`Gate::revoke`], so a
-    /// request can tell that one was while it looked its own code up.
+    /// How many times Geode has said which doors are closed, so a request can
+    /// tell that it did while its own code was being looked up.
     revocations: u64,
     /// At most [`MAX_CONNECTIONS`], so a scan of it is cheap.
     places: Vec<Place>,
-    /// Bytes each server's pack took when last built, by server id: the room
-    /// a new download of it holds on disk until its own pack is built.
-    sizes: HashMap<String, u64>,
-    /// Servers whose pack came out bigger than [`MAX_PACK_BYTES`], by
-    /// server id: when, and how big. Apart from `sizes`, which would have such
-    /// a server's players told it is busy, and never build it again.
-    too_big: HashMap<String, (Instant, u64)>,
 }
 
 struct Place {
@@ -590,25 +651,15 @@ struct Place {
     /// source's share: see [`stands_for_many`].
     many: bool,
     /// What the connection's code opened, once it showed one that did: a
-    /// player, never dropped to make room for anyone, and cut once that server
-    /// is no longer shared as it was.
-    proof: Option<Proof>,
+    /// player, never dropped to make room for anyone, and cut once Geode says
+    /// the door is closed, because that server is no longer shared as it was.
+    door: Option<u64>,
     /// Asked for a pack with that code, so counts against [`MAX_DOWNLOADS`].
     downloading: bool,
     /// Waiting on its server's description, so counts against
     /// [`MAX_PREVIEWS`], until that description has been handed on.
     describing: bool,
-    /// Bytes of disk held for the pack it sends, which stays there until the
-    /// connection ends: counted against [`OUTGOING_LIMIT`].
-    holds: u64,
     cut: Arc<Notify>,
-}
-
-/// The shared server a connection's code matched, and its share as it was
-/// then.
-struct Proof {
-    server: String,
-    share: ServerShare,
 }
 
 /// How much of its answer a connection has handed on, window by window.
@@ -625,11 +676,6 @@ struct Flow {
 }
 
 impl Occupancy {
-    /// Bytes of disk every download together holds for its pack.
-    fn held(&self) -> u64 {
-        self.places.iter().map(|place| place.holds).sum()
-    }
-
     /// Take a place away, and tell its connection to end.
     fn cut(&mut self, index: usize) {
         self.places.remove(index).cut.notify_one();
@@ -637,6 +683,11 @@ impl Occupancy {
 }
 
 impl Gate {
+    #[cfg(test)]
+    pub(super) fn holding(limits: Limits) -> Self {
+        Self { limits, ..Self::default() }
+    }
+
     fn lock(&self) -> MutexGuard<'_, Occupancy> {
         self.occupancy.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -679,7 +730,7 @@ impl Gate {
                     })
                     .map(|(i, _)| i)
             };
-            let spare = oldest_from_busiest(&occupancy.places, |place| place.proof.is_none())
+            let spare = oldest_from_busiest(&occupancy.places, |place| place.door.is_none())
                 .or_else(|| {
                     oldest_from_busiest(&occupancy.places, |place| {
                         !place.downloading && !place.describing
@@ -695,10 +746,9 @@ impl Gate {
             id,
             source,
             many,
-            proof: None,
+            door: None,
             downloading: false,
             describing: false,
-            holds: 0,
             cut: cut.clone(),
         });
         Some(Admitted {
@@ -713,53 +763,18 @@ impl Gate {
         self.lock().revocations
     }
 
-    /// How big `server`'s pack came out when it was too big for anybody to be
-    /// sent, if that was found out within [`TOO_BIG_FOR`].
-    fn too_big(&self, server: &str) -> Option<u64> {
-        let occupancy = self.lock();
-        let (at, bytes) = occupancy.too_big.get(server)?;
-        (at.elapsed() < TOO_BIG_FOR).then_some(*bytes)
-    }
-
-    /// Cut every connection whose server is no longer shared as it was when
-    /// its code matched, going by `shared`: with another code, or changed in
-    /// whether it sends `config/`, which a pack built before the change may
-    /// hold. Turning that on cuts too, rather than keep sending packs without
-    /// what the admin now sends.
-    ///
-    /// A server missing from `shared` has been unshared — unless it is missing
-    /// because its own share file could not be read. Its players are left be
-    /// then, the way the listener is left running, rather than cut off from a
-    /// server that may well still be shared. Another server's unreadable file
-    /// says nothing about this one. A share that was changed is always known
-    /// for what it is.
-    ///
-    /// Also forgets every pack found too big to send, since a change to what
-    /// is shared is the likeliest thing to have made one fit. Every server's,
-    /// whichever was changed: all it costs the others is one more build.
-    fn revoke(&self, shared: &Shared) {
+    /// Cut every connection that came in through one of `doors`, which no
+    /// longer open.
+    fn revoke(&self, doors: &[u64]) {
         let mut occupancy = self.lock();
         occupancy.revocations += 1;
-        occupancy.too_big.clear();
-        let still_opens =
-            |proof: &Proof| match shared.servers.iter().find(|(id, _)| *id == proof.server) {
-                Some((_, share)) => *share == proof.share,
-                None => shared.unreadable.contains(&proof.server),
-            };
         occupancy.places.retain(|place| {
-            let keep = place.proof.as_ref().map_or(true, still_opens);
+            let keep = !place.door.is_some_and(|door| doors.contains(&door));
             if !keep {
                 place.cut.notify_one();
             }
             keep
         });
-    }
-
-    /// Cut every connection, for a listener that is stopping.
-    fn cut_all(&self) {
-        for place in self.lock().places.drain(..) {
-            place.cut.notify_one();
-        }
     }
 }
 
@@ -768,20 +783,20 @@ struct Admitted {
     gate: Arc<Gate>,
     id: u64,
     /// Told when the place is taken away: given to a newcomer, its server no
-    /// longer shared as it was, or the listener stopped.
+    /// longer shared as it was.
     cut: Arc<Notify>,
     flow: Mutex<Flow>,
 }
 
 impl Admitted {
-    /// The connection showed a code that opens `server`, shared as `share`.
+    /// The connection showed a code that opens `door`.
     ///
-    /// Refused — look the code up again — when shares were checked again since
-    /// `revocations` was read, which is done before the lookup. The lookup may
-    /// have found a share the admin changed just before that check, and the
-    /// check came too early to find this connection holding it; taking it as
-    /// proof now would let a download run on with a code already taken back.
-    fn prove(&self, server: &str, share: &ServerShare, revocations: u64) -> bool {
+    /// Refused — look the code up again — when Geode has closed doors since
+    /// `revocations` was read, which is done before the lookup. This may be one
+    /// of them, closed before this connection was there to be cut for it;
+    /// taking it as proof now would let a download run on with a code already
+    /// taken back.
+    fn prove(&self, door: u64, revocations: u64) -> bool {
         let mut occupancy = self.gate.lock();
         if occupancy.revocations != revocations {
             return false;
@@ -791,20 +806,16 @@ impl Admitted {
             .iter_mut()
             .find(|place| place.id == self.id)
         {
-            place.proof = Some(Proof {
-                server: server.to_string(),
-                share: share.clone(),
-            });
+            place.door = Some(door);
         }
         true
     }
 
-    /// Count the connection as a download, holding room on disk for a pack as
-    /// big as its server's was when last built.
+    /// Count the connection as a download.
     ///
     /// False, with nothing counted, when every download place is taken, or
-    /// every one its source may have, or that room is not there — or when this
-    /// connection has lost its own place already.
+    /// every one its source may have — or when this connection has lost its
+    /// own place already.
     fn start_download(&self) -> bool {
         let limits = self.gate.limits;
         let mut occupancy = self.gate.lock();
@@ -816,23 +827,14 @@ impl Admitted {
             return false;
         };
         let place = &occupancy.places[index];
-        let expected = place
-            .proof
-            .as_ref()
-            .and_then(|proof| occupancy.sizes.get(&proof.server))
-            .copied()
-            .unwrap_or(0);
         let downloads = occupancy.places.iter().filter(|p| p.downloading);
         let from_source = downloads.clone().filter(|p| p.source == place.source);
         if downloads.count() >= limits.downloads
             || (!place.many && from_source.count() >= DOWNLOADS_PER_SOURCE)
-            || occupancy.held() + expected > limits.outgoing
         {
             return false;
         }
-        let place = &mut occupancy.places[index];
-        place.downloading = true;
-        place.holds = expected;
+        occupancy.places[index].downloading = true;
         true
     }
 
@@ -868,34 +870,6 @@ impl Admitted {
         {
             place.describing = false;
         }
-    }
-
-    /// Hold room on disk for this download's built pack, `bytes` long, in place
-    /// of what it held until now, and remember the size for the next download
-    /// of its server.
-    ///
-    /// False, with the pack not to be sent, when that would take what every
-    /// download holds past [`OUTGOING_LIMIT`], or when this connection has lost
-    /// its own place already.
-    fn hold(&self, bytes: u64) -> bool {
-        let limits = self.gate.limits;
-        let mut occupancy = self.gate.lock();
-        let Some(index) = occupancy
-            .places
-            .iter()
-            .position(|place| place.id == self.id)
-        else {
-            return false;
-        };
-        if let Some(proof) = &occupancy.places[index].proof {
-            let server = proof.server.clone();
-            occupancy.sizes.insert(server, bytes);
-        }
-        if occupancy.held() - occupancy.places[index].holds + bytes > limits.outgoing {
-            return false;
-        }
-        occupancy.places[index].holds = bytes;
-        true
     }
 
     fn flow(&self) -> MutexGuard<'_, Flow> {
@@ -1003,25 +977,17 @@ fn stands_for_many(peer: IpAddr) -> bool {
 async fn serve(
     tcp: TcpStream,
     acceptor: TlsAcceptor,
-    paths: Paths,
-    builds: Arc<Semaphore>,
-    previews: Arc<Previews>,
-    alerts: Arc<Alerts>,
+    packs: Arc<Path>,
+    geode: Arc<Geode>,
     admitted: Arc<Admitted>,
 ) {
     let Ok(Ok(tls)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await else {
         return;
     };
     let service = hyper::service::service_fn(move |request| {
-        let (paths, builds, previews, alerts, admitted) = (
-            paths.clone(),
-            builds.clone(),
-            previews.clone(),
-            alerts.clone(),
-            admitted.clone(),
-        );
+        let (packs, geode, admitted) = (packs.clone(), geode.clone(), admitted.clone());
         async move {
-            let response = respond(&paths, &builds, &previews, &alerts, &admitted, request).await;
+            let response = respond(&packs, &geode, &admitted, request).await;
             Ok::<_, Infallible>(response.map(|body| watched(body, admitted)))
         }
     });
@@ -1058,10 +1024,8 @@ impl Drop for Finish {
 }
 
 async fn respond(
-    paths: &Paths,
-    builds: &Arc<Semaphore>,
-    previews: &Previews,
-    alerts: &Alerts,
+    packs: &Path,
+    geode: &Arc<Geode>,
     admitted: &Admitted,
     request: Request<Incoming>,
 ) -> Response<Body> {
@@ -1071,83 +1035,77 @@ async fn respond(
     }
     let want_pack = path == PACK_PATH;
 
-    let server = loop {
+    let (door, info) = loop {
         let revocations = admitted.gate.revocations();
-        let Some((id, share, server)) = shared_server(paths, bearer(&request)).await else {
-            tokio::time::sleep(REFUSAL_DELAY).await;
-            return message(
-                StatusCode::UNAUTHORIZED,
-                "that password is not accepted here",
-            );
-        };
-        if admitted.prove(&id, &share, revocations) {
-            break server;
-        }
-    };
-
-    // Said in the server's own words, and only after the code matched: it is
-    // written for the player, and it contains nothing about this machine.
-    if let Err(e) = super::pack::client_loader(&server) {
-        return message(StatusCode::CONFLICT, &e.to_string());
-    }
-
-    // Said at once, with no delay: this player's code is good, and the sooner
-    // they know to come back, the sooner they do.
-    if want_pack && !admitted.start_download() {
-        return message(StatusCode::SERVICE_UNAVAILABLE, BUSY);
-    }
-
-    let outcome = if want_pack {
-        pack(paths, &server, builds, &admitted.gate).await.map(|response| {
-            let bytes = response
-                .headers()
-                .get(CONTENT_LENGTH)
-                .and_then(|length| length.to_str().ok()?.parse().ok())
-                .expect("a pack is sent with its length");
-            // Refused, the response goes, and the pack file with it.
-            if admitted.hold(bytes) {
-                response
-            } else {
-                message(StatusCode::SERVICE_UNAVAILABLE, BUSY)
+        let said = match bearer(&request) {
+            Some(code) => {
+                let (code, describe) = (code.to_string(), !want_pack);
+                geode.ask(|n| Ask::Open { n, code, describe }).answer().await
             }
-        })
-    } else if let Some(info) = previews.fresh(&server.id) {
-        // Already worked out, and handed over without waiting on anything, so
-        // it costs no preview place: the ceiling is on the queue behind the
-        // description being worked out, and this request never joins it.
-        // However deep that queue is, a player whose answer is in hand gets it.
-        Ok(json(StatusCode::OK, &info))
-    } else {
-        if !admitted.start_preview() {
-            return message(StatusCode::SERVICE_UNAVAILABLE, DESCRIBING);
+            None => None,
+        };
+        match said {
+            Some(Said::Opened { door, info }) => {
+                if admitted.prove(door, revocations) {
+                    break (door, info);
+                }
+            }
+            // Said in Geode's own words, and only after the code matched: it is
+            // written for the player, and says nothing about this machine.
+            Some(Said::Cannot(why)) => return message(StatusCode::CONFLICT, &why),
+            _ => {
+                tokio::time::sleep(REFUSAL_DELAY).await;
+                return message(
+                    StatusCode::UNAUTHORIZED,
+                    "that password is not accepted here",
+                );
+            }
         }
-        let (paths, described) = (paths.clone(), server.clone());
-        let work = async move { super::pack::server_pack_info(&paths, &described).await };
-        let answer = previews.describe(&server.id, work).await;
-        // As soon as it has an answer, not when its connection ends: the next
-        // preview waiting to be let in can have this place now. From here
-        // until the answer is written this connection is a candidate for a
-        // newcomer's place, and losing it there costs a description it has to
-        // ask for again — cheaper than holding one of the few preview places
-        // for as long as a code holder chooses not to read their answer.
-        admitted.finish_preview();
-        answer.map(|info| json(StatusCode::OK, &info))
     };
-    outcome.unwrap_or_else(|e| {
-        // The real reason stays on this machine. It can name paths under the
-        // admin's home directory, which are nobody else's business — so it
-        // goes to Geode's own log, to the terminal for a headless run, and to
-        // the admin's own screen, and nowhere near the answer below.
-        crate::ownlog::say(format!("sharing {} failed: {e}", server.id));
-        alerts.failed(&server, &e.to_string());
-        message(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "the server could not prepare its pack — ask its admin to check Geode",
-        )
-    })
+
+    if want_pack {
+        // Said at once, with no delay: this player's code is good, and the
+        // sooner they know to come back, the sooner they do.
+        if !admitted.start_download() {
+            return message(StatusCode::SERVICE_UNAVAILABLE, BUSY);
+        }
+        let mut question = geode.ask(|n| Ask::Pack { n, door });
+        return match question.answer().await {
+            Some(Said::Pack { file }) => match send(&packs.join(file), question).await {
+                Ok(response) => response,
+                Err(_) => message(StatusCode::INTERNAL_SERVER_ERROR, FAILED),
+            },
+            Some(Said::Busy) => message(StatusCode::SERVICE_UNAVAILABLE, BUSY),
+            _ => message(StatusCode::INTERNAL_SERVER_ERROR, FAILED),
+        };
+    }
+
+    // Already worked out, and handed over without waiting on anything, so it
+    // costs no preview place: the ceiling is on the queue behind the
+    // description being worked out, and this request never joins it. However
+    // deep that queue is, a player whose answer is in hand gets it.
+    if let Some(info) = info {
+        return json(StatusCode::OK, &info);
+    }
+    if !admitted.start_preview() {
+        return message(StatusCode::SERVICE_UNAVAILABLE, DESCRIBING);
+    }
+    let said = geode.ask(|n| Ask::Describe { n, door }).answer().await;
+    // As soon as it has an answer, not when its connection ends: the next
+    // preview waiting to be let in can have this place now. From here until the
+    // answer is written this connection is a candidate for a newcomer's place,
+    // and losing it there costs a description it has to ask for again — cheaper
+    // than holding one of the few preview places for as long as a code holder
+    // chooses not to read their answer.
+    admitted.finish_preview();
+    match said {
+        Some(Said::Described(info)) => json(StatusCode::OK, &info),
+        Some(Said::Busy) => message(StatusCode::SERVICE_UNAVAILABLE, DESCRIBING),
+        _ => message(StatusCode::INTERNAL_SERVER_ERROR, FAILED),
+    }
 }
 
-/// The code a request presented, if it presented one.
+/// The code a request presented, if it presented one that could be a code.
 fn bearer(request: &Request<Incoming>) -> Option<&str> {
     request
         .headers()
@@ -1156,219 +1114,18 @@ fn bearer(request: &Request<Incoming>) -> Option<&str> {
         .ok()?
         .strip_prefix("Bearer ")
         .map(str::trim)
+        .filter(|code| code.len() <= wire::LONGEST_CODE)
 }
 
-/// The shared server this code opens, read fresh from disk so sharing,
-/// unsharing and a new code take effect on the very next request.
-///
-/// Read from the share files, which nothing but sharing writes, rather than
-/// from `server.json`, which a backup or an install can rewrite with a copy
-/// loaded before the code last changed.
-///
-/// Comes with the server's id as sharing knows it and the share it has, which
-/// is what [`Gate::revoke`] later checks the connection against.
-async fn shared_server(paths: &Paths, code: Option<&str>) -> Option<(String, ServerShare, Server)> {
-    let code = code?;
-    let shared = crate::server::share::list(paths).await.ok()?;
-    let (id, share) = shared
-        .servers
-        .into_iter()
-        .find(|(_, share)| share.code.matches(code))?;
-    let server = crate::server::load(paths, &id).await.ok()?;
-    Some((id, share, server))
-}
-
-/// How often one server's failures are worth saying again.
-///
-/// The notice is a toast, which is gone from the screen in seconds; a rule
-/// that said it once a listener run would make an admin who was away from
-/// their machine for those seconds as uninformed as a line on stderr does,
-/// which is the silent failure this exists to end. A minute is long enough
-/// that a server failing every player over and over is still one notice they
-/// can read, and short enough that the next player to press Play tells an
-/// admin who has come back.
-const ALERT_AGAIN_AFTER: Duration = Duration::from_secs(60);
-
-/// What the admin is told when a server cannot answer its players.
-///
-/// A player whose pack will not build is told only to ask the admin, so this
-/// is the whole of what the admin gets. Every joined player's Geode asks again
-/// each time they press Play, and a server that cannot build its pack fails
-/// every one of them — so **each server is named at most once every
-/// [`ALERT_AGAIN_AFTER`]**, which is enough to say that it is broken and is
-/// not a toast per player.
-struct Alerts {
-    sink: Option<EventSink>,
-    /// By server id, when each was last reported.
-    told: Mutex<HashMap<String, Instant>>,
-}
-
-/// Why a server could not answer, for the admin's own screen.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct PackFailed {
-    server_id: String,
-    server_name: String,
-    /// The reason in full, paths and all: this goes nowhere but here.
-    error: String,
-}
-
-impl Alerts {
-    fn failed(&self, server: &Server, error: &str) {
-        {
-            let mut told = self.told.lock().unwrap_or_else(|p| p.into_inner());
-            let now = Instant::now();
-            if told
-                .get(&server.id)
-                .is_some_and(|last| now.duration_since(*last) < ALERT_AGAIN_AFTER)
-            {
-                return;
-            }
-            told.insert(server.id.clone(), now);
-        }
-        events::emit(
-            &self.sink,
-            PACK_FAILED_EVENT,
-            &PackFailed {
-                server_id: server.id.clone(),
-                server_name: server.name.clone(),
-                error: error.to_string(),
-            },
-        );
-    }
-}
-
-/// Shared servers' descriptions, as last worked out.
-#[derive(Default)]
-struct Previews {
-    /// By server id, with when each was worked out.
-    known: Arc<Mutex<HashMap<String, (Instant, PackInfo)>>>,
-    /// Held while a description is worked out, so only one is at a time.
-    working: Arc<tokio::sync::Mutex<()>>,
-}
-
-impl Previews {
-    /// `server`'s description: the one last worked out, if that was within
-    /// [`PREVIEW_FRESH`], or else what `work` finds once no other description
-    /// is being worked out.
-    ///
-    /// The work is a task of its own that keeps its turn, and keeps what it
-    /// found, even once the request waiting on it is dropped. It reads the
-    /// server's mods on a blocking thread, which dropping a future does not
-    /// stop: a work owned by the request would hand its turn on while that
-    /// thread still read, so hanging up over and over would read the mods as
-    /// many times at once.
-    async fn describe<W>(&self, server: &str, work: W) -> Result<PackInfo>
-    where
-        W: Future<Output = Result<PackInfo>> + Send + 'static,
-    {
-        if let Some(info) = self.fresh(server) {
-            return Ok(info);
-        }
-        let turn = self.working.clone().lock_owned().await;
-        // Whoever had the turn before may have just worked this one out.
-        if let Some(info) = self.fresh(server) {
-            return Ok(info);
-        }
-        let (known, server) = (self.known.clone(), server.to_string());
-        tokio::spawn(async move {
-            let _turn = turn;
-            let info = work.await?;
-            known
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .insert(server, (Instant::now(), info.clone()));
-            Ok(info)
-        })
-        .await
-        .map_err(|e| Error::msg(format!("describing the server stopped: {e}")))?
-    }
-
-    fn fresh(&self, server: &str) -> Option<PackInfo> {
-        let known = self.known.lock().unwrap_or_else(|p| p.into_inner());
-        let (at, info) = known.get(server)?;
-        (at.elapsed() < PREVIEW_FRESH).then(|| info.clone())
-    }
-}
-
-/// Build the server's pack and stream it, removing the file once it is sent.
-///
-/// One bigger than [`MAX_PACK_BYTES`], the most a player's Geode takes, is an
-/// error, not "busy": it is never sent however few others are downloading, and
-/// only the admin can do anything about it.
-async fn pack(
-    paths: &Paths,
-    server: &Server,
-    builds: &Arc<Semaphore>,
-    gate: &Arc<Gate>,
-) -> Result<Response<Body>> {
-    let limit = gate.limits.pack.min(gate.limits.outgoing);
-    let too_big = move |bytes: u64| {
-        Error::msg(format!(
-            "its pack is {} MB, and players can download {} MB at most. Mods from Modrinth and \
-             CurseForge are sent as links, so what adds up is jars added by hand and settings files.",
-            bytes >> 20,
-            limit >> 20
-        ))
-    };
-    // Waiting for a turn is given up along with the request, so a player who
-    // hangs up while queued starts no build.
-    let turn = builds
-        .clone()
-        .acquire_owned()
-        .await
-        .expect("the build queue is never closed");
-    // Asked with the turn in hand: whoever queued behind the build that found
-    // this out did so before it was known.
-    if let Some(bytes) = gate.too_big(&server.id) {
-        return Err(too_big(bytes));
-    }
-    // Read before the build reads the share, so a change it may have missed is
-    // told from one it cannot have.
-    let revocations = gate.revocations();
-    let dir = outgoing(paths);
-    tokio::fs::create_dir_all(&dir).await?;
-    let path = dir.join(format!("{}-{}.geodepack", server.id, uuid::Uuid::new_v4()));
-
-    // Once started, the build is a task of its own that keeps its turn and its
-    // file's cleanup until it has truly finished. The pack is written on a
-    // blocking thread, which dropping a future does not stop: a build owned by
-    // the request would give up its turn while that thread was still writing,
-    // so hanging up mid-build would start builds without limit, and its file
-    // could be removed before the thread created it and then left behind.
-    let build = tokio::spawn({
-        let (paths, server, path, gate) =
-            (paths.clone(), server.clone(), path.clone(), gate.clone());
-        async move {
-            let _turn = turn;
-            let cleanup = TempFile(path.clone());
-            super::pack::export_server(&paths, &server, path.clone(), &Progress::silent("share"))
-                .await?;
-            // Here rather than where the pack is sent, so it is known before
-            // the turn is given up, and known even if nobody is waiting. Not
-            // if shares were checked again meanwhile: this may be the size of
-            // what the admin has just stopped sending.
-            let len = tokio::fs::metadata(&path).await?.len();
-            if len > limit {
-                let mut occupancy = gate.lock();
-                if occupancy.revocations == revocations {
-                    occupancy.too_big.insert(server.id, (Instant::now(), len));
-                }
-                return Err(too_big(len));
-            }
-            Ok(cleanup)
-        }
-    });
-    let cleanup = build
-        .await
-        .map_err(|e| Error::msg(format!("building the pack stopped: {e}")))??;
-
-    let file = tokio::fs::File::open(&path).await?;
+/// Stream the pack Geode built for `question`.
+async fn send(file: &Path, question: Question) -> std::io::Result<Response<Body>> {
+    let file = tokio::fs::File::open(file).await?;
     let len = file.metadata().await?.len();
-    // The cleanup rides inside the stream, so the file lives exactly as long as
-    // the response that is sending it — through a slow download, and no longer.
+    // The question rides inside the stream, so the file lives exactly as long
+    // as the response that is sending it — through a slow download, and no
+    // longer.
     let stream = ReaderStream::new(file).map_ok(move |chunk| {
-        let _held = &cleanup;
+        let _held = &question;
         Frame::data(chunk)
     });
 
@@ -1379,19 +1136,6 @@ async fn pack(
         .header(CACHE_CONTROL, "no-store")
         .body(StreamBody::new(stream).boxed_unsync())
         .expect("a response built from fixed, valid parts"))
-}
-
-fn outgoing(paths: &Paths) -> PathBuf {
-    paths.share_dir().join("outgoing")
-}
-
-/// Removes a file when dropped.
-struct TempFile(PathBuf);
-
-impl Drop for TempFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
 }
 
 fn json<T: Serialize>(status: StatusCode, value: &T) -> Response<Body> {
@@ -1415,7 +1159,6 @@ pub(super) mod tests {
     //! all, a crowd of pack requests, a code taken back while it is still in
     //! use — and a player who can only reach it over IPv6.
 
-    use std::pin::pin;
     use std::time::Instant;
 
     use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -1423,9 +1166,13 @@ pub(super) mod tests {
     use rustls::{DigitallySignedStruct, SignatureScheme};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    use super::super::answers::tests::answers;
+    use super::super::answers::{Answers, Previews};
     use super::*;
-    use crate::paths::Scratch;
-    use crate::server::ServerKind;
+    use crate::events::EventSink;
+    use crate::paths::{Paths, Scratch};
+    use crate::server::share::{ServerShare, Shared};
+    use crate::server::{Server, ServerKind};
     use crate::share::code::Code;
     use crate::share::identity::Identity;
     use crate::share::link::Pin;
@@ -1433,7 +1180,7 @@ pub(super) mod tests {
 
     /// A shared Fabric server on disk, with `filler` bytes of a jar that does
     /// not compress.
-    async fn share_a_server(paths: &Paths, filler: usize) -> (Server, Code) {
+    pub(crate) async fn share_a_server(paths: &Paths, filler: usize) -> (Server, Code) {
         let mut server = Server::new("Survival".into(), ServerKind::Fabric, "1.21.1".into());
         server.id = "survival".into();
         server.build = "0.16.9".into();
@@ -1464,18 +1211,7 @@ pub(super) mod tests {
         (server, code)
     }
 
-    /// A gate that keeps no more than `outgoing` bytes of built packs on disk.
-    fn keeping(outgoing: u64) -> Arc<Gate> {
-        Arc::new(Gate {
-            limits: Limits {
-                outgoing,
-                ..Limits::default()
-            },
-            ..Gate::default()
-        })
-    }
-
-    async fn pin_of(paths: &Paths) -> Pin {
+    pub(crate) async fn pin_of(paths: &Paths) -> Pin {
         Identity::load_or_create(paths).await.unwrap().pin()
     }
 
@@ -1496,7 +1232,7 @@ pub(super) mod tests {
     }
 
     pub(crate) fn outgoing_files(paths: &Paths) -> usize {
-        std::fs::read_dir(outgoing(paths)).map_or(0, |entries| entries.count())
+        std::fs::read_dir(paths.share_dir().join("outgoing")).map_or(0, |entries| entries.count())
     }
 
     /// Open `how_many` connections, letting the host accept between each.
@@ -1760,7 +1496,7 @@ pub(super) mod tests {
     }
 
     /// A share with `code`, sending no `config/`.
-    fn shared_with(code: &Code) -> ServerShare {
+    pub(crate) fn shared_with(code: &Code) -> ServerShare {
         ServerShare {
             code: code.clone(),
             include_config: false,
@@ -1772,10 +1508,10 @@ pub(super) mod tests {
         }
     }
 
-    /// A connection let in from `peer` that showed `code`, for `server`.
-    fn proven(gate: &Arc<Gate>, peer: IpAddr, server: &str, code: &Code) -> Admitted {
+    /// A connection let in from `peer` that showed the code for a door.
+    fn proven(gate: &Arc<Gate>, peer: IpAddr) -> Admitted {
         let admitted = gate.admit(peer).expect("a connection was turned away");
-        assert!(admitted.prove(server, &shared_with(code), gate.revocations()));
+        assert!(admitted.prove(1, gate.revocations()));
         admitted
     }
 
@@ -1801,9 +1537,8 @@ pub(super) mod tests {
     #[test]
     fn a_full_gate_makes_room_from_the_busiest_source_and_never_from_a_player() {
         let gate = Arc::new(Gate::default());
-        let code = Code::generate();
 
-        let downloading = proven(&gate, v4(200), "survival", &code);
+        let downloading = proven(&gate, v4(200));
         assert!(downloading.start_download());
         let waiting = gate.admit(v4(201)).unwrap();
         let crowd: Vec<Admitted> = (0..MAX_CONNECTIONS - 2)
@@ -1844,7 +1579,7 @@ pub(super) mod tests {
         // holding nothing in flight goes, which its client opens again, rather
         // than the newcomer being closed unread.
         let players: Vec<Admitted> = (1..MAX_CONNECTIONS as u32)
-            .map(|n| proven(&gate, v4(2000 + n), "survival", &code))
+            .map(|n| proven(&gate, v4(2000 + n)))
             .collect();
         let newcomer = gate.admit(v4(9999)).expect("a newcomer was closed unread");
         assert!(
@@ -1894,11 +1629,44 @@ pub(super) mod tests {
         drop(newcomer);
     }
 
+    /// Both sides of a change to what is shared: Geode, which closes doors, and
+    /// the gate, which cuts whoever came in through them.
+    struct Sides {
+        gate: Arc<Gate>,
+        answers: Arc<Answers>,
+        said: mpsc::Receiver<Answer>,
+    }
+
+    impl Sides {
+        async fn of(paths: &Paths) -> Self {
+            let (answers, said) = answers(paths, Limits::default()).await;
+            Self { gate: Arc::default(), answers, said }
+        }
+
+        /// A connection let in from `peer` that showed the code `share` had.
+        fn proven(&self, peer: IpAddr, server: &str, share: &ServerShare) -> Admitted {
+            let door = self.answers.lock().door(server.into(), share.clone());
+            let admitted = self.gate.admit(peer).expect("a connection was turned away");
+            assert!(admitted.prove(door, self.gate.revocations()));
+            admitted
+        }
+
+        fn shares_are(&mut self, shared: &Shared) {
+            self.answers.revoke(shared);
+            let Ok(Answer::Close { doors }) = self.said.try_recv() else {
+                panic!("the pack host was told nothing");
+            };
+            self.gate.revoke(&doors);
+        }
+    }
+
     /// A code taken back cuts the connections that showed it, and nothing else:
     /// not another server's players, not connections that showed no code.
-    #[test]
-    fn a_code_taken_back_cuts_the_connections_that_showed_it() {
-        let gate = Arc::new(Gate::default());
+    #[tokio::test]
+    async fn a_code_taken_back_cuts_the_connections_that_showed_it() {
+        let scratch = Scratch::new("host-taken-back");
+        let mut sides = Sides::of(&scratch.paths).await;
+        let gate = sides.gate.clone();
         let (old, new, other) = (Code::generate(), Code::generate(), Code::generate());
         let shared = |servers: &[(&str, &Code)], unreadable: &[&str]| Shared {
             servers: servers
@@ -1908,26 +1676,26 @@ pub(super) mod tests {
             unreadable: unreadable.iter().map(|id| id.to_string()).collect(),
         };
 
-        let on_old = proven(&gate, v4(1), "survival", &old);
-        let on_other = proven(&gate, v4(2), "creative", &other);
+        let on_old = sides.proven(v4(1), "survival", &shared_with(&old));
+        let on_other = sides.proven(v4(2), "creative", &shared_with(&other));
         let no_code = gate.admit(v4(3)).unwrap();
 
         // Checked again with nothing changed: nobody is cut.
-        gate.revoke(&shared(&[("survival", &old), ("creative", &other)], &[]));
+        sides.shares_are(&shared(&[("survival", &old), ("creative", &other)], &[]));
         assert_eq!(gate.lock().places.len(), 3);
 
         // Survival's code replaced.
-        gate.revoke(&shared(&[("survival", &new), ("creative", &other)], &[]));
+        sides.shares_are(&shared(&[("survival", &new), ("creative", &other)], &[]));
         assert!(cut_off(&on_old), "a download ran on with a replaced code");
         assert_eq!(gate.lock().places.len(), 2, "its place was not given back");
 
         // Creative missing because its own share file cannot be read: it may
         // well still be shared, so its players are left be.
-        gate.revoke(&shared(&[("survival", &new)], &["creative"]));
+        sides.shares_are(&shared(&[("survival", &new)], &["creative"]));
         assert_eq!(gate.lock().places.len(), 2);
         // Another server's file that cannot be read says nothing about
         // creative: its absence means it was unshared.
-        gate.revoke(&shared(&[("survival", &new)], &["old"]));
+        sides.shares_are(&shared(&[("survival", &new)], &["old"]));
         assert!(
             cut_off(&on_other),
             "a download ran on from an unshared server"
@@ -1941,23 +1709,23 @@ pub(super) mod tests {
         // is sent to look it up again rather than taken at its word.
         let late = gate.admit(v4(4)).unwrap();
         let before = gate.revocations();
-        gate.revoke(&shared(&[("survival", &new)], &[]));
+        sides.shares_are(&shared(&[("survival", &new)], &[]));
         assert!(
-            !late.prove("survival", &shared_with(&old), before),
+            !late.prove(1, before),
             "a code looked up before it was taken back was accepted after"
         );
-        assert!(late.prove("survival", &shared_with(&new), gate.revocations()));
+        assert!(late.prove(2, gate.revocations()));
     }
 
     /// Whether a server sends its `config/` is read when its pack is built, so
     /// a pack built with it keeps it while it streams. Stopping sending it
     /// cuts the connections that came in before, as a new code does; so does
     /// starting, since their packs lack what the admin now sends.
-    #[test]
-    fn a_change_to_whether_config_is_sent_cuts_the_connections_that_came_before() {
-        let gate = Arc::new(Gate::default());
-        let code = Code::generate();
-        let without = shared_with(&code);
+    #[tokio::test]
+    async fn a_change_to_whether_config_is_sent_cuts_the_connections_that_came_before() {
+        let scratch = Scratch::new("host-config-changed");
+        let mut sides = Sides::of(&scratch.paths).await;
+        let without = shared_with(&Code::generate());
         let with = ServerShare {
             include_config: true,
             listing: None,
@@ -1968,33 +1736,20 @@ pub(super) mod tests {
             unreadable: Vec::new(),
         };
 
-        let sending_config = gate.admit(v4(1)).unwrap();
-        assert!(sending_config.prove("survival", &with, gate.revocations()));
-        let not_sending = proven(&gate, v4(2), "survival", &code);
+        let sending_config = sides.proven(v4(1), "survival", &with);
+        let not_sending = sides.proven(v4(2), "survival", &without);
 
-        gate.revoke(&shared(&with));
+        sides.shares_are(&shared(&with));
         assert!(!cut_off(&sending_config));
         assert!(
             cut_off(&not_sending),
             "a pack without config/ ran on once config/ was sent"
         );
-        gate.revoke(&shared(&without));
+        sides.shares_are(&shared(&without));
         assert!(
             cut_off(&sending_config),
             "a pack with config/ ran on once config/ stopped being sent"
         );
-    }
-
-    /// Stopping the listener leaves no connection behind.
-    #[test]
-    fn stopping_cuts_every_connection() {
-        let gate = Arc::new(Gate::default());
-        let code = Code::generate();
-        let player = proven(&gate, v4(1), "survival", &code);
-        let no_code = gate.admit(v4(2)).unwrap();
-        gate.cut_all();
-        assert!(cut_off(&player) && cut_off(&no_code));
-        assert!(gate.lock().places.is_empty());
     }
 
     /// A body of `count` frames of `size` bytes, taken as the test takes them.
@@ -2079,10 +1834,10 @@ pub(super) mod tests {
 
     /// `count` downloads, each from an address of its own, numbered from
     /// `from`.
-    fn start_downloads(gate: &Arc<Gate>, code: &Code, from: u32, count: usize) -> Vec<Admitted> {
+    fn start_downloads(gate: &Arc<Gate>, from: u32, count: usize) -> Vec<Admitted> {
         (from..from + count as u32)
             .map(|n| {
-                let download = proven(gate, v4(n), "survival", code);
+                let download = proven(gate, v4(n));
                 assert!(download.start_download(), "download {n} was turned away");
                 download
             })
@@ -2098,8 +1853,7 @@ pub(super) mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_new_download_cuts_nobody_however_slowly_the_others_go() {
         let gate = Arc::new(Gate::default());
-        let code = Code::generate();
-        let mut held = start_downloads(&gate, &code, 0, MAX_DOWNLOADS);
+        let mut held = start_downloads(&gate, 0, MAX_DOWNLOADS);
         for _ in 0..600 {
             for download in &held {
                 download.sent(7 * 1024 + 512);
@@ -2107,7 +1861,7 @@ pub(super) mod tests {
             tokio::time::advance(Duration::from_secs(1)).await;
         }
 
-        let newcomer = proven(&gate, v4(1000), "survival", &code);
+        let newcomer = proven(&gate, v4(1000));
         assert!(
             !newcomer.start_download(),
             "a download was let in past the limit"
@@ -2133,9 +1887,8 @@ pub(super) mod tests {
     #[test]
     fn one_address_gets_only_its_share_of_the_download_places() {
         let gate = Arc::new(Gate::default());
-        let code = Code::generate();
         let theirs: Vec<Admitted> = (0..PER_SOURCE)
-            .map(|_| proven(&gate, v4(1), "survival", &code))
+            .map(|_| proven(&gate, v4(1)))
             .collect();
         let started = theirs
             .iter()
@@ -2145,60 +1898,11 @@ pub(super) mod tests {
             started, DOWNLOADS_PER_SOURCE,
             "one address took more than its share"
         );
-        let player = proven(&gate, v4(2), "survival", &code);
+        let player = proven(&gate, v4(2));
         assert!(
             player.start_download(),
             "a player from another address was turned away"
         );
-    }
-
-    /// Every download keeps its own copy of the pack on disk, and holds room
-    /// for it from the start — as much as its server's pack took when last
-    /// built. So past the limit a new one is refused before its pack is built,
-    /// not a whole build later, as each of a crowd arriving at once used to be.
-    /// A pack built bigger than the room left is not sent, and nobody is
-    /// dropped to make room for anything.
-    #[test]
-    fn packs_kept_on_disk_are_held_to_a_limit() {
-        let limits = Limits {
-            outgoing: 10 << 20,
-            ..Limits::default()
-        };
-        let gate = Arc::new(Gate {
-            limits,
-            ..Gate::default()
-        });
-        let code = Code::generate();
-
-        // No pack built yet to go by: the first holds nothing until its own is.
-        let first = start_downloads(&gate, &code, 0, 1).remove(0);
-        assert_eq!(gate.lock().held(), 0);
-        assert!(first.hold(4 << 20), "a pack inside the limit was refused");
-
-        // Then each holds room for 4 MiB before its pack is built, and the one
-        // there is no room for is refused at once.
-        let second = start_downloads(&gate, &code, 1, 1).remove(0);
-        assert_eq!(gate.lock().held(), 8 << 20);
-        let third = proven(&gate, v4(2), "survival", &code);
-        assert!(
-            !third.start_download(),
-            "a download was let in whose pack could not be kept"
-        );
-
-        // Built bigger than the room it held, past the limit: not sent, and
-        // nobody is dropped for it.
-        assert!(!second.hold(7 << 20), "a pack was kept past the limit");
-        assert!(!cut_off(&first), "a download was dropped to make room");
-
-        // Its size is what the next download holds room for.
-        drop(second);
-        assert!(
-            !third.start_download(),
-            "a download held room for less than its server's pack last took"
-        );
-        drop(first);
-        assert!(third.start_download());
-        assert_eq!(gate.lock().held(), 7 << 20);
     }
 
     /// Over the network, with room on disk for one copy of the pack: once the
@@ -2288,64 +1992,6 @@ pub(super) mod tests {
         host.stop().await;
     }
 
-    /// Finding out that a pack is too big to send takes building all of it, so
-    /// it is found out once and not again for everybody who presses Play. Only
-    /// for a while, though: building it again is also the only way to notice
-    /// the admin has taken something out.
-    ///
-    /// What is shared is made to fit in between, so a build is told from an
-    /// answer by which of the two comes back.
-    #[tokio::test]
-    async fn a_pack_too_big_to_send_is_not_built_again_for_every_request() {
-        let scratch = Scratch::new("host-too-large-again");
-        let (server, code) = share_a_server(&scratch.paths, 2 * 1024 * 1024).await;
-        let limits = Limits {
-            outgoing: 1 << 20,
-            ..Limits::default()
-        };
-        let host = Host::start_with(scratch.paths.clone(), 0, limits, None)
-            .await
-            .unwrap();
-        let port = host.local_addr.port();
-        let pin = pin_of(&scratch.paths).await;
-        let ask = || async {
-            TrustedClient::new(Trust::Pinned(pin))
-                .unwrap()
-                .client
-                .get(format!("https://127.0.0.1:{port}{PACK_PATH}"))
-                .bearer_auth(code.raw())
-                .timeout(Duration::from_secs(10))
-                .send()
-                .await
-                .unwrap()
-                .status()
-        };
-
-        assert_eq!(ask().await, reqwest::StatusCode::INTERNAL_SERVER_ERROR);
-        let mods = scratch.paths.server_run(&server.id).join("mods");
-        tokio::fs::remove_file(mods.join("filler.jar")).await.unwrap();
-        assert_eq!(
-            ask().await,
-            reqwest::StatusCode::INTERNAL_SERVER_ERROR,
-            "the pack was built a second time straight after the first"
-        );
-
-        // A while gone by, wound back rather than waited out.
-        host.gate
-            .lock()
-            .too_big
-            .get_mut(&server.id)
-            .expect("what the build found was kept")
-            .0 -= TOO_BIG_FOR;
-        assert_eq!(
-            ask().await,
-            reqwest::StatusCode::OK,
-            "a server whose pack fits again is still refused"
-        );
-
-        host.stop().await;
-    }
-
     /// The player is told nothing but to ask the admin, so the admin has to be
     /// told something: which server, and why. Said once here because both
     /// requests land inside [`ALERT_AGAIN_AFTER`]; that it is said again after
@@ -2411,56 +2057,9 @@ pub(super) mod tests {
         host.stop().await;
     }
 
-    /// The rule that keeps one broken server from being a toast a player, and
-    /// the other half of it: a notice is a toast that leaves the screen in
-    /// seconds, so a server still failing once the interval is up is worth
-    /// telling an admin who was not at their machine for those seconds.
-    #[tokio::test]
-    async fn a_server_that_keeps_failing_is_said_again_once_the_interval_is_up() {
-        let recorder = Arc::new(crate::events::Recorder::default());
-        let alerts = Alerts {
-            sink: Some(recorder.clone()),
-            told: Mutex::default(),
-        };
-        let named = |server: &Server| {
-            recorder
-                .events()
-                .into_iter()
-                .filter(|(topic, payload)| {
-                    topic == PACK_FAILED_EVENT && payload["serverId"] == server.id.as_str()
-                })
-                .count()
-        };
-        let mut survival = Server::new("Survival".into(), ServerKind::Fabric, "1.21.1".into());
-        survival.id = "survival".into();
-        let mut creative = survival.clone();
-        creative.id = "creative".into();
-        creative.name = "Creative".into();
-
-        alerts.failed(&survival, "no room on disk");
-        alerts.failed(&survival, "no room on disk");
-        assert_eq!(named(&survival), 1, "a toast a player");
-        // Another server failing is its own news, whenever it happens.
-        alerts.failed(&creative, "no room on disk");
-        assert_eq!(named(&creative), 1);
-
-        // The interval gone by, wound back rather than waited out.
-        alerts.told.lock().unwrap().insert(
-            survival.id.clone(),
-            tokio::time::Instant::now() - ALERT_AGAIN_AFTER,
-        );
-        alerts.failed(&survival, "no room on disk");
-        assert_eq!(
-            named(&survival),
-            2,
-            "a server still failing said nothing to an admin who missed the first"
-        );
-        assert_eq!(named(&creative), 1, "one server's clock moved another's");
-    }
-
     /// What working a server's description out finds, for a test that supplies
     /// the work itself.
-    fn a_description() -> PackInfo {
+    pub(crate) fn a_description() -> PackInfo {
         PackInfo {
             name: "Survival".into(),
             mc_version: "1.21.1".into(),
@@ -2478,53 +2077,6 @@ pub(super) mod tests {
         }
     }
 
-    /// A flood of previews reads a server's mods once, not once each — and a
-    /// player hanging up while they are read starts no second reading beside
-    /// the first. A description older than [`PREVIEW_FRESH`] is worked out
-    /// again.
-    #[tokio::test(start_paused = true)]
-    async fn previews_read_a_servers_mods_once_however_many_ask() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        let previews = Arc::new(Previews::default());
-        let readings = Arc::new(AtomicUsize::new(0));
-        let ask = || {
-            let (previews, readings) = (previews.clone(), readings.clone());
-            tokio::spawn(async move {
-                let work = async move {
-                    readings.fetch_add(1, Ordering::SeqCst);
-                    // A few hundred jars.
-                    tokio::time::sleep(Duration::from_secs(3)).await;
-                    Ok(a_description())
-                };
-                previews.describe("survival", work).await
-            })
-        };
-        let read = || readings.load(Ordering::SeqCst);
-
-        // The first to ask hangs up while the mods are being read.
-        let first = ask();
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        assert_eq!(read(), 1);
-        first.abort();
-        assert!(first.await.unwrap_err().is_cancelled());
-
-        // A crowd asks meanwhile.
-        let crowd: Vec<_> = (0..100).map(|_| ask()).collect();
-        for asked in crowd {
-            assert_eq!(asked.await.unwrap().unwrap().mods, 300);
-        }
-        assert_eq!(read(), 1, "the mods were read more than once");
-
-        // A second before it is too old, and once it is.
-        tokio::time::sleep(PREVIEW_FRESH - Duration::from_secs(1)).await;
-        ask().await.unwrap().unwrap();
-        assert_eq!(read(), 1);
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        ask().await.unwrap().unwrap();
-        assert_eq!(read(), 2, "a description was kept past its time");
-    }
-
     /// The other half of the attack a code holder could still run: prove every
     /// place and ask each of them for a description, so they all queue behind
     /// the one being worked out and the listener is full of connections that
@@ -2536,15 +2088,14 @@ pub(super) mod tests {
     #[test]
     fn a_gate_full_of_previews_still_lets_a_new_player_in() {
         let gate = Arc::new(Gate::default());
-        let code = Code::generate();
         let held: Vec<Admitted> = (0..MAX_CONNECTIONS as u32)
-            .map(|n| proven(&gate, v4(n), "survival", &code))
+            .map(|n| proven(&gate, v4(n)))
             .collect();
         let waiting = held.iter().filter(|c| c.start_preview()).count();
         assert_eq!(waiting, MAX_PREVIEWS, "a queue deeper than the ceiling");
 
         let player = gate.admit(v4(9000)).expect("a player was closed unread");
-        assert!(player.prove("survival", &shared_with(&code), gate.revocations()));
+        assert!(player.prove(1, gate.revocations()));
         assert_eq!(
             held.iter()
                 .take(MAX_PREVIEWS)
@@ -2573,10 +2124,9 @@ pub(super) mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_slow_description_is_still_answered() {
         let gate = Arc::new(Gate::default());
-        let code = Code::generate();
         let previews = Arc::new(Previews::default());
 
-        let player = proven(&gate, v4(1), "survival", &code);
+        let player = proven(&gate, v4(1));
         assert!(player.start_preview());
         let asked = tokio::spawn({
             let previews = previews.clone();
@@ -2593,7 +2143,7 @@ pub(super) mod tests {
 
         // Every other place taken by a code holder, and then newcomers past it.
         let _crowd: Vec<Admitted> = (0..MAX_CONNECTIONS as u32 - 1)
-            .map(|n| proven(&gate, v4(100 + n), "survival", &code))
+            .map(|n| proven(&gate, v4(100 + n)))
             .collect();
         let _newcomers: Vec<Admitted> = (0..50)
             .map(|n| {
@@ -2626,11 +2176,10 @@ pub(super) mod tests {
     fn a_code_holder_behind_a_tunnel_cannot_keep_a_player_from_a_preview() {
         let tunnel: IpAddr = "127.0.0.1".parse().unwrap();
         let gate = Arc::new(Gate::default());
-        let code = Code::generate();
 
         let mut held = Vec::new();
         for _ in 0..MAX_CONNECTIONS {
-            let connection = proven(&gate, tunnel, "survival", &code);
+            let connection = proven(&gate, tunnel);
             if connection.start_download() {
                 held.push(connection);
             } else {
@@ -2642,7 +2191,7 @@ pub(super) mod tests {
         assert_eq!(downloads(&gate), MAX_DOWNLOADS);
 
         let player = gate.admit(tunnel).expect("a player's preview was shut out");
-        assert!(player.prove("survival", &shared_with(&code), gate.revocations()));
+        assert!(player.prove(1, gate.revocations()));
         assert_eq!(held.iter().filter(|c| cut_off(c)).count(), 1);
         assert_eq!(
             downloads(&gate),
@@ -3128,7 +2677,7 @@ pub(super) mod tests {
         assert!(info("127.0.0.1", port, pin, &code).await.is_ok());
 
         // Then somebody else takes the one place there is for waiting on one.
-        let waiting = proven(&host.gate, v4(1), "survival", &code);
+        let waiting = proven(&host.gate, v4(1));
         assert!(waiting.start_preview());
 
         let served = info("127.0.0.1", port, pin, &code).await;
@@ -3164,151 +2713,5 @@ pub(super) mod tests {
         host.stop().await;
     }
 
-    /// Every request for a pack starts a build, so they take turns: while the
-    /// turns are all taken, a request builds nothing.
-    #[tokio::test]
-    async fn a_pack_is_not_built_until_it_has_a_turn() {
-        let scratch = Scratch::new("host-queue");
-        let (server, _) = share_a_server(&scratch.paths, 0).await;
-        let builds = Arc::new(Semaphore::new(1));
-        let taken = builds.clone().acquire_owned().await.unwrap();
-
-        let waiting = tokio::spawn({
-            let (paths, builds) = (scratch.paths.clone(), builds.clone());
-            async move { pack(&paths, &server, &builds, &Arc::default()).await }
-        });
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        assert!(!waiting.is_finished(), "a pack was built while every turn was taken");
-        assert_eq!(outgoing_files(&scratch.paths), 0);
-
-        drop(taken);
-        let response = tokio::time::timeout(Duration::from_secs(30), waiting)
-            .await
-            .expect("the pack was built once its turn came")
-            .unwrap()
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(outgoing_files(&scratch.paths), 1, "kept while its response lives");
-        drop(response);
-        assert_eq!(outgoing_files(&scratch.paths), 0, "and removed with it");
-    }
-
-    /// A player hanging up mid-build does not stop the writer, which works on
-    /// a thread of its own — so the build keeps its turn until the writer is
-    /// done, or hanging up over and over would start builds without limit, and
-    /// its file goes once it is.
-    ///
-    /// Both ways a build nobody is waiting for can end, since each removes the
-    /// file from a place of its own: with a pack that could have been sent, and
-    /// with one too big to be.
-    #[tokio::test]
-    async fn a_build_whose_player_hung_up_keeps_its_turn_until_it_is_done() {
-        for (outgoing, too_big) in [(OUTGOING_LIMIT, false), (1 << 20, true)] {
-            let scratch = Scratch::new("host-hangup");
-            // Enough that the writer is still compressing when the player leaves.
-            let (server, _) = share_a_server(&scratch.paths, 4 * 1024 * 1024).await;
-            let builds = Arc::new(Semaphore::new(1));
-            let gate = keeping(outgoing);
-
-            let request = tokio::spawn({
-                let (paths, builds, gate) = (scratch.paths.clone(), builds.clone(), gate.clone());
-                async move { pack(&paths, &server, &builds, &gate).await }
-            });
-            let writing = Instant::now();
-            while outgoing_files(&scratch.paths) == 0 {
-                assert!(writing.elapsed() < Duration::from_secs(30), "the writer never started");
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-            request.abort();
-            assert!(request.await.unwrap_err().is_cancelled());
-            assert_eq!(builds.available_permits(), 0, "the turn was given back while the writer still ran");
-
-            let finishing = Instant::now();
-            while builds.available_permits() == 0 {
-                assert!(finishing.elapsed() < Duration::from_secs(30), "the build never finished");
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-            assert_eq!(
-                outgoing_files(&scratch.paths),
-                0,
-                "the abandoned build left its file behind, with {outgoing} bytes kept for downloads"
-            );
-            // And whoever has the turn next is not to find out all over again.
-            assert_eq!(
-                gate.too_big("survival").is_some(),
-                too_big,
-                "what a build nobody waited for found, with {outgoing} bytes kept for downloads"
-            );
-        }
-    }
-
-    /// Everybody who pressed Play while the pack was being built is waiting for
-    /// a turn by the time it turns out too big, so that is asked about once
-    /// they have one: before it, all of them would build it again.
-    ///
-    /// What is shared is made to fit in between, so a build is told from an
-    /// answer by which of the two comes back.
-    #[tokio::test]
-    async fn a_request_queued_behind_a_build_too_big_to_send_is_answered_without_another() {
-        let scratch = Scratch::new("host-too-large-queue");
-        let (server, _) = share_a_server(&scratch.paths, 2 * 1024 * 1024).await;
-        let builds = Arc::new(Semaphore::new(1));
-        let gate = keeping(1 << 20);
-
-        let mut first = pin!(pack(&scratch.paths, &server, &builds, &gate));
-        assert!(futures::poll!(first.as_mut()).is_pending());
-        assert_eq!(builds.available_permits(), 0, "the first request has the only turn");
-        let mut queued = pin!(pack(&scratch.paths, &server, &builds, &gate));
-        assert!(futures::poll!(queued.as_mut()).is_pending());
-
-        assert!(first.await.is_err(), "a pack past the limit was sent");
-        let mods = scratch.paths.server_run(&server.id).join("mods");
-        tokio::fs::remove_file(mods.join("filler.jar")).await.unwrap();
-        assert!(queued.await.is_err(), "the pack was built again for a request in the queue");
-    }
-
-    /// What makes a pack too big is most likely files sent as bytes, so what
-    /// the admin does about it is most likely on the Share tab — which Geode is
-    /// told about there and then, and need not wait to find out. That goes for
-    /// a build the change overtook as well: what it found is about the share as
-    /// it was.
-    #[tokio::test]
-    async fn a_pack_too_big_to_send_is_built_again_once_its_share_is_changed() {
-        let scratch = Scratch::new("host-too-large-changed");
-        let (server, code) = share_a_server(&scratch.paths, 0).await;
-        let mut filler = vec![0u8; 2 * 1024 * 1024];
-        getrandom::fill(&mut filler).unwrap();
-        let config = scratch.paths.server_run(&server.id).join("config");
-        tokio::fs::create_dir_all(&config).await.unwrap();
-        tokio::fs::write(config.join("filler.dat"), filler).await.unwrap();
-        let builds = Arc::new(Semaphore::new(1));
-        let gate = keeping(1 << 20);
-        let (paths, id) = (&scratch.paths, &server.id);
-        let build = || pack(paths, &server, &builds, &gate);
-        let send_config = |include_config: bool| {
-            let share = ServerShare {
-                include_config,
-                ..shared_with(&code)
-            };
-            async move { crate::server::share::save(paths, id, &share).await.unwrap() }
-        };
-        let told = || async { gate.revoke(&crate::server::share::list(paths).await.unwrap()) };
-
-        send_config(true).await;
-        assert!(build().await.is_err(), "a pack past the limit was sent");
-        send_config(false).await;
-        told().await;
-        assert!(build().await.is_ok(), "refused for a config/ no longer sent");
-
-        // Told of a change with a build already begun, which goes on to find
-        // the pack as it was before it.
-        send_config(true).await;
-        let mut begun = pin!(build());
-        assert!(futures::poll!(begun.as_mut()).is_pending());
-        told().await;
-        assert!(begun.await.is_err(), "a pack past the limit was sent");
-        send_config(false).await;
-        assert!(build().await.is_ok(), "refused for what a build begun before the change found");
-    }
-
 }
+
