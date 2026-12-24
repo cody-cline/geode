@@ -36,11 +36,6 @@ pub trait Events: Send + Sync + 'static {
     /// Have whoever is at the screen pick files in the system's own window.
     /// `picked` hears which, and is dropped with nothing sent when it is none.
     fn pick(&self, _window: FileWindow, _picked: oneshot::Sender<Vec<PathBuf>>) {}
-
-    /// Ask whoever is at the screen, in a window of the system's own, or only tell
-    /// them when it is no `question`. `said` is dropped with nothing sent when
-    /// there is nobody to ask.
-    fn ask(&self, _title: &str, _text: &str, _question: bool, _said: oneshot::Sender<bool>) {}
 }
 
 /// A window to pick files in, to open them or to say where one is to be saved.

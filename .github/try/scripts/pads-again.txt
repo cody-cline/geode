@@ -69,7 +69,6 @@ sleep 8
 say data get entity TesterNB Pos
 sleep 4
 say data get entity TesterNB Pos
-count NB PLUGGED
 count NB ontroller
 bad NB
 stop NB

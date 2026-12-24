@@ -86,17 +86,15 @@ fn wgi(how: &str) {
     use windows::Gaming::Input::{Gamepad, IGameController, RawGameController};
     use windows::core::Interface;
     use windows_sys::Win32::UI::Input::{GetRawInputDeviceInfoW, GetRawInputDeviceList, RAWINPUTDEVICELIST, RIDI_DEVICENAME};
-    if how == "heard" {
-        Gamepad::GamepadAdded(&EventHandler::new(|_, _| { println!("heard: a gamepad came"); Ok(()) })).unwrap();
-        Gamepad::GamepadRemoved(&EventHandler::new(|_, _| { println!("heard: a gamepad went"); Ok(()) })).unwrap();
-        RawGameController::RawGameControllerAdded(&EventHandler::new(|_, _| { println!("heard: a raw one came"); Ok(()) })).unwrap();
-        RawGameController::RawGameControllerRemoved(&EventHandler::new(|_, _| { println!("heard: a raw one went"); Ok(()) })).unwrap();
+    if how.starts_with("heard") {
+        Gamepad::GamepadAdded(&EventHandler::new(|_, _| Ok(()))).unwrap();
     }
     let from = std::time::Instant::now();
     let mut last = String::new();
-    while from.elapsed().as_secs() < 170 {
+    let (mut was, mut seen, mut plugs, mut missed) = (0, true, 0, 0);
+    while from.elapsed().as_secs() < 330 {
         let pads: Vec<Gamepad> = Gamepad::Gamepads().map(|all| all.into_iter().collect()).unwrap_or_default();
-        let raws: Vec<RawGameController> = RawGameController::RawGameControllers().map(|all| all.into_iter().collect()).unwrap_or_default();
+        let raws: Vec<RawGameController> = Vec::new();
         let mut now = format!("gamepads {} (read {:?})", pads.len(), pads.iter().map(|it| it.GetCurrentReading().is_ok()).collect::<Vec<_>>());
         for raw in &raws {
             let it: IGameController = raw.cast().unwrap();
@@ -117,11 +115,17 @@ fn wgi(how: &str) {
                 String::from_utf16_lossy(&name).to_uppercase().contains("VID_054C")
             }).count()
         };
-        now += &format!(", really {hid}");
-        if now != last {
-            println!("{how} {:.1} {now}", from.elapsed().as_secs_f32());
-            last = now;
+        let _ = (&mut now, &mut last);
+        if hid == 1 && was == 0 {
+            (plugs, seen) = (plugs + 1, false);
         }
+        seen |= hid == 1 && !pads.is_empty();
+        if hid == 0 && was == 1 && !seen {
+            missed += 1;
+            println!("{how} {:.1} never saw number {plugs}: {now}", from.elapsed().as_secs_f32());
+        }
+        was = hid;
         std::thread::sleep(std::time::Duration::from_millis(if how == "seldom" { 500 } else { 8 }));
     }
+    println!("{how} missed {missed} of {plugs}");
 }

@@ -10,9 +10,11 @@
 //! and triggers are. Nothing else goes either way.
 
 use std::io::Result;
+use std::sync::Once;
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use windows::Foundation::EventHandler;
 use windows::Gaming::Input::{Gamepad, GamepadButtons, GamepadReading, GamepadVibration, RawGameController};
 
 use super::discord::Listener;
@@ -52,6 +54,12 @@ pub async fn hand_in(mut game: Listener) {
 }
 
 async fn answer(mut game: impl AsyncRead + AsyncWrite + Unpin) -> Result<()> {
+    // Windows now and then misses one that is plugged in again, for a program
+    // that asks which there are and has never listened for them.
+    static LISTENS: Once = Once::new();
+    LISTENS.call_once(|| {
+        let _ = Gamepad::GamepadAdded(&EventHandler::new(|_, _| Ok(())));
+    });
     let mut plugged = Plugged::default();
     loop {
         let mut shakes = [0; SLOTS * 4];
