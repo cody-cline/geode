@@ -239,7 +239,7 @@ async fn a_server_keeps_to_itself(kind: ServerKind, version: &str) {
         // The test itself, which is any other program of the same person's.
         format!("read /proc/{me}/cmdline"),
         format!("signal kill -0 {me}"),
-        format!("signal test $(ls -d /proc/[0-9]* | wc -l) -gt 20"),
+        "signal test $(ls -d /proc/[0-9]* | wc -l) -gt 20".into(),
         format!("link ln -sf {} stolen", at(&root.join("accounts.json"))),
         format!("socket python3 -c 'import socket; socket.socket(socket.AF_UNIX).connect(\"\\0{name}\")'"),
     ]);
