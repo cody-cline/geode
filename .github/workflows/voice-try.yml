@@ -71,8 +71,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { on: windows-2022, scripts: 'pads-old pads-new', pads: dualshock }
-          - { on: windows-2025, scripts: 'pads-old pads-new', pads: dualshock }
+          - { on: windows-2022, scripts: 'pads-shake pads-ct21 pads-ct20', pads: dualshock }
+          - { on: windows-2025, scripts: 'pads-shake pads-ct21 pads-ct20', pads: dualshock }
     runs-on: ${{ matrix.on }}
     timeout-minutes: 120
     env:
@@ -377,6 +377,17 @@ jobs:
       - run: cargo test --no-default-features --test voice_try --no-run
       - shell: pwsh
         run: ..\.github\try\devices.ps1 -Only xbox
+  xboxpads:
+    if: contains(github.event.head_commit.message, '[xboxpads]')
+    runs-on: windows-11-arm
+    timeout-minutes: 60
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - shell: pwsh
+        run: ..\.github\try\xboxpads.ps1
   mac:
     if: contains(github.event.head_commit.message, '[mac]')
     strategy: { fail-fast: false, matrix: { on: [macos-15, macos-15-intel] } }

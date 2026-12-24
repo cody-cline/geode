@@ -6,7 +6,7 @@ $x = $bus.CreateXbox360Controller()
 try { if ($Only -eq 'dualshock') { throw 'not wanted' }; $x.Connect(); "xbox: there" } catch { "xbox: $($_.Exception.InnerException)"; $x = $null }
 $d = $bus.CreateDualShock4Controller()
 try { if ($Only -eq 'xbox') { throw 'not wanted' }; $d.Connect(); "dualshock: there" } catch { "dualshock: $($_.Exception.InnerException)"; $d = $null }
-if ($d) { Register-ObjectEvent $d FeedbackReceived -Action { Add-Content C:\vigem\shakes.txt "$(Get-Date -Format HH:mm:ss.fff) strong $($EventArgs.LargeMotor) weak $($EventArgs.SmallMotor)" } | Out-Null }
+foreach ($one in $d, $x) { if ($one) { Register-ObjectEvent $one FeedbackReceived -Action { Add-Content C:\vigem\shakes.txt "$(Get-Date -Format HH:mm:ss.fff) strong $($EventArgs.LargeMotor) weak $($EventArgs.SmallMotor)" } | Out-Null } }
 $n = 0
 if ($Every) {
   # Each control of a DualShock 4 by itself, for half a second, and then it is pulled out for a while.
@@ -31,6 +31,9 @@ if ($Every) {
   }
 }
 while ($true) {
+  # Pulled out for as long as that file is there.
+  if ((Test-Path C:\vigem\pull.txt) -and -not $pulled) { $d.Disconnect(); $pulled = $true; "pulled out" }
+  if ($pulled) { if (Test-Path C:\vigem\pull.txt) { Start-Sleep -Milliseconds 100; continue }; $d.Connect(); $pulled = $false; "plugged in" }
   # Pressed for half a second and let go for half a second, and the stick moves.
   $down = ($n % 10) -lt 5; $stick = if ($down) { 20000 } else { -20000 }; $n++
   if ($Walk) { $down = $false; $stick = 0 }

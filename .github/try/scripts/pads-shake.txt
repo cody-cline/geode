@@ -1,0 +1,109 @@
+server fabric 1.21.1 25590 fabric-api
+echo controlify 1.21.1, free
+option guiScale:2
+join localhost:25590
+game CF fabric 1.21.1 free controlify yacl fabric-api
+wait CF 400 advancements
+sleep 20
+front
+say data get entity TesterCF Pos
+sleep 8
+say data get entity TesterCF Pos
+sleep 5
+say data get entity TesterCF Pos
+run Clear-Content C:\vigem\shakes.txt -ErrorAction SilentlyContinue
+say gamemode survival TesterCF
+sleep 1
+say damage TesterCF 1
+sleep 3
+say damage TesterCF 1
+sleep 4
+run Get-Content C:\vigem\shakes.txt -ErrorAction SilentlyContinue | Select-Object -First 14
+echo pulled out
+run New-Item C:\vigem\pull.txt | Out-Null
+sleep 5
+say data get entity TesterCF Pos
+sleep 5
+say data get entity TesterCF Pos
+echo and in again
+run Remove-Item C:\vigem\pull.txt
+sleep 8
+say data get entity TesterCF Pos
+sleep 8
+say data get entity TesterCF Pos
+count CF ontroller
+bad CF
+stop CF
+echo controlify 1.21.1, boxed
+option guiScale:2
+join localhost:25590
+game CB fabric 1.21.1 boxed controlify yacl fabric-api
+wait CB 400 advancements
+sleep 20
+front
+say data get entity TesterCB Pos
+sleep 8
+say data get entity TesterCB Pos
+sleep 5
+say data get entity TesterCB Pos
+run Clear-Content C:\vigem\shakes.txt -ErrorAction SilentlyContinue
+say gamemode survival TesterCB
+sleep 1
+say damage TesterCB 1
+sleep 3
+say damage TesterCB 1
+sleep 4
+run Get-Content C:\vigem\shakes.txt -ErrorAction SilentlyContinue | Select-Object -First 14
+echo pulled out
+run New-Item C:\vigem\pull.txt | Out-Null
+sleep 5
+say data get entity TesterCB Pos
+sleep 5
+say data get entity TesterCB Pos
+echo and in again
+run Remove-Item C:\vigem\pull.txt
+sleep 8
+say data get entity TesterCB Pos
+sleep 8
+say data get entity TesterCB Pos
+count CB ontroller
+bad CB
+stop CB
+stopserver
+server fabric 26.4.1 25590 fabric-api
+echo controlify 26.4.1, boxed
+option guiScale:2
+join localhost:25590
+game NB fabric 26.4.1 boxed controlify yacl fabric-api
+wait NB 400 advancements
+sleep 20
+front
+say data get entity TesterNB Pos
+sleep 8
+say data get entity TesterNB Pos
+sleep 5
+say data get entity TesterNB Pos
+run Clear-Content C:\vigem\shakes.txt -ErrorAction SilentlyContinue
+say gamemode survival TesterNB
+sleep 1
+say damage TesterNB 1
+sleep 3
+say damage TesterNB 1
+sleep 4
+run Get-Content C:\vigem\shakes.txt -ErrorAction SilentlyContinue | Select-Object -First 14
+echo pulled out
+run New-Item C:\vigem\pull.txt | Out-Null
+sleep 5
+say data get entity TesterNB Pos
+sleep 5
+say data get entity TesterNB Pos
+echo and in again
+run Remove-Item C:\vigem\pull.txt
+sleep 8
+say data get entity TesterNB Pos
+sleep 8
+say data get entity TesterNB Pos
+count NB ontroller
+bad NB
+stop NB
+stopserver

@@ -111,6 +111,12 @@ On Windows it also answers for GLFW about controllers, which GLFW cannot find in
 container: `Pads`. It hangs on the end of GLFW's own methods in LWJGL, all of them
 or none, and answers only where GLFW had nothing to say.
 
+Some versions of Windows show a container no controller at all. `Plugged` looks,
+and while there is none it asks Geode over the pipe that `GEODE_PADS` names
+(`launch/pads.rs`). For GLFW that is one more thing for `Pads` to answer with. For
+SDL it finds the library a mod has loaded, through the JNA that is in every
+Minecraft since 1.12, and puts a virtual joystick in.
+
 The word `unheard` beside it is for a game that may not use the microphone. Both
 ways to record in Java, OpenAL's and its own, then find none, and the log says so
 once.

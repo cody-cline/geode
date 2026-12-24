@@ -1,0 +1,77 @@
+run Invoke-WebRequest https://edge.forgecdn.net/files/7411/284/controllable-neoforge-1.21.1-0.25.4.jar -OutFile C:\try\scripts\ct21.jar; if ((Get-FileHash -Algorithm SHA1 C:\try\scripts\ct21.jar).Hash -ne '9D499C8F8926955E04948DAD68C7B7A4538801C3') { 'NOT THAT FILE'; Remove-Item C:\try\scripts\ct21.jar }
+run Invoke-WebRequest https://edge.forgecdn.net/files/7530/361/framework-neoforge-1.21.1-0.13.11.jar -OutFile C:\try\scripts\fw21.jar; if ((Get-FileHash -Algorithm SHA1 C:\try\scripts\fw21.jar).Hash -ne 'E46EB138FBB13A12F37154FB4EC407D64B326475') { 'NOT THAT FILE'; Remove-Item C:\try\scripts\fw21.jar }
+memory 2048
+server neoforge 1.21.1 25590 ./fw21.jar ./ct21.jar
+echo ./ct21.jar 1.21.1, free
+option guiScale:2
+join localhost:25590
+memory 3072
+game KF neoforge 1.21.1 free ./ct21.jar ./fw21.jar
+wait KF 400 advancements
+sleep 20
+front
+say data get entity TesterKF Pos
+sleep 8
+say data get entity TesterKF Pos
+sleep 5
+say data get entity TesterKF Pos
+run Clear-Content C:\vigem\shakes.txt -ErrorAction SilentlyContinue
+say gamemode survival TesterKF
+sleep 1
+say damage TesterKF 1
+sleep 3
+say damage TesterKF 1
+sleep 4
+run Get-Content C:\vigem\shakes.txt -ErrorAction SilentlyContinue | Select-Object -First 14
+echo pulled out
+run New-Item C:\vigem\pull.txt | Out-Null
+sleep 5
+say data get entity TesterKF Pos
+sleep 5
+say data get entity TesterKF Pos
+echo and in again
+run Remove-Item C:\vigem\pull.txt
+sleep 8
+say data get entity TesterKF Pos
+sleep 8
+say data get entity TesterKF Pos
+count KF ontroller
+bad KF
+stop KF
+echo ./ct21.jar 1.21.1, boxed
+option guiScale:2
+join localhost:25590
+memory 3072
+game KB neoforge 1.21.1 boxed ./ct21.jar ./fw21.jar
+wait KB 400 advancements
+sleep 20
+front
+say data get entity TesterKB Pos
+sleep 8
+say data get entity TesterKB Pos
+sleep 5
+say data get entity TesterKB Pos
+run Clear-Content C:\vigem\shakes.txt -ErrorAction SilentlyContinue
+say gamemode survival TesterKB
+sleep 1
+say damage TesterKB 1
+sleep 3
+say damage TesterKB 1
+sleep 4
+run Get-Content C:\vigem\shakes.txt -ErrorAction SilentlyContinue | Select-Object -First 14
+echo pulled out
+run New-Item C:\vigem\pull.txt | Out-Null
+sleep 5
+say data get entity TesterKB Pos
+sleep 5
+say data get entity TesterKB Pos
+echo and in again
+run Remove-Item C:\vigem\pull.txt
+sleep 8
+say data get entity TesterKB Pos
+sleep 8
+say data get entity TesterKB Pos
+count KB ontroller
+bad KB
+stop KB
+stopserver

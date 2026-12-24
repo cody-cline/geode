@@ -1,0 +1,45 @@
+memory 5120
+game CW pack cobbleverse boxed
+wait CW 500 Sound engine started
+sleep 2
+count CW geode-probe
+stop CW
+sleep 1
+memory 5120
+env GEODE_TRY_NOAGENT=1
+game CO pack cobbleverse boxed
+wait CO 500 Sound engine started
+sleep 2
+count CO geode-probe
+stop CO
+sleep 1
+memory 5120
+game CW pack cobbleverse boxed
+wait CW 500 Sound engine started
+sleep 2
+count CW geode-probe
+stop CW
+sleep 1
+memory 5120
+env GEODE_TRY_NOAGENT=1
+game CO pack cobbleverse boxed
+wait CO 500 Sound engine started
+sleep 2
+count CO geode-probe
+stop CO
+sleep 1
+memory 5120
+game CW pack cobbleverse boxed
+wait CW 500 Sound engine started
+sleep 2
+count CW geode-probe
+stop CW
+sleep 1
+memory 5120
+env GEODE_TRY_NOAGENT=1
+game CO pack cobbleverse boxed
+wait CO 500 Sound engine started
+sleep 2
+count CO geode-probe
+stop CO
+sleep 1

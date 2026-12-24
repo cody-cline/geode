@@ -1,0 +1,41 @@
+run Invoke-WebRequest https://edge.forgecdn.net/files/7943/200/controllable-forge-1.20.1-0.21.9.jar -OutFile C:\try\scripts\ct20.jar; if ((Get-FileHash -Algorithm SHA1 C:\try\scripts\ct20.jar).Hash -ne 'F7F78F4F4E6DA46080EB1B69F27C4F525876244B') { 'NOT THAT FILE'; Remove-Item C:\try\scripts\ct20.jar }
+run Invoke-WebRequest https://edge.forgecdn.net/files/7573/740/framework-forge-1.20.1-0.8.0.jar -OutFile C:\try\scripts\fw20.jar; if ((Get-FileHash -Algorithm SHA1 C:\try\scripts\fw20.jar).Hash -ne '27347879F8760A7BC0B4BD71977ABC50E498811C') { 'NOT THAT FILE'; Remove-Item C:\try\scripts\fw20.jar }
+memory 2048
+server forge 1.20.1 25590 ./fw20.jar ./ct20.jar
+echo ./ct20.jar 1.20.1, boxed
+option guiScale:2
+join localhost:25590
+memory 3072
+game LB forge 1.20.1 boxed ./ct20.jar ./fw20.jar
+wait LB 400 advancements
+sleep 20
+front
+say data get entity TesterLB Pos
+sleep 8
+say data get entity TesterLB Pos
+sleep 5
+say data get entity TesterLB Pos
+run Clear-Content C:\vigem\shakes.txt -ErrorAction SilentlyContinue
+say gamemode survival TesterLB
+sleep 1
+say damage TesterLB 1
+sleep 3
+say damage TesterLB 1
+sleep 4
+run Get-Content C:\vigem\shakes.txt -ErrorAction SilentlyContinue | Select-Object -First 14
+echo pulled out
+run New-Item C:\vigem\pull.txt | Out-Null
+sleep 5
+say data get entity TesterLB Pos
+sleep 5
+say data get entity TesterLB Pos
+echo and in again
+run Remove-Item C:\vigem\pull.txt
+sleep 8
+say data get entity TesterLB Pos
+sleep 8
+say data get entity TesterLB Pos
+count LB ontroller
+bad LB
+stop LB
+stopserver

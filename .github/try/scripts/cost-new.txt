@@ -1,0 +1,52 @@
+game W fabric 26.4.1 boxed fabric-api
+wait W 500 Sound engine started
+sleep 2
+count W geode-probe
+stop W
+sleep 1
+env GEODE_TRY_NOAGENT=1
+game O fabric 26.4.1 boxed fabric-api
+wait O 500 Sound engine started
+sleep 2
+count O geode-probe
+stop O
+sleep 1
+game W fabric 26.4.1 boxed fabric-api
+wait W 500 Sound engine started
+sleep 2
+count W geode-probe
+stop W
+sleep 1
+env GEODE_TRY_NOAGENT=1
+game O fabric 26.4.1 boxed fabric-api
+wait O 500 Sound engine started
+sleep 2
+count O geode-probe
+stop O
+sleep 1
+game W fabric 26.4.1 boxed fabric-api
+wait W 500 Sound engine started
+sleep 2
+count W geode-probe
+stop W
+sleep 1
+env GEODE_TRY_NOAGENT=1
+game O fabric 26.4.1 boxed fabric-api
+wait O 500 Sound engine started
+sleep 2
+count O geode-probe
+stop O
+sleep 1
+game W fabric 26.4.1 boxed fabric-api
+wait W 500 Sound engine started
+sleep 2
+count W geode-probe
+stop W
+sleep 1
+env GEODE_TRY_NOAGENT=1
+game O fabric 26.4.1 boxed fabric-api
+wait O 500 Sound engine started
+sleep 2
+count O geode-probe
+stop O
+sleep 1

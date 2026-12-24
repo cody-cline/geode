@@ -15,7 +15,8 @@ import java.util.List;
  * shows it none.
  *
  * Some versions of Windows keep every controller from a program in a container,
- * and which is only known by looking. So as long as the game finds one itself
+ * and SDL has dropped the one way there is to find them in there, as of 3.5. So
+ * whether a game finds any is only known by looking. As long as it does,
  * nothing here does anything, and otherwise Geode is asked, over the pipe that
  * <code>GEODE_PADS</code> names: see <code>launch/pads.rs</code>. {@link Pads}
  * has what it says for GLFW. A mod that brings SDL gets a controller in there
@@ -32,8 +33,8 @@ public final class Plugged {
     private static final int SLOT = 16;
     private static final int OFTEN_MS = 8;
     private static final int SELDOM_MS = 500;
-    /** How long Windows has for showing SDL one by itself. */
-    private static final long SHOWS_WITHIN_MS = 3000;
+    /** How long Windows has for showing SDL one by itself, which takes it 200 ms. */
+    private static final long SHOWS_WITHIN_MS = 1500;
 
     /** Set for as long as GLFW has nothing that it could ask itself. */
     static volatile boolean wanted;
