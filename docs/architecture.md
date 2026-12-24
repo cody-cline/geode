@@ -184,7 +184,7 @@ library with no webview in its dependency tree at all.
   off until somebody turns it on for an instance, because nobody has played for
   long in one: `SANDBOXED_UNLESS_SAID` in `instance/mod.rs` is the line to
   change. The game gets the same folders, and the jars in `mods/` only to read.
-  Seven things are arranged differently:
+  Eight things are arranged differently:
   - *Skins* are downloaded into the middle of the assets, which every instance
     reads. So a game is told of an assets folder of its own, with links to the
     shared ones and a real `skins` in it.
@@ -220,6 +220,12 @@ library with no webview in its dependency tree at all.
     a container can read, where its sound goes, and says nothing without an
     answer. The agent gives it the loudspeaker (`withASpeaker`). That is
     Minecraft since 1.19.3; the narrator of an older one stays silent.
+  - *A picture that a mod copies* goes through Geode on Windows, which lets a
+    program in a container leave words on the clipboard and nothing else. The
+    agent hands over its size and its dots (`Outside.copied`), and
+    `launch/picture.rs` puts it there. That is Java's own way of copying. A mod
+    with a library of its own, such as Screencopy, leaves an empty clipboard,
+    and so does one that copies a file.
 
   Neither takes a wrapper command: the launch is refused rather than started
   without it.

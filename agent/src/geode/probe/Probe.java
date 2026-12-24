@@ -441,6 +441,7 @@ public final class Probe {
                         || name.equals("java/net/DatagramSocket")
                         || name.equals("sun/nio/ch/DatagramChannelImpl")
                         || name.equals("java/awt/Desktop")
+                        || name.equals("sun/awt/windows/WClipboard")
                         || name.equals("org/lwjgl/sdl/SDLMisc")
                         || name.equals("io/netty/channel/socket/nio/NioSocketChannel"))
                         ? sentOutside(bytes) : null;
@@ -587,6 +588,9 @@ public final class Probe {
     /** What sends a datagram or says where to, and which argument that is. */
     private static final Map<String, Integer> SENDS = new HashMap<String, Integer>();
 
+    /** What Java's clipboard is given. */
+    private static final String COPIED = "(Ljava/awt/datatransfer/Transferable;)V";
+
     private static final String PACKET = "Ljava/net/DatagramPacket;";
     private static final String ADDRESS = "Ljava/net/SocketAddress;";
 
@@ -650,6 +654,9 @@ public final class Probe {
                         } else if (opcode == Opcodes.ARETURN
                                 && method.equals("receive(Ljava/nio/ByteBuffer;)" + ADDRESS)) {
                             outside(mv, "received", "(" + ADDRESS + ")" + ADDRESS);
+                        } else if (opcode == Opcodes.RETURN && method.equals("setContentsNative" + COPIED)) {
+                            super.visitVarInsn(Opcodes.ALOAD, 1);
+                            outside(mv, "copied", COPIED);
                         }
                         super.visitInsn(opcode);
                     }

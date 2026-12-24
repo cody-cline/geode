@@ -1,7 +1,15 @@
 package geode.probe;
 
+import java.awt.Graphics;
+import java.awt.Image;
+import java.awt.datatransfer.DataFlavor;
+import java.awt.datatransfer.Transferable;
+import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferByte;
+import java.io.BufferedOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.OutputStream;
 import java.lang.management.ManagementFactory;
 import java.net.DatagramPacket;
 import java.net.InetAddress;
@@ -106,6 +114,39 @@ public final class Outside {
     /** The same for what <code>java.awt.Desktop</code> is given. */
     public static void open(Object what) {
         open((CharSequence) String.valueOf(what instanceof File ? ((File) what).toURI() : what));
+    }
+
+    /**
+     * A picture was copied, and Windows has let nothing in here leave one: see
+     * <code>launch/picture.rs</code>, which says how it wants it.
+     */
+    public static void copied(Transferable what) {
+        try {
+            if (!what.isDataFlavorSupported(DataFlavor.imageFlavor)) {
+                return;
+            }
+            Image image = (Image) what.getTransferData(DataFlavor.imageFlavor);
+            int wide = image.getWidth(null);
+            int high = image.getHeight(null);
+            BufferedImage plain = new BufferedImage(wide, high, BufferedImage.TYPE_3BYTE_BGR);
+            Graphics on = plain.getGraphics();
+            on.drawImage(image, 0, 0, null);
+            on.dispose();
+            byte[] dots = ((DataBufferByte) plain.getRaster().getDataBuffer()).getData();
+            OutputStream asks = new BufferedOutputStream(
+                    new FileOutputStream(System.getenv("GEODE_OPEN")));
+            try {
+                asks.write(("image " + wide + "x" + high + "\n").getBytes("UTF-8"));
+                for (int row = high - 1; row >= 0; row--) {
+                    asks.write(dots, row * wide * 3, wide * 3);
+                    asks.write(new byte[wide % 4]);
+                }
+            } finally {
+                asks.close();
+            }
+        } catch (Throwable t) {
+            // Then it was not copied, as it was before.
+        }
     }
 
     private static boolean told;
