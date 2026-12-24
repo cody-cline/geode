@@ -317,10 +317,13 @@ mod system {
     /// Where a game finds the stand-in. There are ten names, and a mod tries
     /// them all until one lets it in. Discord takes the first that is free, so
     /// the later half is for these, and each game has one of its own.
+    ///
+    /// Several wait at once, as Discord has it. A mod looks first whether there
+    /// is one, which takes one up, and gives up if the next is not there yet.
     pub struct Listener {
         name: String,
         who: String,
-        waiting: NamedPipeServer,
+        waiting: Vec<NamedPipeServer>,
     }
 
     impl Listener {
@@ -331,14 +334,25 @@ mod system {
                 let waiting = pipe(&name, &who, true).ok()?;
                 Some((name, waiting))
             });
-            let (name, waiting) = free.ok_or(ErrorKind::AddrInUse)?;
+            let (name, first) = free.ok_or(ErrorKind::AddrInUse)?;
+            let mut waiting = vec![first];
+            for _ in 0..3 {
+                waiting.push(pipe(&name, &who, false)?);
+            }
             Ok(Self { name, who, waiting })
         }
 
         pub async fn next(&mut self) -> Result<NamedPipeServer> {
-            self.waiting.connect().await?;
-            let next = pipe(&self.name, &self.who, false)?;
-            Ok(std::mem::replace(&mut self.waiting, next))
+            loop {
+                let all = self.waiting.iter().map(|one| Box::pin(one.connect()));
+                let (came, at, _) = futures::future::select_all(all).await;
+                let next = pipe(&self.name, &self.who, false)?;
+                let one = std::mem::replace(&mut self.waiting[at], next);
+                // Or it only looked, and is gone again.
+                if came.is_ok() {
+                    return Ok(one);
+                }
+            }
         }
     }
 
@@ -373,6 +387,24 @@ mod system {
     /// Discord, in the first of the places where it listens.
     pub async fn find() -> Option<NamedPipeClient> {
         (0..5).find_map(|nth| ClientOptions::new().open(name(nth)).ok())
+    }
+
+    #[cfg(test)]
+    #[tokio::test]
+    async fn a_mod_that_looks_first_is_let_in_right_after() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let mut game = Listener::open("S-1-15-2-1").unwrap();
+        for _ in 0..20 {
+            let look = || ClientOptions::new().open(&game.name).unwrap();
+            drop(look());
+            let mut there = look();
+            let mut here = game.next().await.unwrap();
+            here.write_all(b"x").await.unwrap();
+            assert_eq!(there.read_u8().await.unwrap(), b'x');
+        }
+        // And another game has another.
+        assert_ne!(Listener::open("S-1-15-2-1").unwrap().name, game.name);
     }
 }
 

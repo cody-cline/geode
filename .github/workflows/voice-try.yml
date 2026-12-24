@@ -55,6 +55,7 @@ jobs:
         include:
           - { on: windows-2022, scripts: 'discord-win' }
           - { on: windows-2025, scripts: 'discord-win' }
+          - { on: windows-2022, scripts: 'pads', pads: 'dualshock' }
     runs-on: ${{ matrix.on }}
     timeout-minutes: 120
     env:
