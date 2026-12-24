@@ -77,7 +77,7 @@ javac --release "$target" -nowarn -d "$work/hook" "$here/hook/geode/probe/Hook.j
 
 mkdir -p "$work/classes"
 javac --release "$target" -nowarn -cp "$work/asm.jar" -d "$work/classes" \
-  "$here/src/geode/probe/Probe.java" "$here/hook/geode/probe/Hook.java"
+  "$here"/src/geode/probe/*.java "$here/hook/geode/probe/Hook.java"
 
 mkdir -p "$work/stage"
 cp -r "$work/classes/geode" "$work/stage/"
