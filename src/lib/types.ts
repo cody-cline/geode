@@ -1067,6 +1067,8 @@ export interface ShareStatus {
   listenError: string | null;
   /** While it is listening: why the part of Geode that players talk to is not in a sandbox, or null when it is in one. */
   unsandboxed: string | null;
+  /** While it is listening: how Windows' firewall keeps players out and what to do about it, or null when it lets them in. */
+  firewall: string | null;
   /** While something is shared and nothing listens: how trying again is going. Null when nothing is being tried. */
   retry: ShareRetry | null;
   mapping: PortMappingStatus;

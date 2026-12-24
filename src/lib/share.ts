@@ -655,18 +655,6 @@ export function sentence(text: string): string {
 }
 
 /**
- * Windows asks before it lets a program take connections from outside, and the
- * router never hears that answer: a prompt that was dismissed leaves the port
- * open on the router with nothing reachable behind it.
- *
- * Said on the listening line alone, which is what Windows prompts about: the
- * router line sits directly beneath it on the same panel, so a copy there
- * would print the same forty words twice.
- */
-const windowsFirewall =
-  " On Windows, allow Geode through the firewall when it asks the first time you share a server: refused, the port still looks open on your router while every player times out.";
-
-/**
  * Changing the port is the one fix that costs something, so it is never the
  * first thing said: every link already handed out carries the old one.
  */
@@ -676,14 +664,24 @@ const portCosts =
 /** Whether the pack server itself is up, and what is being done about it. */
 export function listenLine(status: ShareStatus): StatusLine {
   if (status.listening) {
-    // What to do about it is in the reason, which is Rust's own words.
+    // What to do about it is in the reason, which is Rust's own words. So is
+    // all there is to say of the firewall.
     const open = status.unsandboxed
       ? ` It is not in a sandbox, so someone who broke into it could reach your files. ${sentence(status.unsandboxed)}`
       : "";
+    // The router never hears of it: its port can be open while every player
+    // times out here.
+    if (status.firewall) {
+      return {
+        tone: "bad",
+        title: "Your firewall is keeping players out",
+        detail: `${status.firewall}${open}`,
+      };
+    }
     return {
       tone: open ? "warn" : "ok",
       title: `Listening on port ${status.port}`,
-      detail: `Players' Geode connects here to fetch the pack.${windowsFirewall}${open}`,
+      detail: `Players' Geode connects here to fetch the pack.${open}`,
     };
   }
   const retry = status.retry;

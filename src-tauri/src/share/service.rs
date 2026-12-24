@@ -126,6 +126,9 @@ pub struct ShareStatus {
     /// Why what players talk to is not in a sandbox, while something listens.
     /// `None` when it is in one.
     pub unsandboxed: Option<String>,
+    /// How this computer's own firewall keeps players out and what to do about
+    /// it, while something listens. `None` when it lets them in.
+    pub firewall: Option<String>,
     /// While something is shared and nothing listens: what trying again has
     /// come to so far. `None` when nothing is being tried, so a listen error
     /// with no retry beside it is one nobody is working on.
@@ -627,6 +630,11 @@ impl ShareService {
                 match Host::start(paths.clone(), config.port, sink.clone()).await {
                     Ok(host) => {
                         inner.listen_error = None;
+                        // One in no sandbox is asked about without any help.
+                        #[cfg(windows)]
+                        if host.unsandboxed.is_none() && !self.quiet {
+                            tokio::spawn(crate::firewall::let_joiners_in(config.port));
+                        }
                         let (service, ended) = (self.clone(), host.ended());
                         let (paths, sink) = (paths.clone(), sink.clone());
                         tokio::spawn(async move {
@@ -757,6 +765,8 @@ impl ShareService {
 
     pub async fn status(&self, paths: &Paths, config: &ShareConfig) -> ShareStatus {
         let pin = self.pin(paths).await;
+        // Asked before the lock, which nothing slow is to hold.
+        let firewall = kept_out(config.port).await;
         let inner = self.inner.lock().await;
         let running = inner.running.as_ref();
         let gateway = gateway_of(
@@ -767,7 +777,7 @@ impl ShareService {
                 .and_then(|running| running.detected.as_ref())
                 .map(|detected| *detected.borrow()),
         );
-        assemble(&inner, config, pin, self.local.address(gateway))
+        assemble(&inner, config, pin, self.local.address(gateway), firewall)
     }
 
     /// The link for a shared server, when there is an address to put in it.
@@ -951,8 +961,9 @@ struct Nearby {
 }
 
 /// Announce every change in the mapping or the detected address — and this
-/// machine's own address on its network, which no channel here reports, so it
-/// is looked at again on a timer and announced when it has moved.
+/// machine's own address on its network and what its firewall lets in, which no
+/// channel here reports, so they are looked at again on a timer and announced
+/// when they have changed.
 async fn announce(
     mut mapping: Option<watch::Receiver<portmap::Status>>,
     mut detected: Option<watch::Receiver<Detection>>,
@@ -968,15 +979,20 @@ async fn announce(
         relook,
     } = nearby;
     // What the status the reconcile has just announced said about this
-    // machine's own address, so the first look round is measured against that
-    // rather than against nothing.
-    let mut announced = here(
-        &local,
-        gateway.as_ref().and_then(|g| *g.borrow()),
-        detected.as_ref().map(|d| *d.borrow()),
-        &config,
+    // machine's own address and its firewall, so the first look round is
+    // measured against that rather than against nothing.
+    let mut announced = (
+        here(
+            &local,
+            gateway.as_ref().and_then(|g| *g.borrow()),
+            detected.as_ref().map(|d| *d.borrow()),
+            &config,
+        ),
+        kept_out(config.port).await,
     );
     loop {
+        // Somebody whose firewall is in the way has just been asked about it.
+        let relook = if announced.1.is_some() { relook.min(Duration::from_secs(3)) } else { relook };
         let changed = async {
             match (&mut mapping, &mut detected) {
                 (Some(m), _) => m.changed().await.is_ok(),
@@ -1010,6 +1026,7 @@ async fn announce(
             port: config.port,
             listen_error: None,
             unsandboxed: unsandboxed.map(str::to_string),
+            firewall: kept_out(config.port).await,
             // This only runs while the listener is up, which is the one state
             // there is nothing to try again in.
             retry: None,
@@ -1023,12 +1040,13 @@ async fn announce(
             mapping: current,
             fingerprint: pin.map(|p| p.to_hex()).unwrap_or_default(),
         };
-        // A look that found the same address as the last announcement is not
-        // news; a change something announced is, whatever it was.
-        if !said && status.local_address == announced {
+        // A look that found the same as the last announcement is not news; a
+        // change something announced is, whatever it was.
+        let looked = (status.local_address.clone(), status.firewall.clone());
+        if !said && looked == announced {
             continue;
         }
-        announced = status.local_address.clone();
+        announced = looked;
         events::emit(&sink, STATUS_EVENT, &status);
     }
 }
@@ -1048,11 +1066,24 @@ fn here(
         .map(|a| a.display())
 }
 
+/// How this computer's own firewall keeps players from `port`, where Geode can
+/// tell.
+async fn kept_out(port: u16) -> Option<String> {
+    #[cfg(windows)]
+    return crate::firewall::geode_is_kept_from(port).await;
+    #[cfg(not(windows))]
+    {
+        let _ = port;
+        None
+    }
+}
+
 fn assemble(
     inner: &Inner,
     config: &ShareConfig,
     pin: Option<Pin>,
     local: Option<IpAddr>,
+    firewall: Option<String>,
 ) -> ShareStatus {
     // Listening means listening on the port the settings name now. A listener
     // left on an old port is not something a link built from these settings
@@ -1077,6 +1108,7 @@ fn assemble(
         port: config.port,
         listen_error: inner.listen_error.clone(),
         unsandboxed: running.and_then(|r| r.host.unsandboxed).map(str::to_string),
+        firewall: running.and(firewall),
         retry: inner.retry.as_ref().map(|retry| Retrying {
             attempts: retry.attempts,
             // Rounded up, so a wait still to come never reads as none left.

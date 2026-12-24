@@ -69,6 +69,7 @@ function status(mapping, extra = {}) {
     port: 25590,
     listenError: null,
     unsandboxed: null,
+    firewall: null,
     retry: null,
     mapping,
     address: null,
@@ -460,18 +461,18 @@ test("the router note does not tell the admin to fix what Geode is fixing", () =
   assert.match(routerLine(alone, false).detail, /fix that first/);
 });
 
-test("the lines about a working port say a firewall can still stop it", () => {
-  // The listener binds every interface, which is what raises Windows' prompt;
-  // denying it leaves the router showing the port open and every player
-  // timing out, with nothing else on the page pointing at it.
+test("a firewall that keeps players out is said, and only then", () => {
+  // The router shows the port open and every player times out, with nothing
+  // else on the page pointing at it.
+  const kept = "Windows' firewall keeps players' Geode from reaching this one.";
+  const blocked = listenLine(status({ state: "off" }, { firewall: kept }));
+  assert.equal(blocked.tone, "bad");
+  assert.match(blocked.title, /firewall/);
+  assert.ok(blocked.detail.startsWith(kept));
+
   const listening = listenLine(status({ state: "off" }));
   assert.equal(listening.tone, "ok");
-  assert.match(listening.detail, /firewall/);
-  assert.match(listening.detail, /Windows/);
-
-  // Once on the panel: the router line is printed directly beneath this one,
-  // and it is the listener Windows asks about.
-  assert.doesNotMatch(routerLine(manual(), false).detail, /firewall/);
+  assert.doesNotMatch(listening.detail, /firewall/);
 });
 
 test("a missing link explains what is missing", () => {
