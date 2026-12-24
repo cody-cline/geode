@@ -26,8 +26,9 @@ In it:   test.cmd    all of it by itself, with nobody there
    - Unpack it into an empty folder, C:\Users\ccline\Documents\GeodeTest\voice
 
 2. By itself: start test.cmd (through explorer.exe, as before)
-   It takes about @MINUTES@ minutes and downloads about 2 GB (four versions of
-   Minecraft, Java, mods).
+   It takes about half an hour and downloads about 2 GB (four versions of
+   Minecraft, Java, mods). On the test machines it was @MINUTES@ minutes, and
+   those download faster than a home does.
    The PC cannot be used meanwhile: Minecraft opens again and again, and the
    script moves the mouse, clicks and types. A tone and one dragon's roar are to
    be heard. A hand on the mouse in the middle can make a line fail.
@@ -45,8 +46,8 @@ In it:   test.cmd    all of it by itself, with nobody there
 
 4. Joining from another PC
    The last thing test.cmd does is a server for Minecraft 1.21.1 on port 25590,
-   up for five minutes. It comes about @LAN@ minutes after the start, and
-   result.txt has this line, with the time, when it can be joined:
+   up for five minutes. On the test machines it came @LAN@ minutes after the
+   start. result.txt has this line, with the time, from when it can be joined:
      THE SERVER IS UP on port 25590, for five minutes from now
    Join at the laptop's address, with any name: it does not ask who somebody is,
    and it is empty and new. Who came is among the lines at the top of result.txt.
@@ -55,10 +56,11 @@ In it:   test.cmd    all of it by itself, with nobody there
    Another port: "set GEODE_TEST_SERVER_PORT=25571" before starting test.cmd.
    Everything in it then uses that one.
 
-   Windows may ask, in the last quarter of an hour, whether "OpenJDK Platform
-   binary" and "sandbox-test.exe" may be reached from other computers. Nobody
-   answers, and the test does not either: it goes on with the question standing
-   there. The test changes no rule.
+   Windows may ask, in the last ten minutes, whether "OpenJDK Platform binary"
+   and "sandbox-test.exe" may be reached from other computers. Nobody answers,
+   and the test does not either: it goes on with the question standing there.
+   The test itself changes nothing about the firewall. Windows does, as with any
+   program that opens a port for the first time: see the end of this file.
 
 5. By hand, if the owner ever wants to: play.cmd
    Minecraft 1.21.1 opens by itself in two or three minutes, in the sandbox, with
@@ -74,10 +76,17 @@ In it:   test.cmd    all of it by itself, with nobody there
 What is left behind
    Both delete their folder "work" at the end, and result.txt or play.txt says
    whether it and the sandboxes are gone. Then delete the folder GeodeTest\voice.
-   Left over are the windows from 2., which somebody closes, an entry in the
-   browser's history, and Windows' question from 4., if it asked. Cancel closes
-   that. Windows then notes down a rule about a Java that is gone, which does
-   nothing, and only the owner takes it out.
+   Left over are:
+   - the windows from 2., which somebody closes
+   - an entry for example.com in the browser's history
+   - Windows' question from 4., if it asked. Whoever sits there next closes it
+     with Cancel.
+   - rules that Windows makes by itself for the two programs it asks about. On
+     the test machines there were four although nobody had answered, and they
+     only block programs that are gone by then. They do nothing. Taking them out
+     needs an administrator, so that is up to the owner:
+     Windows Security, Firewall, Advanced settings, Inbound Rules, those with
+     GeodeTest in "Program". result.txt says how many there are.
    To see for yourself that no sandbox is left:
      Get-ChildItem "$env:LOCALAPPDATA\Packages" -Filter geode.*
      Get-Item HKCU:\Software\Geode\Sandboxes

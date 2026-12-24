@@ -424,12 +424,13 @@ async fn main() {
                 let nap = |secs: f32| tokio::time::sleep(Duration::from_secs_f32(secs));
                 let player = format!("Tester{name}");
                 let old = version_key(version) < (1, 13, 0);
-                let ask = async |what: String| {
+                let ask = async |what: String, after: &str| {
                     let had = said["server"].lines.lock().unwrap().len();
                     servers.send(&server_id, &what);
                     for _ in 0..30 {
                         nap(0.1).await;
-                        if let Some(line) = said["server"].lines.lock().unwrap().iter().skip(had).find(|line| line.contains(&player)) {
+                        if let Some(line) = said["server"].lines.lock().unwrap()
+                            .iter().skip(had).find(|line| line.contains(&player) && line.contains(after)) {
                             return line.clone();
                         }
                     }
@@ -440,13 +441,13 @@ async fn main() {
                     line[from..].split(|c: char| !(c.is_ascii_digit() || "-.E".contains(c))).filter_map(|n| n.parse().ok()).collect()
                 };
                 let place = async || match old {
-                    true => numbers(&ask(format!("tp {player} ~ ~ ~")).await, " to "),
-                    false => numbers(&ask(format!("data get entity {player} Pos")).await, "data: "),
+                    true => numbers(&ask(format!("tp {player} ~ ~ ~"), " to ").await, " to "),
+                    false => numbers(&ask(format!("data get entity {player} Pos"), "data: ").await, "data: "),
                 };
                 // Which way they look, and in 1.12.2 which way they walk.
                 let way = async || {
                     if !old {
-                        return numbers(&ask(format!("data get entity {player} Rotation")).await, "data: ").first().copied().unwrap_or(f64::NAN);
+                        return numbers(&ask(format!("data get entity {player} Rotation"), "data: ").await, "data: ").first().copied().unwrap_or(f64::NAN);
                     }
                     let from = place().await;
                     hands::key("w", Some(true));

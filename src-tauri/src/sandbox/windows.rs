@@ -492,14 +492,10 @@ fn wait(
 enum At {
     Everywhere = 1,
     ThisComputer,
-    /// The same, for a server, which left the usual address to this helper.
-    /// See `Outside.bound` in `agent/`.
-    NextToIt,
 }
 
-/// `127.0.0.1` and the one next to it, as Windows has them in its lists.
+/// `127.0.0.1`, as Windows has it in its lists.
 const HERE: u32 = u32::from_ne_bytes([127, 0, 0, 1]);
-const NEXT: u32 = u32::from_ne_bytes([127, 0, 0, 2]);
 
 /// The two ways there are to talk to a port.
 #[derive(Clone, Copy, PartialEq)]
@@ -529,8 +525,8 @@ fn doors(order: &Order, container: PSID, job: &OwnedHandle, open: &mut Vec<Door>
         // browser may. What is open for this computer alone has the usual one
         // for itself.
         let (role, addresses): (_, &[_]) = match (talk, at) {
+            (Talk::Connections, At::Everywhere) => (RELAY, &["127.0.0.1", "::1"]),
             (Talk::Connections, At::ThisComputer) => (RELAY_HERE, &["::1"]),
-            (Talk::Connections, _) => (RELAY, &["127.0.0.1", "::1"]),
             (Talk::Datagrams, _) => (RELAY_DATAGRAMS, &["127.0.0.1", "::1"]),
         };
         for &at in addresses {
@@ -687,7 +683,6 @@ fn listening(job: &OwnedHandle) -> Vec<(Talk, At, u16)> {
             let at = match entry[address.clone()] {
                 [0] | [0, 0, 0, 0] => At::Everywhere,
                 [HERE] | [0, 0, 0xffff_0000, HERE] if talk == Talk::Connections => At::ThisComputer,
-                [NEXT] | [0, 0, 0xffff_0000, NEXT] => At::NextToIt,
                 _ => continue,
             };
             if is_in(job, entry[program]) {

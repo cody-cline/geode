@@ -301,8 +301,7 @@ pub async fn java(paths: &Paths, java: &Path, reach: Option<Reach>) -> Result<Co
     let _ = paths;
     #[cfg(windows)]
     let (reach, contained) = {
-        let what = if reach.plays { "contained" } else { "contained,serving" };
-        let (jar, arg) = crate::server::probe::boxed_arg(paths, what).await?;
+        let (jar, arg) = crate::server::probe::boxed_arg(paths, "contained").await?;
         (reach.read(jar), arg)
     };
     let mut command = command(java, &reach);

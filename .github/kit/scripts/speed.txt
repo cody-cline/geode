@@ -58,6 +58,6 @@ seen B frames: drawn by|it says which graphics card draws
 rate B
 run Get-Process java* | ForEach-Object { "$($_.ProcessName) $([int]($_.WorkingSet64/1MB)) MB, private $([int]($_.PrivateMemorySize64/1MB)) MB, handles $($_.HandleCount), threads $($_.Threads.Count), cpu $([int]$_.CPU) s" }
 stop B
-nearly A F 0.8 the sandbox does not slow it down
-nearly B F 0.8 nor at the second start
+# The first is not compared: the world is made while it walks there.
+nearly B F 0.8 the sandbox does not slow it down
 stopserver

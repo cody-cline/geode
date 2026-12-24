@@ -527,11 +527,6 @@ pub async fn spawn(
         tokio::spawn(async move {
             let mut err = BufReader::new(err);
             while let Some(line) = next_line(&mut err).await {
-                // What Java has to say about Geode's own agent, and nothing
-                // that somebody playing could do anything about.
-                if line.contains("warning: Sharing is only supported for boot loader classes") {
-                    continue;
-                }
                 events::emit(&sink, "geode://log", &log::LogEntry::stderr(&id, line));
             }
         });
@@ -777,39 +772,6 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         assert_eq!(printed(), ["caf\u{fffd}", "caf\u{fffd}", "playing", "still playing"]);
-    }
-
-    /// Java warns about the agent at every start, on the console and in red.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn what_java_says_of_geodes_agent_is_left_out_of_the_console() {
-        let scratch = crate::paths::Scratch::new("launch-agent-warning");
-        let recorder = std::sync::Arc::new(crate::events::Recorder::default());
-        let sink: EventSink = recorder.clone();
-        let mut instance =
-            Instance::new("Warned".into(), "1.21.1".into(), Loader::Vanilla, String::new());
-        instance.overrides.allow_unsandboxed = Some(true);
-        let says = "echo 'OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot \
-                    loader classes because bootstrap classpath has been appended' >&2; \
-                    echo 'OpenJDK 64-Bit Server VM warning: something else' >&2";
-        let plan = LaunchPlan {
-            java: PathBuf::from("/bin/sh"),
-            args: vec!["-c".into(), says.into()],
-            game_dir: scratch.paths.game_dir(&instance.id),
-        };
-        spawn(&sink, &scratch.paths, &instance, plan, Default::default()).await.unwrap();
-        let printed = || -> Vec<String> {
-            let all = recorder.events();
-            let lines = all.iter().filter(|(topic, _)| topic == "geode://log");
-            lines.map(|(_, entry)| entry["message"].as_str().unwrap().to_string()).collect()
-        };
-        for _ in 0..500 {
-            if !printed().is_empty() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        assert_eq!(printed(), ["OpenJDK 64-Bit Server VM warning: something else"]);
     }
 
     /// With no wrapper the JVM is the program, exactly as before.

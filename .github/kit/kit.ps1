@@ -85,7 +85,9 @@ Say "the folder with the downloads: $(if (Test-Path $work) { 'still there' } els
 Say "sandboxes left: $(@(Get-ChildItem "$env:LOCALAPPDATA\Packages" -Filter 'geode.*' -ErrorAction SilentlyContinue).Count)"
 $key = Get-Item HKCU:\Software\Geode\Sandboxes -ErrorAction SilentlyContinue
 Say "names left in the registry: $(if ($key) { @($key.GetValueNames()).Count + @($key.GetSubKeyNames()).Count } else { 0 })"
-Say "rules the firewall has for programs that were in it: $(@(Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue | Where-Object Program -like "$here*").Count)"
+$rules = @(Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue | Where-Object Program -like "$here*")
+Say "rules that Windows made for programs that were in it: $($rules.Count)"
+foreach ($rule in $rules) { $what = $rule | Get-NetFirewallRule; Say "  $($what.DisplayName), $($what.Direction), $($what.Action), $($rule.Program)" }
 [void][Kit.Awake]::SetThreadExecutionState([uint32]'0x80000000')
 
 $bad = @($short | Where-Object { $_ -like 'FAIL*' }).Count
