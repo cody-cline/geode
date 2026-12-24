@@ -82,16 +82,25 @@ foreach ($how in 'free', 'boxed') { "-- $how"; & $exe $how - $java C:\try\lib "C
 Set-Content C:\try\lib\clip.ps1 @'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type 'using System; using System.Runtime.InteropServices; public class C { [DllImport("user32.dll", SetLastError=true)] public static extern bool OpenClipboard(IntPtr w); [DllImport("user32.dll")] public static extern bool CloseClipboard(); [DllImport("user32.dll")] public static extern uint EnumClipboardFormats(uint f); [DllImport("user32.dll", SetLastError=true)] public static extern IntPtr GetClipboardData(uint f); [DllImport("user32.dll")] public static extern int GetClipboardFormatName(uint f, System.Text.StringBuilder b, int n); [DllImport("kernel32.dll")] public static extern UIntPtr GlobalSize(IntPtr h); }'
-$b = [C]::OpenClipboard([IntPtr]::Zero); "outside, clipboard open $b"
-$f = 0; while (($f = [C]::EnumClipboardFormats($f)) -ne 0) { $n = New-Object Text.StringBuilder 100; [void][C]::GetClipboardFormatName($f, $n, 100); $h = [C]::GetClipboardData($f); $e = [Runtime.InteropServices.Marshal]::GetLastWin32Error(); "outside, format $f $n handle $h size $(if ($h -ne 0 -and $f -ne 2) { [C]::GlobalSize($h) }) error $(if ($h -eq 0) { $e })" }
-[void][C]::CloseClipboard()
-$i = [Windows.Forms.Clipboard]::GetImage(); "outside, an image: $($i.Width)"
+"watching"; $before = ''
+foreach ($i in 1..60) {
+  $now = "not opened $([Runtime.InteropServices.Marshal]::GetLastWin32Error())"
+  if ([C]::OpenClipboard([IntPtr]::Zero)) {
+    $now = ''; $f = 0
+    while (($f = [C]::EnumClipboardFormats($f)) -ne 0) { $n = New-Object Text.StringBuilder 100; [void][C]::GetClipboardFormatName($f, $n, 100); $h = [C]::GetClipboardData($f); $now += " $f$n=$(if ($h -eq 0) { 'none' } elseif ($f -eq 2) { 'bitmap' } else { [C]::GlobalSize($h) })" }
+    [void][C]::CloseClipboard()
+  }
+  if ($now -ne $before) { "$(Get-Date -Format HH:mm:ss) outside sees: $now"; $before = $now }
+  Start-Sleep -Milliseconds 700
+}
 '@
 foreach ($how in 'free', 'boxed') {
-  "-- $how"; $log = "C:\try\front-$how.txt"
+  "-- $how"; $log = "C:\try\front-$how.txt"; $seen = "C:\try\seen-$how.txt"
+  $w = Start-Process powershell -ArgumentList '-STA', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'C:\try\lib\clip.ps1' -PassThru -NoNewWindow -RedirectStandardOutput $seen
+  foreach ($i in 1..30) { if ((Get-Content $seen -Raw) -match 'watching') { break }; Start-Sleep 1 }
   $p = Start-Process $exe -ArgumentList $how, '-', $java, $lib, "C:\try\own-$how", '@C:\try\lib\args.txt', 'front' -PassThru -NoNewWindow -RedirectStandardOutput $log
-  $n = 0; while (-not $p.HasExited -and $n -lt 60) { Start-Sleep 1; $n++; if ((Get-Content $log -Raw) -match 'COPIED' -and -not $done) { $done = $true; Get-Content C:\try\lib\clip.ps1 -Raw | powershell -STA -NoProfile -Command - } }
-  $done = $false; if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }; Get-Content $log | Select-String 'awt|front'
+  $null = $p.WaitForExit(60000); if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }; $null = $w.WaitForExit(30000)
+  Get-Content $log | Select-String 'awt|front|copy|SPEECH'; Get-Content $seen
 }
 "==== how much room, by each Java"
 Set-Content C:\try\Room.java 'public class Room { public static void main(String[] a) throws Exception { java.io.File f = new java.io.File("."); System.out.println(System.getProperty("java.version") + " total " + (f.getTotalSpace() >> 30) + " free " + (f.getFreeSpace() >> 30) + " usable " + (f.getUsableSpace() >> 30) + " of nothing " + new java.io.File("no such").getUsableSpace() + " appdata " + System.getenv("APPDATA")); } }'

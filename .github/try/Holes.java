@@ -75,7 +75,7 @@ public class Holes {
             return;
         }
         only.addAll(Arrays.asList(args));
-        if (only.contains("front")) { only.clear(); only.add("awt"); glfw(); Runtime.getRuntime().halt(0); }
+        if (only.contains("front")) { only.clear(); only.add("copy"); glfw(); Runtime.getRuntime().halt(0); }
         Path here = Path.of("").toAbsolutePath();
         Path shot = here.resolve("a shot.png"); Files.writeString(shot, "x");
 
@@ -159,6 +159,41 @@ public class Holes {
         });
     }
 
+    public interface Clip extends com.sun.jna.win32.StdCallLibrary {
+        boolean OpenClipboard(com.sun.jna.Pointer w); boolean CloseClipboard(); boolean EmptyClipboard(); int EnumClipboardFormats(int f);
+        com.sun.jna.Pointer SetClipboardData(int f, com.sun.jna.Pointer h); int RegisterClipboardFormatW(com.sun.jna.WString name);
+    }
+    public interface Kernel extends com.sun.jna.win32.StdCallLibrary { com.sun.jna.Pointer GlobalAlloc(int f, com.sun.jna.platform.win32.BaseTSD.SIZE_T n); com.sun.jna.Pointer GlobalLock(com.sun.jna.Pointer h); boolean GlobalUnlock(com.sun.jna.Pointer h); }
+    static String now() { return java.time.LocalTime.now().withNano(0) + " "; }
+
+    /** What is there as Windows says it, after Java and after doing it by hand. */
+    static void copies() {
+        Clip u = com.sun.jna.Native.load("user32", Clip.class); Kernel k = com.sun.jna.Native.load("kernel32", Kernel.class);
+        Runnable list = () -> {
+            if (!u.OpenClipboard(null)) { System.out.println(now() + "copy: not opened " + com.sun.jna.Native.getLastError()); return; }
+            StringBuilder all = new StringBuilder(); int f = 0; while ((f = u.EnumClipboardFormats(f)) != 0) all.append(f).append(' '); u.CloseClipboard();
+            System.out.println(now() + "copy: inside sees " + all);
+        };
+        Clipboard c = Toolkit.getDefaultToolkit().getSystemClipboard();
+        try {
+            for (int i = 0; i < 5; i++) { GLFW.glfwPollEvents(); Thread.sleep(400); } list.run();
+            c.setContents(new StringSelection("awt words"), null); System.out.println(now() + "copy: words by Java"); list.run(); for (int i = 0; i < 8; i++) { GLFW.glfwPollEvents(); Thread.sleep(400); } list.run();
+            BufferedImage image = new BufferedImage(40, 30, BufferedImage.TYPE_INT_RGB);
+            c.setContents(new Transferable() {
+                public DataFlavor[] getTransferDataFlavors() { return new DataFlavor[] {DataFlavor.imageFlavor}; }
+                public boolean isDataFlavorSupported(DataFlavor f) { return f.equals(DataFlavor.imageFlavor); }
+                public Object getTransferData(DataFlavor f) { return image; }
+            }, null); System.out.println(now() + "copy: a picture by Java"); list.run(); for (int i = 0; i < 8; i++) { GLFW.glfwPollEvents(); Thread.sleep(400); } list.run();
+            for (int with : new int[] {8, u.RegisterClipboardFormatW(new com.sun.jna.WString("PNG")), 17}) {
+                byte[] data = with == 8 || with == 17 ? new byte[(with == 8 ? 40 : 124) + 40 * 30 * 4] : new byte[] {(byte) 0x89, 'P', 'N', 'G'};
+                if (data.length > 10) { java.nio.ByteBuffer b = java.nio.ByteBuffer.wrap(data).order(java.nio.ByteOrder.LITTLE_ENDIAN); b.putInt(with == 8 ? 40 : 124).putInt(40).putInt(30).putShort((short) 1).putShort((short) 32).putInt(0).putInt(4800); }
+                com.sun.jna.Pointer h = k.GlobalAlloc(2, new com.sun.jna.platform.win32.BaseTSD.SIZE_T(data.length)); k.GlobalLock(h).write(0, data, 0, data.length); k.GlobalUnlock(h);
+                boolean open = u.OpenClipboard(null), empty = u.EmptyClipboard(); com.sun.jna.Pointer set = u.SetClipboardData(with, h); int why = com.sun.jna.Native.getLastError(); u.CloseClipboard();
+                System.out.println(now() + "copy: by hand " + with + " open " + open + " empty " + empty + " set " + (set != null) + " " + why); list.run(); for (int i = 0; i < 6; i++) { GLFW.glfwPollEvents(); Thread.sleep(400); }
+            }
+        } catch (Throwable t) { System.out.println("copy: FAILS " + t); }
+    }
+
     static void dialogs() {
         on("dialog message", 9, () -> { Class<?> t = Class.forName("org.lwjgl.util.tinyfd.TinyFileDialogs"); System.out.println("DIALOG"); System.out.flush(); return t.getMethod("tinyfd_messageBox", CharSequence.class, CharSequence.class, CharSequence.class, CharSequence.class, boolean.class).invoke(null, "Holes", "Hello", "ok", "info", true); });
         on("dialog open", 12, () -> { Class<?> t = Class.forName("org.lwjgl.util.tinyfd.TinyFileDialogs"); System.out.println("DIALOG"); System.out.flush(); return t.getMethod("tinyfd_openFileDialog", CharSequence.class, CharSequence.class, PointerBuffer(), CharSequence.class, boolean.class).invoke(null, "Pick one", System.getProperty("pick", ""), null, null, false); });
@@ -192,6 +227,7 @@ public class Holes {
                 GLFW.glfwShowWindow(w); GLFW.glfwFocusWindow(w); GLFW.glfwPollEvents();
                 System.out.println("in front " + GLFW.glfwGetWindowAttrib(w, GLFW.GLFW_FOCUSED));
                 awt();
+                if (only.contains("copy")) { copies(); return; }
                 GLFW.glfwFocusWindow(w); GLFW.glfwPollEvents();
                 System.out.println("in front " + GLFW.glfwGetWindowAttrib(w, GLFW.GLFW_FOCUSED));
                 dialogs();

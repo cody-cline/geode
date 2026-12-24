@@ -1,0 +1,14 @@
+server vanilla 1.21.1 25590
+stopserver
+run W=$(ls -td $GEODE_HOME/servers/*/run/world | head -1); S=$GEODE_HOME/instances/try-a/.minecraft; rm -rf $S; mkdir -p $S/saves; cp -r $W $S/saves/world; rm -f $S/saves/world/session.lock
+memory 5120
+arg --quickPlaySingleplayer
+arg world
+game A pack cobbleverse boxed
+wait A 170 joined the game
+run ps -eo pid,etimes,pcpu,rss,comm --sort=-pcpu | head -5
+run pkill -QUIT java
+sleep 8
+run import -window root $OUT/A.png
+run ps -eo pid,etimes,pcpu,rss,comm --sort=-pcpu | head -5
+stop A

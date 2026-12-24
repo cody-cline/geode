@@ -417,16 +417,23 @@ async fn what_goes_in_and_comes_out(place: &Place) {
 /// is datagrams.
 async fn this_computer_gets_in(place: &Place) {
     let port = port_for_datagrams();
-    let mut server = within(&place.reach("own"), "serve", [port.to_string()]).spawn().unwrap();
-    let answer = until(|| {
+    let served = |at: &'static str| {
         let mut said = String::new();
-        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
+        let mut stream = std::net::TcpStream::connect((at, port)).ok()?;
         stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        stream.read_to_string(&mut said).ok().filter(|_| !said.is_empty())?;
-        Some(said)
-    })
-    .await;
-    assert_eq!(answer, "served 127.0.0.1");
+        stream.read_to_string(&mut said).ok()?;
+        Some(said).filter(|said| !said.is_empty())
+    };
+    // One that ran here a moment ago can still have an address on Windows.
+    #[cfg(windows)]
+    let before = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let mut server = within(&place.reach("own"), "serve", [port.to_string()]).spawn().unwrap();
+    #[cfg(windows)]
+    {
+        assert_eq!(until(|| served("::1")).await, "served 127.0.0.1");
+        drop(before);
+    }
+    assert_eq!(until(|| served("127.0.0.1")).await, "served 127.0.0.1");
     let players = [1, 2].map(|_| std::net::UdpSocket::bind("127.0.0.1:0").unwrap());
     until(|| ask(&players[0], ([127, 0, 0, 1], port).into(), "knock").ok()).await;
     for word in ["one", "two"] {
@@ -438,10 +445,6 @@ async fn this_computer_gets_in(place: &Place) {
     // By the other address `localhost` has as well.
     #[cfg(windows)]
     {
-        let mut said = String::new();
-        let mut stream = std::net::TcpStream::connect(("::1", port)).unwrap();
-        stream.read_to_string(&mut said).unwrap();
-        assert_eq!(said, "served 127.0.0.1");
         let player = std::net::UdpSocket::bind("[::1]:0").unwrap();
         let to = (std::net::Ipv6Addr::LOCALHOST, port).into();
         assert_eq!(until(|| ask(&player, to, "three").ok()).await, "served three");
