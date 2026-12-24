@@ -65,14 +65,14 @@ impl Events for Said {
         !ALONE.load(std::sync::atomic::Ordering::Relaxed)
     }
     // PICK
-    fn pick(&self, window: geode_lib::events::FileWindow, picked: tokio::sync::oneshot::Sender<Vec<PathBuf>>) {
-        println!("         asked for {window:?}");
-        let next = PICKS.lock().unwrap().pop_front().unwrap_or_default();
-        println!("         and gets {next:?}");
-        if !next.is_empty() {
-            let _ = picked.send(next);
-        }
-    }
+//    fn pick(&self, window: geode_lib::events::FileWindow, picked: tokio::sync::oneshot::Sender<Vec<PathBuf>>) {
+//        println!("         asked for {window:?}");
+//        let next = PICKS.lock().unwrap().pop_front().unwrap_or_default();
+//        println!("         and gets {next:?}");
+//        if !next.is_empty() {
+//            let _ = picked.send(next);
+//        }
+//    }
     // PICKED
 }
 

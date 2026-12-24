@@ -62,13 +62,19 @@ function Play([string]$script, [string]$called) {
   if (-not $over) { $short.Add("FAIL  ${called}: the test did not get to its end") }
 }
 if ($What -eq 'play') { Play 'play' 'by hand' } else {
-  # Everything in these is only for this computer, so Windows has nothing to ask.
+  # In these nobody is asked whether other computers may join.
   Play 'voice' '1.21.1 with voice chat and Controlify'; Play 'newest' 'the newest, 26.4.1'; Play 'old' '1.12.2 with Forge'; Play 'speed' 'how fast'
-  # The last, because it does open ports to others, and the question stays in front.
+  # Last, because Windows may have a question about these two, and it stays in front.
   Say ''; Say '######## the sandbox itself'
   $env:GEODE_TEST_SERVER_PORT = $port
   & "$here\sandbox-test.exe" 2>&1 | ForEach-Object { Say "$_" }
   $short.Add("$(if ($LASTEXITCODE -eq 0) { 'PASS' } else { 'FAIL' })  the sandbox itself: a program in it finds no way out")
+  $up = Get-Date -Format HH:mm; Play 'lan' "a server for another computer, port $port, up for five minutes from about $up"
+  $came = @($script:all | Where-Object { $_ -match '\]: (\w+) joined the game' } | ForEach-Object { $matches[1] } | Where-Object { $_ -notlike 'Tester*' } | Select-Object -Unique)
+  $short.Add("      the server for another computer: up from about $up to $(Get-Date -Format HH:mm), joined by $(if ($came) { $came -join ', ' } else { 'nobody' })")
+  # Nobody answers it, this least of all.
+  $asked = @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'FirewallControlPanel|ShowNotificationDialog|FirewallUX' }).Count
+  $short.Add("      a question from Windows' firewall: $(if ($asked) { 'is there, and nobody answered it' } else { 'none that this could see' })")
 }
 
 Say ''; Say '######## what is left behind'

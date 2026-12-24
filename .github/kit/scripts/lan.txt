@@ -1,0 +1,7 @@
+# A server in its sandbox, for somebody on another computer to join.
+prop motd=Geode test: join now
+server vanilla 1.21.1 25590
+sleep 300
+count server joined the game
+count server players on other computers
+stopserver
