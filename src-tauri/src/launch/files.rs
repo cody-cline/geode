@@ -10,23 +10,17 @@
 //! What a mod says about the window is for reading: a title, a name to start
 //! from, which files to show. The window starts in the game's own folder if the
 //! mod would have it start in there, and else wherever the system does.
-//!
-//! A file that is dropped on a game goes the same way (`Outside.outside`), with a
-//! question instead of the window. The system tells the game which one it was and
-//! not Geode, and a game can say that of any file there is. So the player is
-//! shown its full name, and the game gets a copy if they say that it may.
 
 use std::ffi::OsString;
 use std::io;
-use std::path::{Component, Path, PathBuf, Prefix};
-use std::time::{Duration, Instant};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use tokio::sync::{oneshot, watch};
 
 use super::boxed::{to_open, Asked};
 use super::screenshot::open_inside;
 use crate::events::{EventSink, FileWindow};
-use crate::java::resolved;
 use crate::paths::Paths;
 
 /// Where a game writes what is to be saved, in its own home folder.
@@ -73,19 +67,14 @@ impl Outside {
         say: &(impl Fn(String, &str) + Clone + Send + 'static),
     ) -> Option<OsString> {
         let more = self.before.one_more(say);
-        let (what, asked) = line.split_once('?').unwrap_or_default();
-        if what != "pick" && what != "drop" {
+        let Some(asked) = line.strip_prefix("pick?") else {
             return if more { to_open(line, &self.game_dir, &self.opened).await } else { None };
-        }
-        let id = number(asked)?;
+        };
+        let (id, window) = window(asked, &self.game_dir)?;
         // The mod waits, and asks again unless it sees that it was heard.
         let copies = self.picked.join(&id);
         std::fs::create_dir(&copies).ok()?;
-        let files = match what {
-            _ if !more => Vec::new(),
-            "drop" => self.dropped(asked, &copies, say).await,
-            _ => self.pick(&id, window(asked, &self.game_dir), &copies, say).await,
-        };
+        let files = if more { self.pick(&id, window, &copies, say).await } else { Vec::new() };
         let files: Vec<_> = files.iter().map(|file| file.to_string_lossy()).collect();
         // Under its name once all of it is there.
         let written = copies.with_extension("new");
@@ -128,57 +117,6 @@ impl Outside {
         given
     }
 
-    /// Copies of the files that the game says were dropped on it, if the player
-    /// says that it may have them.
-    async fn dropped(&self, asked: &str, copies: &Path, say: &impl Fn(String, &str)) -> Vec<PathBuf> {
-        let named = url::form_urlencoded::parse(asked.as_bytes()).filter(|(key, _)| key == "file");
-        let files: Option<Vec<_>> = named.map(|(_, file)| real(&file)).collect();
-        let mut given = Vec::new();
-        // As many at a time as there is room for on a screen.
-        for some in files.as_deref().unwrap_or_default().chunks(10) {
-            let names: Vec<_> = some.iter().map(|file| resolved(file).display().to_string()).collect();
-            let title = if some.len() == 1 { "Give the game this file?" } else { "Give the game these files?" };
-            let text = format!(
-                "{}\n\nThe game gets a copy. Choose Cancel if you did not just drop this on it.",
-                names.join("\n")
-            );
-            if !self.ask(title, &text, "Give a copy").await {
-                break;
-            }
-            for file in some {
-                let Some(name) = file.file_name() else { continue };
-                let (from, copy) = (file.clone(), copies.join(name));
-                let copied = tokio::task::spawn_blocking(move || copy_of(&from, &copy).map(|_| copy));
-                match copied.await.map_err(io::Error::other).and_then(|it| it) {
-                    Ok(copy) => given.push(copy),
-                    Err(why) => {
-                        say(format!("{} could not be given to the game: {why}", file.display()), "WARN");
-                    }
-                }
-            }
-        }
-        // Said out loud, or a game could find out what there is without a question.
-        if files.is_none() {
-            let text = "What was dropped on the game is a folder, or not there any more, and Geode \
-                        gives a game nothing but files. Put a folder in the game's own folder yourself.";
-            self.ask("Geode cannot give that to the game", text, "OK").await;
-        }
-        given
-    }
-
-    async fn ask(&self, title: &str, text: &str, yes: &str) -> bool {
-        loop {
-            let (said, answer) = oneshot::channel();
-            let from = Instant::now();
-            self.window.ask(title, text, yes, said);
-            let yes = answer.await.unwrap_or_default();
-            // Nobody can have read it by then: a key was down from playing.
-            if !yes || from.elapsed() > Duration::from_secs(1) {
-                return yes;
-            }
-        }
-    }
-
     /// This folder as the game knows it, if it is one that the game has anyway.
     fn own(&self, folder: &Path) -> Option<PathBuf> {
         let real = std::fs::canonicalize(folder).ok()?;
@@ -191,28 +129,6 @@ impl Drop for Outside {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.picked);
     }
-}
-
-/// The file that a game means by `named`, with every link followed.
-fn real(named: &str) -> Option<PathBuf> {
-    // On Windows one with a letter in front, because looking at one on another
-    // computer tells that computer who is looking.
-    let on_a_drive = |first| matches!(first, Component::Prefix(it) if matches!(it.kind(), Prefix::Disk(_)));
-    if cfg!(windows) && !Path::new(named).components().next().is_some_and(on_a_drive) {
-        return None;
-    }
-    std::fs::canonicalize(named).ok().filter(|file| file.is_file())
-}
-
-/// Copy the file that was at `from` with every link followed, and not one that
-/// a link leads to since.
-fn copy_of(from: &Path, to: &Path) -> io::Result<u64> {
-    let top = from.ancestors().last().unwrap_or(from);
-    let mut file = open_inside(top, from.strip_prefix(top).map_err(io::Error::other)?)?;
-    if !file.metadata()?.is_file() {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    io::copy(&mut file, &mut std::fs::File::create(to)?)
 }
 
 /// Copy `from`, which is in `home`, to `to` each time the game has stopped
@@ -282,19 +198,14 @@ fn mark(_: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// The number that a mod waits for its answer under.
-fn number(asked: &str) -> Option<String> {
-    let id = url::form_urlencoded::parse(asked.as_bytes()).find(|(key, _)| key == "id")?.1;
-    (!id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())).then(|| id.into_owned())
-}
-
-/// The window that a mod asks for.
-fn window(asked: &str, game_dir: &Path) -> FileWindow {
+/// The window that a mod asks for, and the number it waits for the answer under.
+fn window(asked: &str, game_dir: &Path) -> Option<(String, FileWindow)> {
     let mut window = FileWindow::default();
-    let mut path = String::new();
+    let (mut id, mut path) = (String::new(), String::new());
     let mut endings = Vec::new();
     for (key, value) in url::form_urlencoded::parse(asked.as_bytes()) {
         match &*key {
+            "id" => id = value.into_owned(),
             "title" => window.title = plain(&value),
             "label" => window.label = plain(&value),
             "path" => path = value.into_owned(),
@@ -314,7 +225,7 @@ fn window(asked: &str, game_dir: &Path) -> FileWindow {
     if !path.is_empty() && game_dir.join(&path).starts_with(game_dir) {
         window.folder = Some(game_dir.into());
     }
-    window
+    (!id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())).then_some((id, window))
 }
 
 /// `png` for `*.png`.
@@ -355,9 +266,6 @@ mod tests {
     struct Picks {
         next: Mutex<Vec<PathBuf>>,
         shown: Mutex<usize>,
-        /// What they are asked, and how soon they say what.
-        asked: Mutex<Vec<String>>,
-        says: Mutex<Vec<(u64, bool)>>,
     }
 
     impl Events for Picks {
@@ -368,14 +276,6 @@ mod tests {
             if !files.is_empty() {
                 picked.send(files).unwrap();
             }
-        }
-        fn ask(&self, title: &str, text: &str, _: &str, said: oneshot::Sender<bool>) {
-            self.asked.lock().unwrap().push(format!("{title}\n{text}"));
-            let (after, yes) = self.says.lock().unwrap().remove(0);
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(after)).await;
-                said.send(yes).unwrap();
-            });
         }
     }
 
@@ -442,63 +342,6 @@ mod tests {
         assert!(!picked.exists());
     }
 
-    /// What a game is answered that says these were dropped, and what was asked.
-    async fn drop_on(
-        (screen, outside): &mut (Arc<Picks>, Outside),
-        id: u32,
-        files: &[&Path],
-        says: &[(u64, bool)],
-    ) -> (String, Vec<String>) {
-        *screen.says.lock().unwrap() = says.to_vec();
-        let mut line = url::form_urlencoded::Serializer::new(format!("drop?id={id}&"));
-        for file in files {
-            line.append_pair("file", file.to_str().unwrap());
-        }
-        outside.answer(&line.finish(), &quiet).await;
-        assert!(screen.says.lock().unwrap().is_empty());
-        let answer = std::fs::read_to_string(outside.picked.join(format!("{id}.txt"))).unwrap();
-        (answer, std::mem::take(&mut *screen.asked.lock().unwrap()))
-    }
-
-    #[tokio::test]
-    async fn a_game_gets_what_was_dropped_on_it_when_the_player_says_so() {
-        let scratch = Scratch::new("game-drops");
-        let mut game = game(&scratch);
-        let folder = resolved(&scratch.paths.root).join("Downloads");
-        std::fs::create_dir_all(&folder).unwrap();
-        let (pack, other) = (folder.join("My pack.zip"), folder.join("other.zip"));
-        for file in [&pack, &other] {
-            std::fs::write(file, file.to_str().unwrap()).unwrap();
-        }
-        let copy = |id: &str| scratch.paths.instance("own").join("picked").join(id).join("My pack.zip");
-
-        let (answer, asked) = drop_on(&mut game, 1, &[&pack], &[(1100, true)]).await;
-        assert_eq!(answer, copy("1").display().to_string());
-        assert_eq!(std::fs::read_to_string(copy("1")).unwrap(), pack.display().to_string());
-        assert!(asked[0].contains(&format!("\n{}\n", pack.display())), "{asked:?}");
-        // No, and a yes that is too quick to be one.
-        let (answer, asked) = drop_on(&mut game, 2, &[&pack, &other], &[(0, true), (0, false)]).await;
-        assert_eq!((answer.as_str(), asked.len(), copy("2").exists()), ("", 2, false));
-        assert!(asked[1].contains(&format!("\n{}\n{}\n", pack.display(), other.display())));
-        // What is no file says so, and the same whether there is something or not.
-        let (_, folders) = drop_on(&mut game, 3, &[&pack, &folder], &[(0, false)]).await;
-        let (_, nothing) = drop_on(&mut game, 4, &[&folder.join("none")], &[(0, false)]).await;
-        assert_eq!((folders.len(), &folders), (1, &nothing));
-
-        // By its real name, whatever it goes by, and nothing that is there since.
-        #[cfg(unix)]
-        {
-            let (link, own) = (scratch.paths.game_dir("own").join("pack.zip"), folder.join("own"));
-            std::os::unix::fs::symlink(&pack, &link).unwrap();
-            let (_, asked) = drop_on(&mut game, 5, &[&link], &[(0, false)]).await;
-            assert!(asked[0].contains(&format!("\n{}\n", pack.display())), "{asked:?}");
-            std::os::unix::fs::symlink(&folder, &own).unwrap();
-            assert!(copy_of(&own.join("other.zip"), &copy("5")).is_err());
-        }
-        #[cfg(windows)]
-        assert_eq!(real(r"\\localhost\C$\Windows\win.ini"), None);
-    }
-
     #[tokio::test]
     async fn what_a_mod_saves_goes_where_the_player_said() {
         let scratch = Scratch::new("game-saves");
@@ -562,7 +405,7 @@ mod tests {
         let ask = |fields: &[(&str, &str)]| {
             let mut asked = url::form_urlencoded::Serializer::new(String::new());
             asked.append_pair("id", "7").extend_pairs(fields);
-            window(&asked.finish(), &game_dir)
+            window(&asked.finish(), &game_dir).unwrap().1
         };
         let here = game_dir.join("shaderpacks").join("new.txt").display().to_string();
         assert_eq!(
