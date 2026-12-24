@@ -37,6 +37,7 @@ function numberOrNull(value: string): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+/** For when a field is left. While somebody types, it eats every space. */
 function textOrNull(value: string): string | null {
   const trimmed = value.trim();
   return trimmed === "" ? null : trimmed;
@@ -603,7 +604,8 @@ export default function SettingsTab({ instance }: { instance: Instance }) {
               rows={3}
               value={overrides.javaArgs ?? ""}
               placeholder={config?.javaArgs ?? ""}
-              onChange={(e) => set("javaArgs", textOrNull(e.target.value))}
+              onChange={(e) => set("javaArgs", e.target.value || null)}
+              onBlur={(e) => set("javaArgs", textOrNull(e.target.value))}
             />
             <p className="hint">Empty inherits the global arguments.</p>
           </div>
@@ -617,7 +619,8 @@ export default function SettingsTab({ instance }: { instance: Instance }) {
               className="input"
               value={overrides.javaPath ?? ""}
               placeholder="Detected automatically"
-              onChange={(e) => set("javaPath", textOrNull(e.target.value))}
+              onChange={(e) => set("javaPath", e.target.value || null)}
+              onBlur={(e) => set("javaPath", textOrNull(e.target.value))}
             />
           </div>
 
@@ -683,7 +686,8 @@ export default function SettingsTab({ instance }: { instance: Instance }) {
               className="input"
               value={overrides.quickPlayServer ?? ""}
               placeholder="play.example.com"
-              onChange={(e) => set("quickPlayServer", textOrNull(e.target.value))}
+              onChange={(e) => set("quickPlayServer", e.target.value || null)}
+              onBlur={(e) => set("quickPlayServer", textOrNull(e.target.value))}
             />
             <p className="hint">Needs Minecraft 1.20 or newer.</p>
           </div>
@@ -724,7 +728,8 @@ export default function SettingsTab({ instance }: { instance: Instance }) {
               className="input"
               value={overrides.wrapperCommand ?? ""}
               placeholder="gamemoderun"
-              onChange={(e) => set("wrapperCommand", textOrNull(e.target.value))}
+              onChange={(e) => set("wrapperCommand", e.target.value || null)}
+              onBlur={(e) => set("wrapperCommand", textOrNull(e.target.value))}
             />
             <p className="hint">
               A command the game is launched inside —{" "}
@@ -746,7 +751,8 @@ export default function SettingsTab({ instance }: { instance: Instance }) {
               className="input"
               value={overrides.preLaunchCommand ?? ""}
               placeholder="Shell command — a non-zero exit cancels the launch"
-              onChange={(e) => set("preLaunchCommand", textOrNull(e.target.value))}
+              onChange={(e) => set("preLaunchCommand", e.target.value || null)}
+              onBlur={(e) => set("preLaunchCommand", textOrNull(e.target.value))}
             />
           </div>
           <div>
@@ -758,7 +764,8 @@ export default function SettingsTab({ instance }: { instance: Instance }) {
               className="input"
               value={overrides.postExitCommand ?? ""}
               placeholder="Shell command"
-              onChange={(e) => set("postExitCommand", textOrNull(e.target.value))}
+              onChange={(e) => set("postExitCommand", e.target.value || null)}
+              onBlur={(e) => set("postExitCommand", textOrNull(e.target.value))}
             />
           </div>
           <p className="hint">
