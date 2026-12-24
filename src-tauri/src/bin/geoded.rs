@@ -2,8 +2,9 @@
 //!
 //! All of its configuration is in the environment — `geode_lib::daemon` lists
 //! it — so there are no options to parse here, only the few this program gives
-//! itself when it starts itself again. Any other is refused rather than ignored, because a command line that looks accepted and does nothing is
-//! worse than one that says what to set instead.
+//! itself when it starts itself again. Any other is refused rather than ignored,
+//! because a command line that looks accepted and does nothing is worse than one
+//! that says what to set instead.
 
 use geode_lib::daemon::lock;
 
@@ -42,8 +43,12 @@ fn main() -> std::process::ExitCode {
 
     // Here and not sooner, so a command line that was a mistake leaves no data
     // directory behind, and one process writes the log rather than two.
-    geode_lib::ownlog::start(&geode_lib::paths::Paths::new(), "geoded");
+    let paths = geode_lib::paths::Paths::new();
+    geode_lib::ownlog::start(&paths, "geoded");
     geode_lib::ownlog::running();
+    if unlocked.is_none() {
+        lock::say_what_is_out_of_reach(&paths);
+    }
 
     match runtime.block_on(geode_lib::daemon::run(unlocked)) {
         Ok(()) => std::process::ExitCode::SUCCESS,

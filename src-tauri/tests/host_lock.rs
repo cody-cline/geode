@@ -183,6 +183,10 @@ fn a_link_left_in_its_folder_does_not_lead_out_the_next_time() {
             let at = process.join("root").join(root.join(to).strip_prefix("/").unwrap());
             assert!(!at.exists(), "it can reach {to}");
         }
+        // Which is no use to somebody who put it there themselves, unless they
+        // are told.
+        let log = std::fs::read_to_string(root.join("home/logs/geode.log")).unwrap();
+        assert!(log.contains("home/found is a link to"), "{log}");
     }
 }
 

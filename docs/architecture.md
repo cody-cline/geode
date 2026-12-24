@@ -257,6 +257,15 @@ The admin's side:
   shares. "A request names no server; the share code in its `Authorization`
   header is what picks one," so the port reveals nothing and a guessed server id
   gets nobody anywhere. Two routes: `GET /geode/v1/info` and `GET /geode/v1/pack`.
+  It runs as a process of its own, in a sandbox, and knows no code, no key and
+  no server.
+- `answers.rs` — Geode's side of that process: starts it, answers what it asks,
+  notices when it dies. Everything is decided here, and the packs are built here
+  into `share/outgoing/`, the one folder the process can read.
+- `wire.rs` — what the two may say to each other: a line of JSON each, over the
+  process's own input and output. Five questions, and anything else ends it.
+- `offline.rs` — a filter on system calls the process puts on itself (Linux).
+  See the trap below.
 - `service.rs` — the lifecycle. Nothing listens while nothing is shared; the
   first share starts the listener and asks the router, the last unshare stops it
   and gives the port back. Changes are announced so the UI never polls.
@@ -415,8 +424,12 @@ Five frontend traps, each a comment in place:
   `/proc/<geoded-pid>/environ` outlives `childenv.rs` (a path there is less
   than the secret, though the same user can still open it) — `GEODE_TOKEN` itself is
   still read, and setting both is refused. Docker does not let a program inside
-  make a sandbox, so here the servers run without one: the container is the
-  wall, and nothing stands between one server in it and the next. A container
+  make a sandbox, so here the host and its servers run without one: the
+  container is the wall, and nothing stands between one server in it and the
+  next. Outside a container the host locks itself up (`daemon/lock.rs`), which
+  hides everything but `GEODE_HOME`, so a link in there to another disk leads
+  nowhere: mount the disk there instead. Give a host a `GEODE_HOME` of its own
+  too. The default is the app's, with the accounts in it. A container
   stop stops the servers rather than killing them. A whole server moves or
   copies between the app and a host over two routes of their own
   (`daemon/api.rs`, with `server/transfer.rs` and the app-side `remote.rs`):
@@ -470,7 +483,7 @@ they are not guessable, and because the failure is usually silent or late.
 - **Trimming must announce itself.** A reader who cannot tell a log was cut will
   reason about a stack trace that was never there (`diagnostics.rs`).
 
-And five more in the sharing code, which is reachable from the whole internet by
+And six more in the sharing code, which is reachable from the whole internet by
 design and so has a sharper edge than the rest:
 
 - **A fingerprint alone never authenticates a machine.** "A certificate is
@@ -481,6 +494,12 @@ design and so has a sharper edge than the rest:
 - **Refuse cheaply, and identically.** A wrong or missing code is a 401 after a
   short fixed delay, "the same body and the same delay whichever was wrong", and
   nothing is built or read from disk until a code has matched (`share/host.rs`).
+- **A port that is handed over is a way out.** The pack host has no network of
+  its own, but the port it is given and every connection it accepts belong to the
+  real one, and Linux lets a program take such a socket apart and connect it to
+  something else: the router, or whatever listens only on this computer. So it
+  gives up `connect` and its like before it meets anybody (`share/offline.rs`,
+  whose test does it both ways). On Windows and macOS it opens the port itself.
 - **Re-parse anything that came back from the webview.** `join_server` runs the
   link through the same strict parser as a link off the internet, because that is
   what it is (`commands.rs`). Likewise `deeplink.rs`: a link is hostile until

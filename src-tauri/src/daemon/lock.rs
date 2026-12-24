@@ -110,6 +110,28 @@ pub async fn told_to_stop() {
     let _ = tokio::io::stdin().read_to_end(&mut Vec::new()).await;
 }
 
+/// Say which links in `GEODE_HOME` lead nowhere from in here: a disk somebody
+/// put their servers on, most likely, and the reason they are not found.
+pub fn say_what_is_out_of_reach(paths: &Paths) {
+    // Down to what is in each server's own folder, and no further.
+    let mut folders = vec![(paths.root.clone(), 0), (paths.root.join("servers"), 2)];
+    while let Some((folder, deeper)) = folders.pop() {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            match std::fs::read_link(&path) {
+                Ok(to) if !path.exists() => crate::ownlog::say(format!(
+                    "{} is a link to {}, which this host cannot reach from its sandbox. Mount \
+                     that folder there instead of linking to it.",
+                    path.display(),
+                    to.display()
+                )),
+                Err(_) if deeper > 0 => folders.push((path, deeper - 1)),
+                _ => {}
+            }
+        }
+    }
+}
+
 /// This program, with `GEODE_HOME` made so there is one to hand over.
 async fn where_this_is(paths: &Paths) -> std::io::Result<PathBuf> {
     tokio::fs::create_dir_all(&paths.root).await?;
