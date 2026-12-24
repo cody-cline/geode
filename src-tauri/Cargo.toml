@@ -35,6 +35,11 @@ path = "src/bin/geoded.rs"
 name = "sandbox"
 harness = false
 
+# TEMPORARY
+[[test]]
+name = "voice_try"
+harness = false
+
 [features]
 default = ["desktop"]
 desktop = [
