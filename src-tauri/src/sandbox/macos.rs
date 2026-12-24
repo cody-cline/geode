@@ -118,8 +118,16 @@ const PLAYS: &str = r#"
   (global-name "com.apple.audioanalyticsd"))
 "#;
 
-/// The microphone, which in here is silent without it.
-const RECORDS: &str = "(allow device-microphone)\n";
+/// The microphone, which in here is silent without it, and the service that
+/// knows whether the player allowed it. Voice chat mods ask that one first, and
+/// tell the player that it is forbidden when nobody answers.
+///
+/// The same service is asked about everything else that macOS asks people. In
+/// here it brings up the question about the microphone and no other, and nothing
+/// that somebody has allowed can be changed.
+const RECORDS: &str = r#"(allow device-microphone)
+(allow mach-lookup (global-name "com.apple.tccd"))
+"#;
 
 /// See [`super::answer_for_itself`]. Both of these are Apple's own and in no
 /// header, and browsers and debuggers have called them since 10.14. A macOS
@@ -194,7 +202,7 @@ pub fn command(program: &Path, reach: &Reach) -> Command {
     if reach.plays {
         rules.push_str(PLAYS);
     }
-    if reach.records {
+    if reach.plays && reach.records {
         rules.push_str(RECORDS);
     }
     let mut names = (0..).map(|nth| format!("P{nth}"));

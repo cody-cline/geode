@@ -214,11 +214,13 @@ library with no webview in its dependency tree at all.
   - *The microphone* is given to a game on both unless `allow_microphone` is
     `false`. macOS asks the player as well, about Geode, because Geode is what
     started the game: `Info.plist` says what for and `Entitlements.plist` lets it
-    ask at all. Without the rule in `sandbox/macos.rs` a game in there records
-    silence. Windows gives a container the microphone whatever it is told, and
-    has no switch for one program. So there it is only the agent that says no
-    (`Unheard`), to the two ways a mod has of recording in Java. That is every
-    voice chat mod looked at, and not one with a library of its own.
+    ask at all. Without the rules in `sandbox/macos.rs` a game in there records
+    silence, and one that asks macOS first is told that it may not. With them it
+    can bring up macOS' question about the microphone, and no other. Windows
+    gives a container the microphone whatever it is told, and has no switch for
+    one program. So there it is only the agent that says no (`Unheard`), to the
+    two ways a mod has of recording in Java. That is every voice chat mod looked
+    at, and not one with a library of its own.
   - *The narrator* looks up on Windows, in a part of the registry that nothing in
     a container can read, where its sound goes, and says nothing without an
     answer. The agent gives it the loudspeaker (`withASpeaker`). That is
