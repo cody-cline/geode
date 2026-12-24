@@ -54,13 +54,16 @@ public final class Outside {
                 && "url.dll,FileProtocolHandler".equals(command.get(1))) {
             return command.get(last);
         }
-        if (last == 1 && ("open".equals(program) || "/usr/bin/open".equals(program))) {
+        // With something before it, it shows a file in its folder.
+        if (last > 0 && ("open".equals(program) || "/usr/bin/open".equals(program))) {
             return command.get(last);
         }
         // How 1.12.2 and older open one of the game's folders on Windows, and
-        // nothing else. Asking for nothing gets the folder they are all in.
-        if (last > 2 && "cmd.exe".equals(program) && "start".equals(command.get(2))) {
-            return "";
+        // how mods show a file there. It is written in more than one way, and
+        // asking for nothing gets the folder they are all in.
+        if (last > 2 && "cmd.exe".equals(program) && "start".equals(command.get(2))
+                || last > 0 && program.matches("(?i)explorer(\\.exe)?")) {
+            return command.get(last).startsWith("http") ? command.get(last) : "";
         }
         return null;
     }
