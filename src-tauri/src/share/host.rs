@@ -1398,7 +1398,7 @@ pub(super) mod tests {
 
     /// Wait for every pack file to be removed, which happens once the response
     /// sending it is dropped.
-    async fn outgoing_files_removed(paths: &Paths) -> bool {
+    pub(crate) async fn outgoing_files_removed(paths: &Paths) -> bool {
         let waiting = Instant::now();
         while outgoing_files(paths) > 0 {
             if waiting.elapsed() > Duration::from_secs(5) {

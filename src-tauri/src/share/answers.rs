@@ -987,7 +987,7 @@ pub(super) mod tests {
     use std::time::Instant;
 
     use super::super::host::tests::{
-        a_description, outgoing_files, pin_of, share_a_server, shared_with,
+        a_description, outgoing_files, outgoing_files_removed, pin_of, share_a_server, shared_with,
     };
     use super::super::host::PACK_PATH;
     use super::super::trust::{Trust, TrustedClient};
@@ -1084,7 +1084,8 @@ pub(super) mod tests {
         assert!(answers.lock().asked.is_empty(), "a pack went on being built for an old code");
         assert!(matches!(said.recv().await, Some(Answer::Close { .. })));
         assert!(nothing(told(&answers, &mut said, &ask(door)).await), "an old code still worked");
-        assert_eq!(outgoing_files(&scratch.paths), 0);
+        // A build that had begun runs to its end first.
+        assert!(outgoing_files_removed(&scratch.paths).await);
     }
 
     /// The pack host counts what is under way before it asks. One that does not
