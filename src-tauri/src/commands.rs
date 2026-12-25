@@ -419,9 +419,6 @@ pub struct InstanceView {
     /// Why this computer cannot sandbox a game, or `None` when it can, as a
     /// server's view says for a server.
     pub sandbox_missing: Option<&'static str>,
-    /// Whether Geode is new at sandboxing a game on this system, so that one
-    /// runs without until somebody turns it on.
-    pub sandbox_is_new: bool,
 }
 
 /// An uploaded image's full path, if it is still there.
@@ -444,7 +441,6 @@ async fn view(instance: Instance, state: &AppState) -> InstanceView {
         icon_path: media_path(&media, &instance.icon),
         banner_path: media_path(&media, &instance.banner),
         sandbox_missing: crate::sandbox::unavailable().await,
-        sandbox_is_new: !instance::SANDBOXED_UNLESS_SAID,
         instance,
     }
 }

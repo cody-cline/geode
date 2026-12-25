@@ -634,10 +634,8 @@ export default function SettingsTab({ instance }: { instance: Instance }) {
           )}
           <GameSandboxSetting
             instance={instance}
-            allowed={overrides.allowUnsandboxed ?? instance.sandboxIsNew}
-            onChange={(allowed) =>
-              set("allowUnsandboxed", allowed || (instance.sandboxIsNew ? false : null))
-            }
+            allowed={overrides.allowUnsandboxed ?? false}
+            onChange={(allowed) => set("allowUnsandboxed", allowed || null)}
             microphone={overrides.allowMicrophone ?? true}
             onMicrophone={(allowed) => set("allowMicrophone", allowed ? null : false)}
           />

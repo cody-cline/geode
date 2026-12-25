@@ -20,7 +20,6 @@ export default function SandboxSetting({
   allowed,
   onChange,
   limitsNetwork,
-  isNew,
   children,
 }: {
   what: "server" | "game";
@@ -30,8 +29,6 @@ export default function SandboxSetting({
   onChange: (allowed: boolean) => void;
   /** Whether `children` says what the network is limited to. */
   limitsNetwork?: boolean;
-  /** Whether it is off until somebody turns it on. */
-  isNew?: boolean;
   /** Anything more to say about this one. */
   children?: ReactNode;
 }) {
@@ -63,10 +60,7 @@ export default function SandboxSetting({
             It can use its own folder and nothing else of yours, so a bad mod or
             somebody who breaks in cannot reach your files.{" "}
             {!limitsNetwork && "The network is not limited. "}
-            {isNew
-              ? "This is new on your system, and off until you turn it on."
-              : "Leave this on."}{" "}
-            Takes effect next start.
+            Leave this on. Takes effect next start.
           </span>
         </span>
       </label>

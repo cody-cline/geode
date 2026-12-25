@@ -119,11 +119,6 @@ export interface Instance {
   bannerPath: string | null;
   /** Why this computer cannot sandbox a game, or null when it can. */
   sandboxMissing: string | null;
-  /**
-   * Whether Geode is new at sandboxing a game on this system, so that one runs
-   * without until somebody turns it on.
-   */
-  sandboxIsNew: boolean;
   group?: string | null;
   notes: string;
   createdAt: number;

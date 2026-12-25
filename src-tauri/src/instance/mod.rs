@@ -72,16 +72,10 @@ pub struct InstanceOverrides {
     pub allow_microphone: Option<bool>,
 }
 
-/// Whether a game that nobody has said anything about runs in a sandbox. Not
-/// yet on Windows and macOS, where Geode is new at it and nobody has played for
-/// long in one. Making it so there too is a change to this line.
-pub const SANDBOXED_UNLESS_SAID: bool = cfg!(target_os = "linux");
-
 impl InstanceOverrides {
-    /// Whether the game starts with no sandbox because somebody said so, or
-    /// because nobody said otherwise.
+    /// Whether the game starts with no sandbox because somebody said so.
     pub fn runs_free(&self) -> bool {
-        self.allow_unsandboxed.unwrap_or(!SANDBOXED_UNLESS_SAID)
+        self.allow_unsandboxed.unwrap_or(false)
     }
 
     /// Whether the game may use the microphone from inside its sandbox.
@@ -725,14 +719,11 @@ mod tests {
         }
     }
 
-    /// Where a game runs without one until somebody turns it on, saying
-    /// nothing is what turns it off again, and that has to ask as well.
     #[test]
-    fn saying_nothing_about_a_sandbox_means_what_it_does_on_this_system() {
+    fn a_game_nobody_has_said_anything_about_is_in_a_sandbox() {
         let said = |allow| overrides("", "", allow);
-        assert_eq!(said(None).runs_free(), !SANDBOXED_UNLESS_SAID);
-        assert_eq!(said(Some(false)).needs_a_yes(&said(None)).is_some(), !SANDBOXED_UNLESS_SAID);
-        assert_eq!(said(None).needs_a_yes(&said(Some(true))).is_some(), SANDBOXED_UNLESS_SAID);
+        assert!(!said(None).runs_free());
+        assert!(said(None).needs_a_yes(&said(Some(true))).is_some());
         assert_eq!(said(None).needs_a_yes(&said(Some(false))), None);
         assert_eq!(said(Some(true)).needs_a_yes(&said(Some(false))), None);
     }

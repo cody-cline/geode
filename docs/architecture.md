@@ -223,10 +223,8 @@ library with no webview in its dependency tree at all.
   than those two, as Axiom had before 26.3 and WorldEdit has: it does not open,
   or shows what the game can see.
 
-  On Windows and macOS (`launch/sandbox_elsewhere.rs`) the same is there and is
-  off until somebody turns it on for an instance, because nobody has played for
-  long in one: `SANDBOXED_UNLESS_SAID` in `instance/mod.rs` is the line to
-  change. The game gets the same folders, and the jars in `mods/` only to read.
+  On Windows and macOS (`launch/sandbox_elsewhere.rs`) the same is there. The
+  game gets the same folders, and the jars in `mods/` only to read.
   Ten things are arranged differently:
   - *Skins* are downloaded into the middle of the assets, which every instance
     reads. So a game is told of an assets folder of its own, with links to the

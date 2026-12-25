@@ -254,9 +254,7 @@ proxy has no sandbox on Windows (`ServerKind::sandbox_missing`), and BuildTools
 has one on Linux only (`server/install.rs`). Windows' firewall asks nobody about
 a program in a container and lets nobody in, so `firewall.rs` has it ask, for a
 server when it starts and for a game when its Multiplayer screen opens, and
-never touches a rule itself. A game has a sandbox on all three, and on Windows
-and macOS only once somebody turns it on (`SANDBOXED_UNLESS_SAID` in
-`instance/mod.rs`), because nobody has played for long in one there. A computer
+never touches a rule itself. A game has a sandbox on all three. A computer
 that cannot sandbox still starts the server, and says so on its page and in its
 console. The off switch, `allow_unsandboxed`, is never set by a pack or a
 transfer, and neither are `allow_home_network` on a server and

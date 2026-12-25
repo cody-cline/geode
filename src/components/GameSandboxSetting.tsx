@@ -48,7 +48,6 @@ export default function GameSandboxSetting({
         missing={instance.sandboxMissing}
         allowed={allowed}
         onChange={onChange}
-        isNew={instance.sandboxIsNew}
       >
         <p className="hint">
           A bad mod could still use the internet and your Minecraft session, and
