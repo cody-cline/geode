@@ -495,8 +495,8 @@ public final class Probe {
     /**
      * Sends what a game in the sandbox wants of the rest of the computer to
      * {@link Outside}: every way Minecraft has had to open a page or a folder,
-     * the windows that mods have to pick a file in, and on Windows connecting to
-     * a server.
+     * the windows that mods have to pick a file in, the files that are dropped on
+     * it, and on Windows connecting to a server.
      *
      * <p>None of these classes is Mojang's, so they have the same names in
      * every version. What each does is replaced or put first with no branch in
@@ -516,6 +516,8 @@ public final class Probe {
                         || name.equals("sun/awt/windows/WClipboard")
                         || name.equals("org/lwjgl/sdl/SDLMisc")
                         || name.equals("org/lwjgl/sdl/SDLDialog")
+                        || name.equals("org/lwjgl/sdl/SDLEvents")
+                        || name.equals("org/lwjgl/glfw/GLFWDropCallbackI")
                         || name.equals("org/lwjgl/util/tinyfd/TinyFileDialogs")
                         || name.equals("org/lwjgl/opengl/WindowsDisplay")
                         || name.equals("io/netty/channel/socket/nio/NioSocketChannel"))
@@ -709,6 +711,9 @@ public final class Probe {
     /** What sends a datagram or says where to, and which argument that is. */
     private static final Map<String, Integer> SENDS = new HashMap<String, Integer>();
 
+    /** What asks SDL for the next thing that happened. */
+    private static final String POLLS = "SDL_PollEvent(Lorg/lwjgl/sdl/SDL_Event;)Z";
+
     /** What Java's clipboard is given. */
     private static final String COPIED = "(Ljava/awt/datatransfer/Transferable;)V";
 
@@ -811,6 +816,10 @@ public final class Probe {
                     @Override
                     public void visitMethodInsn(int opcode, String owner, String called,
                                                 String takes, boolean itf) {
+                        if (owner.endsWith("/GLFWDropCallbackI") && called.equals("invoke")) {
+                            outside(mv, "dropped", "(Ljava/lang/Object;" + takes.substring(1));
+                            return;
+                        }
                         if (!called.equals("nSwitchDisplayMode") || !method.startsWith("switch")) {
                             super.visitMethodInsn(opcode, owner, called, takes, itf);
                             return;
@@ -840,6 +849,9 @@ public final class Probe {
                         } else if (opcode == Opcodes.RETURN && method.equals("setContentsNative" + COPIED)) {
                             super.visitVarInsn(Opcodes.ALOAD, 1);
                             outside(mv, "copied", COPIED);
+                        } else if (opcode == Opcodes.IRETURN && method.equals(POLLS)) {
+                            super.visitVarInsn(Opcodes.ALOAD, 0);
+                            outside(mv, "polled", "(ZLjava/lang/Object;)Z");
                         }
                         super.visitInsn(opcode);
                     }

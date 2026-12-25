@@ -160,7 +160,7 @@ public final class Plugged {
         }
         ByteBuffer modules = ByteBuffer.allocateDirect(1024 * 8).order(ByteOrder.nativeOrder());
         ByteBuffer size = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder());
-        Object kernel = library("kernel32");
+        Object kernel = library(loader, "kernel32");
         call(kernel, "K32EnumProcessModules", int.class, -1L, modules, modules.capacity(), size);
         next:
         for (int i = 0; i < Math.min(size.getInt(0), modules.capacity()) / 8; i++) {
@@ -185,11 +185,11 @@ public final class Plugged {
         return Class.forName("com.sun.jna." + name, true, loader);
     }
 
-    private static Object library(String name) throws Exception {
-        return jna("NativeLibrary").getMethod("getInstance", String.class).invoke(null, name);
+    static Object library(ClassLoader from, String name) throws Exception {
+        return Class.forName("com.sun.jna.NativeLibrary", true, from).getMethod("getInstance", String.class).invoke(null, name);
     }
 
-    private static Object call(Object library, String name, Class<?> gives, Object... with) throws Exception {
+    static Object call(Object library, String name, Class<?> gives, Object... with) throws Exception {
         return invoke(library.getClass().getMethod("getFunction", String.class).invoke(library, name), gives, with);
     }
 

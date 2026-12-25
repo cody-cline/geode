@@ -90,15 +90,25 @@ fn wgi(how: &str) {
         Gamepad::GamepadAdded(&EventHandler::new(|_, _| Ok(()))).unwrap();
     }
     let from = std::time::Instant::now();
-    let mut last = String::new();
     let (mut was, mut seen, mut plugs, mut missed) = (0, true, 0, 0);
+    let mut held: Option<(Gamepad, std::time::Instant, bool)> = None;
     while from.elapsed().as_secs() < 330 {
         let pads: Vec<Gamepad> = Gamepad::Gamepads().map(|all| all.into_iter().collect()).unwrap_or_default();
-        let raws: Vec<RawGameController> = Vec::new();
-        let mut now = format!("gamepads {} (read {:?})", pads.len(), pads.iter().map(|it| it.GetCurrentReading().is_ok()).collect::<Vec<_>>());
-        for raw in &raws {
-            let it: IGameController = raw.cast().unwrap();
-            now += &format!(", raw {:x?}:{:x?} as a gamepad {}", raw.HardwareVendorId(), raw.HardwareProductId(), Gamepad::FromGameController(&it).is_ok());
+        held = held.take().filter(|(pad, ..)| pads.contains(pad));
+        if let (None, Some(pad)) = (&held, pads.first()) {
+            held = Some((pad.clone(), std::time::Instant::now(), false));
+        }
+        let mut now = format!("gamepads {}", pads.len());
+        if let Some((pad, since, kind)) = &mut held {
+            let after = if how.starts_with("late") { 1500 } else { 0 };
+            if !how.starts_with("none") && !*kind && since.elapsed().as_millis() >= after {
+                let it: IGameController = pad.cast().unwrap();
+                *kind = RawGameController::FromGameController(&it).is_ok_and(|raw| raw.HardwareVendorId().is_ok());
+            }
+            now += &format!(" read {} kind {kind}", pad.GetCurrentReading().is_ok());
+        }
+        if how.starts_with("list") {
+            now += &format!(" raws {:?}", RawGameController::RawGameControllers().and_then(|all| all.Size()));
         }
         // What is really there, by the oldest of the ways.
         let mut n = 0;
@@ -115,17 +125,17 @@ fn wgi(how: &str) {
                 String::from_utf16_lossy(&name).to_uppercase().contains("VID_054C")
             }).count()
         };
-        let _ = (&mut now, &mut last);
         if hid == 1 && was == 0 {
             (plugs, seen) = (plugs + 1, false);
         }
         seen |= hid == 1 && !pads.is_empty();
         if hid == 0 && was == 1 && !seen {
             missed += 1;
-            println!("{how} {:.1} never saw number {plugs}: {now}", from.elapsed().as_secs_f32());
+            let raws = RawGameController::RawGameControllers().and_then(|all| all.Size());
+            println!("{how} {:.1} never saw number {plugs}: {now}, raws {raws:?}", from.elapsed().as_secs_f32());
         }
         was = hid;
-        std::thread::sleep(std::time::Duration::from_millis(if how == "seldom" { 500 } else { 8 }));
+        std::thread::sleep(std::time::Duration::from_millis(8));
     }
     println!("{how} missed {missed} of {plugs}");
 }
