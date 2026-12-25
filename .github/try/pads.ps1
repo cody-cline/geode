@@ -32,8 +32,8 @@ if ($Every) {
 }
 while ($true) {
   # Pulled out for as long as that file is there.
-  if ((Test-Path C:\vigem\pull.txt) -and -not $pulled) { $d.Disconnect(); $pulled = $true; "pulled out" }
-  if ($pulled) { if (Test-Path C:\vigem\pull.txt) { Start-Sleep -Milliseconds 100; continue }; $d.Connect(); $pulled = $false; "plugged in" }
+  if ((Test-Path C:\vigem\pull.txt) -and -not $pulled) { $d.Disconnect(); $pulled = $true; "$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() % 1000000) pulled out" }
+  if ($pulled) { if (Test-Path C:\vigem\pull.txt) { Start-Sleep -Milliseconds 100; continue }; $d.Connect(); $pulled = $false; "$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() % 1000000) plugged in" }
   # Pressed for half a second and let go for half a second, and the stick moves.
   $down = ($n % 10) -lt 5; $stick = if ($down) { 20000 } else { -20000 }; $n++
   if ($Walk) { $down = $false; $stick = 0 }

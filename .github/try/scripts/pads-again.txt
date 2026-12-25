@@ -70,6 +70,7 @@ say data get entity TesterNB Pos
 sleep 4
 say data get entity TesterNB Pos
 count NB ontroller
+run Get-Content C:\vigem\geode.txt; Get-Content C:\vigem\pads.txt | Select-String 'p'
 bad NB
 stop NB
 stopserver

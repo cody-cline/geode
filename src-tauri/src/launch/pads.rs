@@ -84,7 +84,23 @@ struct One {
 
 impl Plugged {
     fn turn(&mut self, shakes: &[u8]) -> Vec<u8> {
-        let there: Vec<Gamepad> = Gamepad::Gamepads().map(|all| all.into_iter().collect()).unwrap_or_default();
+        let all = Gamepad::Gamepads();
+        let mut now = format!("{:?}", all.as_ref().map(|it| it.Size()));
+        let there: Vec<Gamepad> = all.map(|all| all.into_iter().collect()).unwrap_or_default();
+        now += &format!(" there {} raws {:?}", there.len(), RawGameController::RawGameControllers().and_then(|it| it.Size()));
+        for pad in &there {
+            now += &format!(" reads {:?} raw {:?}", pad.GetCurrentReading().map(|_| ()), RawGameController::FromGameController(pad).and_then(|raw| raw.HardwareVendorId()));
+        }
+        now += &format!(" shakes {shakes:?}");
+        static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+        let mut last = LAST.lock().unwrap();
+        if *last != now {
+            use std::io::Write;
+            let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64() % 1000.0;
+            let _ = writeln!(std::fs::OpenOptions::new().create(true).append(true).open("C:\\vigem\\geode.txt").unwrap(), "{at:.2} {now}");
+            *last = now;
+        }
+        drop(last);
         for slot in &mut self.0 {
             *slot = slot.take().filter(|one| there.contains(&one.pad));
         }

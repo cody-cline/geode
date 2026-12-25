@@ -1,0 +1,29 @@
+run mkdir -p "/tmp/gv her files/.minecraft/resourcepacks" && cd "/tmp/gv her files/.minecraft/resourcepacks" && echo '{"pack":{"pack_format":34,"min_format":1,"max_format":999,"supported_formats":[1,999],"description":"dropped"}}' > pack.mcmeta && zip -q "Dropped päck.zip" pack.mcmeta && ln -s "$PWD/Dropped päck.zip" ../../linked.zip && ls -a . ../..
+echo 26.4.1 boxed
+option guiScale:2
+answer yes
+answer no
+game B vanilla 26.4.1 boxed
+wait B 200 textures/atlas/gui.png-atlas
+sleep 14
+run for w in $(xdotool search --name Minecraft); do xprop -id $w -f WM_STATE 32c -set WM_STATE 1; done
+click 324 428
+sleep 3
+click 268 337
+sleep 3
+echo out of the official launcher's
+drag /tmp/gv her files/.minecraft/resourcepacks/Dropped päck.zip
+sleep 4
+click 324 300
+sleep 3
+run import -window root $OUT/B-2-after.png
+run ls "$GEODE_HOME"/instances/try-[ab]/.minecraft/resourcepacks/
+echo through a link
+drag /tmp/gv her files/linked.zip
+sleep 3
+echo no pack
+drag /tmp/gv her files/.minecraft/resourcepacks/pack.mcmeta
+sleep 3
+bad B
+stop B
+run rm -r '/tmp/gv her files'
