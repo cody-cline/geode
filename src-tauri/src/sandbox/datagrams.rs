@@ -193,9 +193,10 @@ mod tests {
 
     #[test]
     fn a_free_port_is_free_for_datagrams_too() {
-        let _taken = [(); 50].map(|()| UdpSocket::bind("127.0.0.1:0").unwrap());
+        let sockets = [(); 50].map(|()| UdpSocket::bind("127.0.0.1:0").unwrap());
+        let taken = sockets.each_ref().map(|it| it.local_addr().unwrap().port());
         for _ in 0..5000 {
-            UdpSocket::bind(("127.0.0.1", free_port().unwrap())).unwrap();
+            assert!(!taken.contains(&free_port().unwrap()));
         }
     }
 
