@@ -19,6 +19,18 @@ const LONGEST: usize = 65535;
 /// Who is being talked for, and the way to the other side for each.
 type Ways<T> = Arc<Mutex<HashMap<SocketAddr, T>>>;
 
+/// A port that is free for connections and for datagrams. One can be taken for
+/// only the second: where Windows runs other systems too, it keeps hundreds in a
+/// row for them, and not the same ones for each.
+pub fn free_port() -> io::Result<u16> {
+    loop {
+        let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+        if UdpSocket::bind(("127.0.0.1", port)).is_ok() {
+            return Ok(port);
+        }
+    }
+}
+
 /// In the container: pass on what comes in at `outside`, which was opened out
 /// there, to the program that has `port` open in here. Whoever talks to it gets
 /// a socket of their own in here, or its answers could not be told apart.
@@ -177,6 +189,15 @@ mod tests {
         server(&format!("127.0.0.2:{}", at.port()));
         std::thread::spawn(move || relay(outside, at.port()));
         two_ask(at);
+    }
+
+    #[test]
+    fn a_free_port_is_free_for_datagrams_too() {
+        let sockets = [(); 50].map(|()| UdpSocket::bind("127.0.0.1:0").unwrap());
+        let taken = sockets.each_ref().map(|it| it.local_addr().unwrap().port());
+        for _ in 0..5000 {
+            assert!(!taken.contains(&free_port().unwrap()));
+        }
     }
 
     #[test]
