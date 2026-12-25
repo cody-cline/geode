@@ -95,6 +95,10 @@ What is left behind
      needs an administrator, so that is up to the owner:
      Windows Security, Firewall, Advanced settings, Inbound Rules, those with
      GeodeTest in "Program". result.txt says how many there are.
+   - what Windows notes about any program: javaw.exe under "Recent activity" of the
+     microphone in the privacy settings, geode-window.exe in the history of file
+     windows. And a few small files in the temp folder, four of them from Simple
+     Voice Chat.
    To see for yourself that no sandbox is left:
      Get-ChildItem "$env:LOCALAPPDATA\Packages" -Filter geode.*
      Get-Item HKCU:\Software\Geode\Sandboxes
