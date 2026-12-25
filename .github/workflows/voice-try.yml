@@ -65,6 +65,17 @@ jobs:
         if: ${{ !cancelled() }}
         shell: pwsh
         run: ..\.github\try\devices.ps1 -Only dualshock
+  asks:
+    if: contains(github.event.head_commit.message, '[asks]')
+    strategy: { fail-fast: false, matrix: { on: [windows-2022, windows-2025] } }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: cargo test --no-default-features --test sandbox --no-run
+      - shell: pwsh
+        timeout-minutes: 30
+        run: ..\.github\try\asks.ps1
   wgi:
     if: contains(github.event.head_commit.message, '[wgi]')
     strategy: { fail-fast: false, matrix: { on: [windows-2022, windows-2025] } }
