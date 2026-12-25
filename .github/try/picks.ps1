@@ -35,7 +35,7 @@ foreach ($how in $(if ($args -contains 'ask') { @() } else { 'open', 'many', 'sa
   Get-Content "C:\t\$how.txt", "C:\t\$how.err"
   if (!$p.HasExited) { Stop-Process -Id $p.Id }; Stop-Process -Id $n.Id -ErrorAction SilentlyContinue
 }
-foreach ($keys in '{ENTER}', '{ESC}', ' ') {
+foreach ($keys in '{ENTER}', '{ESC}', ' ', '{LEFT}{ENTER}') {
   "== the question, key $keys"; $name = $keys -replace '\W', ''
   $p = Start-Process $exe -ArgumentList 'ask', "`"$dir`"" -RedirectStandardOutput C:\t\ask.txt -RedirectStandardError C:\t\ask.err -PassThru -NoNewWindow; $null = $p.Handle
   Start-Sleep 3; $n = Start-Process notepad -PassThru; Start-Sleep 5; "in front before: $([F]::Now())"

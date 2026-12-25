@@ -48,23 +48,6 @@ fn main() {
     // A test is started by something that is asked about in its place.
     assert!(sandbox::answer_for_itself(), "macOS would let it do what its Terminal may");
     tokio::runtime::Runtime::new().unwrap().block_on(async {
-        #[cfg(windows)]
-        if args.iter().any(|arg| arg == "asks") {
-            let place = Place::new(true);
-            let port = port_for_datagrams();
-            std::thread::spawn(move || send_back(port, "from outside"));
-            let next = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-            println!("ports from {}", next());
-            let mut bad = 0;
-            for n in 0..400 {
-                if let Err(why) = attempt(&place.reach("own"), "ask", [port.to_string(), "one".into()]).await {
-                    bad += 1;
-                    println!("{n}: {why}");
-                }
-            }
-            println!("{bad} of 400 went wrong, ports to {}", next());
-            return;
-        }
         // From another computer, at one that has `GEODE_TEST_STAY` set.
         if args.first().is_some_and(|arg| arg == "ping") {
             return println!("{:?}", ping((args[1].to_str().unwrap(), port())).await);
@@ -812,7 +795,7 @@ fn inside(args: &[OsString]) {
                 None => ([127, 0, 0, 1], port).into(),
             };
             let both = [1, 2].map(|_| std::net::UdpSocket::bind("0.0.0.0:0").unwrap());
-            both.iter().map(|socket| ask(socket, to, word).map_err(|why| std::io::Error::other(format!("{to} from {:?}: {why}", socket.local_addr())))).collect::<std::io::Result<Vec<_>>>()
+            both.iter().map(|socket| ask(socket, to, word)).collect::<std::io::Result<Vec<_>>>()
                 .map(|said| said.join(", "))
         }
         #[cfg(windows)]
