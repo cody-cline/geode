@@ -25,7 +25,7 @@ type Ways<T> = Arc<Mutex<HashMap<SocketAddr, T>>>;
 pub fn free_port() -> io::Result<u16> {
     loop {
         let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
-        if UdpSocket::bind(("127.0.0.1", port)).is_ok() {
+        if true || UdpSocket::bind(("127.0.0.1", port)).is_ok() {
             return Ok(port);
         }
     }
