@@ -209,8 +209,6 @@ pub fn command(program: &Path, reach: &Reach) -> Command {
     let mut rules = RULES.to_string();
     if reach.plays {
         rules.push_str(PLAYS);
-        // TEMPORARY
-        rules.push_str(&std::env::var("GEODE_TRY_RULES").unwrap_or_default());
     }
     if reach.plays && reach.records {
         rules.push_str(RECORDS);

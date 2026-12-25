@@ -12,7 +12,7 @@ SHA-256: @HASH@
 Built from the commit @COMMIT@ of Geode.
 In it:   test.cmd    all of it by itself, with nobody there
          play.cmd    for playing by hand, only if somebody wants to
-         kit.ps1, scripts, geode-test.exe, sandbox-test.exe
+         kit.ps1, scripts, geode-test.exe, geode-window.exe, sandbox-test.exe
                      what the two use
 
 1. Before
@@ -34,8 +34,16 @@ In it:   test.cmd    all of it by itself, with nobody there
    be heard. A hand on the mouse in the middle can make a line fail.
    It opens one page (example.com) in the browser and three screenshots of the
    game in whatever opens pictures, and leaves those windows open.
+   Three windows of Geode's own come up too and are answered by the script: one
+   for picking a file, which it closes, and twice the question whether the game
+   may have a file, with a yes and with a no. The files are the test's own, and
+   the mouse drags them onto the game from a small box that says FILES. It
+   presses a key only while the window it means is in front.
    Of the microphone it writes down how loud it was, and nothing else. No sound
    is recorded to the disk.
+
+   Leave controllers unplugged. One of the lines says that Geode's own reader of
+   controllers answers, and the details have how many it saw: 0 0 0 is right.
 
 3. The result: result.txt, beside test.cmd
    Line 1 is ALL WELL, or how many things there are to look at. Below it is one

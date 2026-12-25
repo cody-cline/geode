@@ -147,6 +147,7 @@ jobs:
       - run: mkdir ../dist && echo x > ../dist/index.html
         shell: bash
       - run: cargo test --release --test pick_try --no-run
+        env: { CARGO_PROFILE_RELEASE_LTO: 'off', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16' }
       - run: cargo test --release --no-default-features --test game_try --test sandbox --no-run
       - shell: pwsh
         run: |

@@ -88,7 +88,7 @@ impl Events for Said {
             let (title, text, yes) = (title.to_string(), text.to_string(), how == "yes");
             let keys: &[&str] = if yes { &["left", "enter"] } else { &["enter"] };
             std::thread::spawn(move || {
-                let well = real(&["ask", &title, &text], keys, &format!("said Ok({yes})"), "the question about a dropped file");
+                let well = real(&["ask", &title, &text], keys, &format!("said Ok({yes})"), if yes { "the question about a dropped file, answered with yes," } else { "the question about a dropped file, answered with no," });
                 said.send(well && yes)
             });
             return;

@@ -39,8 +39,17 @@ $shots = Start-Job {
   }
 }
 Remove-Item env:GITHUB_ACTIONS
+# What is there of this user's before it and after it, apart from the kit's own folder.
+function names { reg export HKCU C:\hkcu.reg /y | Out-Null; $key = ''; $all = New-Object Collections.Generic.HashSet[string]
+  foreach ($line in [IO.File]::ReadLines('C:\hkcu.reg')) { if ($line.StartsWith('[')) { $key = $line; [void]$all.Add($key) } elseif ($line -match '^("(\\.|[^"])*"|@)=') { [void]$all.Add("$key $($matches[1])") } }; ,$all }
+$had = names; $start = Get-Date
 cmd /c C:\kit\test.cmd
 "exit $LASTEXITCODE"; Stop-Job $shots
 Get-ChildItem C:\kit
+'== new in the registry of this user'
+$has = names; $has | Where-Object { -not $had.Contains($_) } | Select-Object -First 150
+'== new files of this user'
+Get-ChildItem $env:USERPROFILE, $env:TEMP -Recurse -Force -File -ErrorAction SilentlyContinue | Where-Object CreationTime -gt $start | Select-Object -Unique -ExpandProperty FullName | Where-Object { $_ -notmatch 'Edge|Chrome|\\INetCache\\|\\\.cargo\\' } | Select-Object -First 150
+'== that is all'
 Get-Content C:\kit\result.txt | Select-Object -First 60
 if ((Get-Content C:\kit\result.txt | Select-Object -First 1) -notlike 'ALL WELL*') { exit 1 }
