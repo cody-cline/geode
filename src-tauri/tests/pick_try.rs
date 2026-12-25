@@ -32,7 +32,7 @@ fn main() {
     tauri::async_runtime::spawn(async move {
         let wait = std::env::var("PICK_WAIT").ok().and_then(|it| it.parse().ok()).unwrap_or(0);
         tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
-        /*
+        // ASK
         if args_ask {
             for _ in 0..3 {
                 let (said, answer) = tokio::sync::oneshot::channel();
@@ -44,7 +44,7 @@ fn main() {
             handle.exit(0);
             return;
         }
-        */
+        // ASKED
         for turn in 0..2 {
             let (picked, files) = tokio::sync::oneshot::channel();
             let again = geode_lib::events::FileWindow { title: format!("{} {turn}", window.title), kinds: window.kinds.clone(), label: window.label.clone(), folder: window.folder.clone(), name: window.name.clone(), ..window };

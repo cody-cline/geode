@@ -361,6 +361,13 @@ pub(crate) fn claim_the_dialog(app: &AppHandle) -> bool {
     true
 }
 
+/// This text for a dialog to show as it is. GTK takes a `%` in it for the start of
+/// something that is to be put there. Nothing is, so it shows whatever it finds,
+/// or crashes, and a name in the text can have one in it.
+pub(crate) fn as_it_is(message: &str) -> String {
+    if cfg!(target_os = "linux") { message.replace('%', "%%") } else { message.into() }
+}
+
 /// Start a dialog that is parented to the main window.
 ///
 /// Without a parent these are free-floating windows the compositor may stack
@@ -372,7 +379,7 @@ pub(crate) fn dialog(
     title: &str,
     message: String,
 ) -> tauri_plugin_dialog::MessageDialogBuilder<tauri::Wry> {
-    let mut builder = app.dialog().message(message).title(title);
+    let mut builder = app.dialog().message(as_it_is(&message)).title(title);
     if let Some(window) = app.get_webview_window(crate::deeplink::MAIN_WINDOW) {
         builder = builder.parent(&window);
     }
@@ -565,6 +572,18 @@ mod tests {
         assert!(!close_should_hide(true, false));
         assert!(!close_should_hide(false, true));
         assert!(!close_should_hide(false, false));
+    }
+
+    /// Read the way GTK reads it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_percent_sign_in_a_name_is_shown_as_one() {
+        let name = "50%d of 100%%.zip";
+        let format = std::ffi::CString::new(as_it_is(name)).unwrap();
+        let mut shown = [0u8; 100];
+        // SAFETY: `shown` has as much room as this says, and the text ends in a NUL.
+        let len = unsafe { libc::snprintf(shown.as_mut_ptr().cast(), shown.len(), format.as_ptr()) };
+        assert_eq!(std::str::from_utf8(&shown[..len as usize]).unwrap(), name);
     }
 
     /// [`NAMES`] is a hand copy of a list that lives in the cargo registry and
