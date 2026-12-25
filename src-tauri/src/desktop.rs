@@ -109,7 +109,7 @@ impl Events for Desktop {
         {
             // As in `ask_to`.
             let buttons = if question { MessageDialogButtons::YesNo } else { MessageDialogButtons::Ok };
-            self.0.dialog().message(text).title(title).buttons(buttons).show(done);
+            self.0.dialog().message(tray::as_it_is(text)).title(title).buttons(buttons).show(done);
         }
         #[cfg(target_os = "macos")]
         {
