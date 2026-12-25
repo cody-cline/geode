@@ -583,7 +583,7 @@ fn hand_over(
 /// lets friends join puts one there for the game to connect to, and nothing out
 /// here could. See `Outside` in `agent/`, which does all of that for it.
 fn way_out(order: &Order, container: PSID, job: &OwnedHandle) -> Result<u16> {
-    let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+    let port = datagrams::free_port()?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let inside = listener.local_addr()?;
     hand_over(order, container, job, WAY_OUT, &listener.into(), port)?;

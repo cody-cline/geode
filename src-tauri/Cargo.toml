@@ -212,7 +212,6 @@ windows-sys = { version = "0.61", features = [
 # And the controllers, for a game that is shown none: `launch/pads.rs`. At the
 # version `sysinfo` builds anyway.
 windows = { version = "0.57", features = [
-    "Foundation",
     "Foundation_Collections",
     "Gaming_Input",
     "Win32_NetworkManagement_WindowsFirewall",

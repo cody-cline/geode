@@ -75,11 +75,11 @@ impl Events for Said {
     }
     // PICKED
     // ASK
-    fn ask(&self, title: &str, text: &str, question: bool, said: tokio::sync::oneshot::Sender<bool>) {
-        let next = question && ANSWERS.lock().unwrap().pop_front().unwrap_or_default();
-        println!("         {} {title:?} {text:?} {}", if question { "asked" } else { "told" }, if question { format!("and says {next}") } else { String::new() });
-        std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(1500)); said.send(next) });
-    }
+//    fn ask(&self, title: &str, text: &str, question: bool, said: tokio::sync::oneshot::Sender<bool>) {
+//        let next = question && ANSWERS.lock().unwrap().pop_front().unwrap_or_default();
+//        println!("         {} {title:?} {text:?} {}", if question { "asked" } else { "told" }, if question { format!("and says {next}") } else { String::new() });
+//        std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(1500)); said.send(next) });
+//    }
     // ASKED
 }
 static ANSWERS: Mutex<std::collections::VecDeque<bool>> = Mutex::new(std::collections::VecDeque::new());
