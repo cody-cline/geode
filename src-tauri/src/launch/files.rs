@@ -141,17 +141,30 @@ impl Outside {
     async fn dropped(&mut self, asked: &str, copies: &Path, say: &impl Fn(String, &str)) -> Vec<PathBuf> {
         let named = url::form_urlencoded::parse(asked.as_bytes()).filter(|(key, _)| key == "file");
         let files: Option<Vec<_>> = named.map(|(_, file)| self.real(&file)).collect();
-        let mut given = Vec::new();
-        // One question lists them all, or as many as there is room for on a screen.
-        for (n, some) in files.as_deref().unwrap_or_default().chunks(10).enumerate() {
-            if n > 0 && !self.before.one_more(say) {
+        let refused = files.is_none();
+        // What is the game's anyway needs no question, and a mod gave it its name.
+        let (own, files): (Vec<_>, Vec<_>) =
+            files.unwrap_or_default().into_iter().partition(|file| self.own(file).is_some());
+        let mut given: Vec<_> = own.iter().filter_map(|file| self.own(file)).collect();
+        let names: Vec<_> = files.iter().map(|file| visible(file)).collect();
+        let mut to = 0;
+        while to < files.len() {
+            let from = to;
+            if from > 0 && !self.before.one_more(say) {
                 break;
             }
-            let names: Vec<_> = some.iter().map(|file| resolved(file).display().to_string()).collect();
+            // One question lists them all, or as many as there is room for on a screen.
+            to += 1;
+            while to < files.len().min(from + 10) && names[from..=to].concat().len() < 1200 {
+                to += 1;
+            }
+            let some = &files[from..to];
             let title = if some.len() == 1 { "Give the game this file?" } else { "Give the game these files?" };
+            // What `Desktop::ask` has on its buttons.
+            let no = if cfg!(target_os = "linux") { "No" } else { "Cancel" };
             let text = format!(
-                "{}\n\nThe game gets a copy. If you did not just drop this on it, say no.",
-                names.join("\n")
+                "{}\n\nThe game gets a copy. Choose {no} if you did not just drop this on it.",
+                names[from..to].join("\n")
             );
             let said = self.ask(title, &text).await;
             if said != Some(true) {
@@ -173,7 +186,7 @@ impl Outside {
             }
         }
         // The same for all of them, or a game could find out what there is.
-        if files.is_none() {
+        if refused {
             let text = "It gives a game files, but no folder, nothing hidden or private, and nothing \
                         that you said no to since the game started. You can put it in the game's own \
                         folder yourself.";
@@ -216,9 +229,10 @@ impl Outside {
         (!private && !self.refused.contains(&file)).then_some(file)
     }
 
-    /// This folder as the game knows it, if it is one that the game has anyway.
-    fn own(&self, folder: &Path) -> Option<PathBuf> {
-        let real = std::fs::canonicalize(folder).ok()?;
+    /// This file or folder as the game knows it, if it is one that the game has
+    /// anyway.
+    fn own(&self, there: &Path) -> Option<PathBuf> {
+        let real = std::fs::canonicalize(there).ok()?;
         let rel = real.strip_prefix(std::fs::canonicalize(&self.game_dir).ok()?).ok()?;
         Some(self.game_dir.join(rel))
     }
@@ -269,8 +283,16 @@ fn hidden(file: &Path) -> bool {
                 return true;
             }
         }
-        name.starts_with('.')
+        // The second is the folder for temporary files that a sandbox has on a Mac.
+        name.starts_with('.') || name.starts_with("geode.") && it.parent() == Some(shown[0].as_path())
     })
+}
+
+/// A real path for a question, with everything in it to be seen. No name begins a
+/// line of its own, or has the ones after it read the other way round.
+fn visible(file: &Path) -> String {
+    let name = resolved(file).display().to_string();
+    name.chars().map(|c| if unseen(c) { char::REPLACEMENT_CHARACTER } else { c }).collect()
 }
 
 /// Copy the file that was at `from` with every link followed, and not one that
@@ -406,9 +428,14 @@ fn name(path: &str) -> Option<String> {
 /// Text from a mod for a window of the system's: one line, and read in the
 /// order it is written.
 fn plain(text: &str) -> String {
-    let turns =
-        |c| matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-    text.chars().filter(|c| !c.is_control() && !turns(*c)).take(100).collect()
+    text.chars().filter(|c| !unseen(*c)).take(100).collect()
+}
+
+/// Whether a system does something with this in a text and does not show it.
+fn unseen(c: char) -> bool {
+    // A new line, and what turns the reading direction.
+    c.is_control()
+        || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 #[cfg(test)]
@@ -562,6 +589,23 @@ mod tests {
             assert!(copy_of(&way.join("other.zip"), &copy("5")).is_err());
         }
 
+        // What a mod gave its name is the game's anyway, and stands in no question.
+        let (mine, both) = (scratch.paths.game_dir("own").join("mine"), "Give the game these files?");
+        std::fs::write(&mine, "").unwrap();
+        let (answer, asked) = drop_on(&mut game, 3, &[&mine, &pack], &[(1100, true)]).await;
+        assert_eq!(answer, format!("{}|{}", mine.display(), copy("3").display()));
+        assert!(!asked[0].contains(both) && !asked[0].contains("mine"), "{asked:?}");
+        assert_eq!(drop_on(&mut game, 4, &[&mine], &[]).await, (mine.display().to_string(), Vec::new()));
+        // A name is one line, and is read in the order it is written.
+        #[cfg(unix)]
+        {
+            let odd = folder.join("odd\nThe game needs \u{2028}this \u{202e}piz.zip");
+            std::fs::write(&odd, "").unwrap();
+            let (_, asked) = drop_on(&mut game, 12, &[&odd], &[(0, false)]).await;
+            let line = format!("{}/odd\u{fffd}The game needs \u{fffd}this \u{fffd}piz.zip", folder.display());
+            assert_eq!(asked[0].lines().nth(1), Some(&*line), "{asked:?}");
+        }
+
         // Never a question about these, and nothing by which a game could tell them apart.
         let (_, told) = drop_on(&mut game, 6, &[&pack, &folder], &[(0, true)]).await;
         assert!(told[0].starts_with("Geode did not"), "{told:?}");
@@ -581,7 +625,7 @@ mod tests {
         drop_on(&mut game, 10, &[&pack], &[(1100, false)]).await;
         assert_eq!(drop_on(&mut game, 11, &[&pack], &[(0, true)]).await.1, told);
         #[cfg(windows)]
-        assert_eq!(drop_on(&mut game, 12, &[Path::new(r"\\localhost\C$\Windows\win.ini")], &[(0, true)]).await.1, told);
+        assert_eq!(drop_on(&mut game, 13, &[Path::new(r"\\localhost\C$\Windows\win.ini")], &[(0, true)]).await.1, told);
     }
 
     /// Whatever a game says was dropped on it, it fills no screen with questions.
@@ -599,22 +643,32 @@ mod tests {
         // What is dropped together is asked about together.
         let (_, asked) = drop_on(&mut game, 1, &files[..10], &[(0, false)]).await;
         assert_eq!((asked.len(), asked[0].matches(".zip\n").count()), (1, 10));
+        // Unless that is more than fits on a screen, or the last would not be seen.
+        let folder = outside.paths.root.join("deep".repeat(50));
+        std::fs::create_dir_all(&folder).unwrap();
+        let deep: Vec<_> = (0..10).map(|n| folder.join(format!("{n}{}.zip", "long".repeat(40)))).collect();
+        for file in &deep {
+            std::fs::write(file, "").unwrap();
+        }
+        let deep: Vec<_> = deep.iter().map(|it| &**it).collect();
+        let (_, asked) = drop_on(&mut game, 101, &deep, &[(1100, true), (1100, false)]).await;
+        assert!(asked.iter().all(|it| it.len() < 1400 && it.matches(".zip\n").count() > 1), "{asked:?}");
         // No more than twenty, whether it is a lot at once or one after another.
         let yes = [(1100, true); 4];
         assert_eq!(drop_on(&mut game, 2, &files, &yes).await.1.len(), 4);
         let mut asked = 0;
         for (id, file) in (3..).zip(&files) {
-            let says: &[_] = if asked < 15 { &[(0, false)] } else { &[] };
+            let says: &[_] = if asked < 13 { &[(0, false)] } else { &[] };
             asked += drop_on(&mut game, id, &[file], says).await.1.len();
         }
-        assert_eq!(asked, 15);
+        assert_eq!(asked, 13);
         assert_eq!(drop_on(&mut game, 100, &files, &[]).await, (String::new(), Vec::new()));
     }
 
     /// Where the programs of a Mac keep what is theirs, and what of that is for people.
     #[cfg(target_os = "macos")]
     #[test]
-    fn what_is_in_the_cloud_is_not_hidden_on_a_mac() {
+    fn what_is_in_the_cloud_is_not_hidden_on_a_mac_and_what_a_game_unpacks_is() {
         let library = resolved(&dirs::home_dir().unwrap()).join("Library");
         for (file, is) in [
             ("Mobile Documents/com~apple~CloudDocs/pack.zip", false),
@@ -626,6 +680,8 @@ mod tests {
         ] {
             assert_eq!(hidden(&library.join(file)), is, "{file}");
         }
+        let temporary = resolved(&std::env::temp_dir());
+        assert!(!hidden(&temporary.join("unpacked/pack.zip")) && hidden(&temporary.join("geode.0a/pack.zip")));
     }
 
     #[tokio::test]

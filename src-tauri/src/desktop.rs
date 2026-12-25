@@ -96,7 +96,7 @@ impl Events for Desktop {
 
     /// The answer to Enter and to Space is no, because a game had the keyboard
     /// until now, and somebody may still be pressing its keys. The plugin can do
-    /// that on Linux only.
+    /// that on Linux only. `launch/files.rs` says in the text which button is no.
     fn ask(&self, title: &str, text: &str, question: bool, said: oneshot::Sender<bool>) {
         if PICKING.swap(true, Ordering::SeqCst) {
             return;

@@ -171,6 +171,8 @@ library with no webview in its dependency tree at all.
     there is. So the agent passes the name on (`Outside.outside`), Geode shows it
     with every link followed and asks, and the game gets a copy after a yes. No is
     the answer to Enter and to Space, because the player was playing until then.
+    A mod can name files, and they are in one question with others, so what is in
+    the game's own folder is never in one, and a name is shown on one line.
     Never asked about are a folder, something hidden, what a system keeps for
     programs (`AppData`, `Library`), what is Geode's, and what the player said no
     to in this game before. Three things in such places are asked about, because
