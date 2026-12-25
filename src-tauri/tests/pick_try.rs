@@ -32,6 +32,21 @@ fn main() {
     tauri::async_runtime::spawn(async move {
         let wait = std::env::var("PICK_WAIT").ok().and_then(|it| it.parse().ok()).unwrap_or(0);
         tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+        // KIT: once, by what the laptop kit's own player says.
+        if args[0] == "kit" {
+            let (title, what) = (&args[2], &args[3]);
+            if args[1] == "ask" {
+                let (said, answer) = tokio::sync::oneshot::channel();
+                sink.ask(title, what, true, said);
+                println!("said {:?}", answer.await);
+            } else {
+                let (picked, files) = tokio::sync::oneshot::channel();
+                sink.pick(geode_lib::events::FileWindow { title: title.clone(), folder: Some(what.into()), ..Default::default() }, picked);
+                println!("picked {:?}", files.await.unwrap_or_default());
+            }
+            handle.exit(0);
+            return;
+        }
         // ASK
         if args_ask {
             for _ in 0..3 {

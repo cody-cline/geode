@@ -16,9 +16,31 @@ public class Pick implements ClientModInitializer {
                 if (Pick.class.getResource("/org/lwjgl/util/tinyfd/TinyFileDialogs.class") != null) Tiny.all(); else Sdl.all();
             } catch (Throwable e) { e.printStackTrace(); }
             System.out.println("picktest: over");
+            try { controllers(); } catch (Throwable e) { e.printStackTrace(); }
         });
         t.setDaemon(true);
         t.start();
+    }
+
+    /** What Geode's own reader of controllers says, which the agent asks while a mod that looks for some finds none. */
+    static void controllers() throws Exception {
+        Class<?> plugged = Class.forName("geode.probe.Plugged", true, null);
+        java.lang.reflect.Field pipe = plugged.getDeclaredField("pipe"), now = plugged.getDeclaredField("now");
+        pipe.setAccessible(true); now.setAccessible(true);
+        for (int i = 0; i < 40; i++, Thread.sleep(1000)) {
+            if (pipe.get(null) == null) continue;
+            // Three times, so that it goes on answering.
+            StringBuilder all = new StringBuilder();
+            for (int n = 0; n < 3; n++, Thread.sleep(1000)) {
+                java.nio.ByteBuffer said = java.nio.ByteBuffer.wrap((byte[]) now.get(null));
+                int there = 0;
+                for (int at = 0; at < 4; at++) if (said.getInt(at * 16) != 0) there++;
+                all.append(pipe.get(null) == null ? " gone" : " " + there);
+            }
+            System.out.println("picktest: controllers that Geode's reader says there are:" + all);
+            return;
+        }
+        System.out.println("picktest: nobody asked Geode's reader of controllers, so the game has found one itself");
     }
 
     static void got(String how, String what) {

@@ -1,0 +1,42 @@
+# A mod asks for a file, a file is dropped on the game, what Geode reads of controllers, and a server for this PC only.
+alone
+run New-Item -ItemType Directory -Force "$env:OUT\her files" | Out-Null; [IO.File]::WriteAllText("$env:OUT\her files\pack.mcmeta", '{"pack":{"pack_format":34,"min_format":1,"max_format":999,"supported_formats":[1,999],"description":"dropped"}}'); Compress-Archive "$env:OUT\her files\pack.mcmeta" "$env:OUT\her files\Dropped päck.zip" -Force; Copy-Item "$env:OUT\her files\Dropped päck.zip" "$env:OUT\her files\Second.zip"; (Get-ChildItem "$env:OUT\her files").Name
+option guiScale:2
+pick real
+answer real yes
+answer real no
+game A fabric 1.21.1 boxed ./picktest.jar controlify yacl fabric-api
+wait A 300 picktest: over
+seen A picktest: one null|a mod hears that its window for a file was closed
+wait A 60 picktest: controllers
+seen A picktest: controllers that Geode's reader says there are|Geode's own reader of controllers answers
+count A picktest: controllers
+sleep 3
+front
+click 324 404
+sleep 3
+click 268 337
+sleep 3
+drag her files/Dropped päck.zip
+sleep 9
+front
+click 324 300
+sleep 3
+right A $all = @(Get-ChildItem "$env:GEODE_HOME\instances\try-a\.minecraft\resourcepacks").Name; "$all"; $all -contains 'Dropped päck.zip'|the game has the pack that was dropped on it
+echo and no to this one
+front
+drag her files/Second.zip
+sleep 9
+right A $all = @(Get-ChildItem -Recurse "$env:GEODE_HOME\instances\try-a" -Filter Second.zip); "$($all.Count) of it"; $all.Count -eq 0|the game gets nothing after a no
+bad A
+stop A
+prop difficulty=0
+prop server-ip=127.0.0.1
+server vanilla 1.21.1 25590
+option guiScale:2
+join localhost:25590
+game B vanilla 1.21.1 boxed
+wait server 300 TesterB joined the game
+seen server TesterB joined the game|a server for this PC only (server-ip=127.0.0.1) can be joined from a sandbox
+stop B
+stopserver

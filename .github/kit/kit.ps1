@@ -20,7 +20,7 @@ if (Test-Path $work) { cmd /c rd /s /q "$work" }
 New-Item -ItemType Directory -Force "$work\geode\java", "$work\out" | Out-Null
 Copy-Item -Recurse "$here\scripts" "$work\scripts"
 Get-ChildItem "$work\scripts\*.txt" | ForEach-Object { [IO.File]::WriteAllText($_.FullName, [IO.File]::ReadAllText($_.FullName).Replace('25590', $port)) }
-$env:GEODE_HOME = "$work\geode"
+$env:GEODE_HOME = "$work\geode"; $env:GEODE_TRY_WINDOW = "$here\geode-window.exe"; $env:GEODE_TRY_DRAG = "$work\scripts\drag.jar"
 
 # Geode gets Java from Adoptium's service. While that is down, the same files from the same people, off GitHub.
 [Net.ServicePointManager]::SecurityProtocol = 'Tls12'
@@ -61,9 +61,9 @@ function Play([string]$script, [string]$called) {
   }
   if (-not $over) { $short.Add("FAIL  ${called}: the test did not get to its end") }
 }
-if ($What -eq 'play') { Play 'play' 'by hand' } else {
+if ($What -eq 'play') { Play 'play' 'by hand' } elseif ($env:GEODE_TEST_ONLY) { Play $env:GEODE_TEST_ONLY 'only this' } else {
   # In these nobody is asked whether other computers may join.
-  Play 'voice' '1.21.1 with voice chat and Controlify'; Play 'newest' 'the newest, 26.4.1'; Play 'old' '1.12.2 with Forge'; Play 'speed' 'how fast'
+  Play 'voice' '1.21.1 with voice chat and Controlify'; Play 'newest' 'the newest, 26.4.1'; Play 'old' '1.12.2 with Forge'; Play 'speed' 'how fast'; Play 'files' 'files, controllers and a server'
   # Last, because Windows may have a question about these two, and it stays in front.
   Say ''; Say '######## the sandbox itself'
   $env:GEODE_TEST_SERVER_PORT = $port

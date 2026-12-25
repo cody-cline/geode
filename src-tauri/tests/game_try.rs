@@ -69,6 +69,12 @@ impl Events for Said {
         println!("         asked for {window:?}");
         let next = PICKS.lock().unwrap().pop_front().unwrap_or_default();
         println!("         and gets {next:?}");
+        if next == [PathBuf::from("real")] {
+            let folder = window.folder.unwrap_or_default().display().to_string();
+            // Nothing is sent, as when somebody closes it.
+            std::thread::spawn(move || drop((real(&["open", &window.title, &folder], &["esc"], "picked []", "the window for a mod's file"), picked)));
+            return;
+        }
         if !next.is_empty() {
             let _ = picked.send(next);
         }
@@ -76,13 +82,45 @@ impl Events for Said {
     // PICKED
     // ASK
     fn ask(&self, title: &str, text: &str, question: bool, said: tokio::sync::oneshot::Sender<bool>) {
-        let next = question && ANSWERS.lock().unwrap().pop_front().unwrap_or_default();
+        let next = if question { ANSWERS.lock().unwrap().pop_front().unwrap_or_default() } else { String::new() };
+        if let Some(how) = next.strip_prefix("real ") {
+            println!("         asked {title:?} {text:?}");
+            let (title, text, yes) = (title.to_string(), text.to_string(), how == "yes");
+            let keys: &[&str] = if yes { &["left", "enter"] } else { &["enter"] };
+            std::thread::spawn(move || {
+                let well = real(&["ask", &title, &text], keys, &format!("said Ok({yes})"), "the question about a dropped file");
+                said.send(well && yes)
+            });
+            return;
+        }
+        let next = next == "yes";
         println!("         {} {title:?} {text:?} {}", if question { "asked" } else { "told" }, if question { format!("and says {next}") } else { String::new() });
         std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(1500)); said.send(next) });
     }
     // ASKED
 }
-static ANSWERS: Mutex<std::collections::VecDeque<bool>> = Mutex::new(std::collections::VecDeque::new());
+/// Shows this by Geode's own app shell, which a build for a test is not, and
+/// presses these keys once it is in front. Whether it said what it was to.
+fn real(what: &[&str], keys: &[&str], says: &str, called: &str) -> bool {
+    let with = std::env::var_os("GEODE_TRY_WINDOW").expect("GEODE_TRY_WINDOW");
+    let mut shown = std::process::Command::new(with);
+    shown.arg("kit").args(what).stdout(std::process::Stdio::piped());
+    let mut shown = shown.spawn().unwrap();
+    let pressed = hands::answer(shown.id(), what[1], keys);
+    let till = Instant::now() + Duration::from_secs(15);
+    while shown.try_wait().unwrap().is_none() && Instant::now() < till {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = shown.kill();
+    let said = shown.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&said.stdout).trim().to_string();
+    println!("         {called}: {}; {said}", pressed.as_ref().unwrap_or_else(|why| why));
+    let well = pressed.is_ok() && said.contains(says);
+    REAL.lock().unwrap().push(format!("{} A: {called} comes in front and hears the keyboard", if well { "PASS" } else { "FAIL" }));
+    well
+}
+static REAL: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static ANSWERS: Mutex<std::collections::VecDeque<String>> = Mutex::new(std::collections::VecDeque::new());
 
 /// What somebody picks next, window by window.
 static PICKS: Mutex<std::collections::VecDeque<Vec<PathBuf>>> = Mutex::new(std::collections::VecDeque::new());
@@ -142,8 +180,10 @@ async fn main() {
         match word {
             "echo" => {}
             // "pick <file>|<file>", or "pick" for a window that is closed again.
+            // "pick real" for Geode's own window, which is closed with Escape.
+            "pick" if rest == "real" => PICKS.lock().unwrap().push_back(vec!["real".into()]),
             "pick" => PICKS.lock().unwrap().push_back(rest.split('|').filter(|it| !it.is_empty()).map(|it| out.join(it)).collect()),
-            "answer" => ANSWERS.lock().unwrap().push_back(rest == "yes"),
+            "answer" => ANSWERS.lock().unwrap().push_back(rest.into()),
             "alone" => ALONE.store(true, std::sync::atomic::Ordering::Relaxed),
             "prop" => next.props.push(rest.into()),
             "option" => next.options.push(rest.into()),
@@ -593,6 +633,14 @@ async fn main() {
                     told(&what, well);
                 }
             }
+            // "right A <what ends in True>|<a verdict>"
+            "right" => {
+                let (what, called) = rest.split_once(' ').unwrap().1.rsplit_once('|').unwrap();
+                let done = tokio::process::Command::new("powershell").args(["-NoProfile", "-Command", what]).env("OUT", &out).output().await.unwrap();
+                let all = String::from_utf8_lossy(&[done.stdout, done.stderr].concat()).trim().to_string();
+                println!("         {}", all.replace(['\r', '\n'], " "));
+                verdicts.push(format!("{} {}: {called}", if all.ends_with("True") { "PASS" } else { "FAIL" }, words[0]));
+            }
             "run" => {
                 let (shell, with) = if cfg!(windows) { (if std::env::var_os("GITHUB_ACTIONS").is_some() { "pwsh" } else { "powershell" }, "-Command") } else { ("bash", "-c") };
                 let done = tokio::process::Command::new(shell).args([with, rest]).env("OUT", &out).env("HERE", &beside).output().await.unwrap();
@@ -611,6 +659,7 @@ async fn main() {
     while games.values().any(|(registry, id)| registry.is_running(id)) && began.elapsed().as_secs() < 30 {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    verdicts.append(&mut REAL.lock().unwrap());
     verdicts.iter().for_each(|line| println!("{line}"));
     println!("[{:6.1}] over", from.elapsed().as_secs_f32());
 }
@@ -669,6 +718,7 @@ fn dragged(rect: &str, mut by: std::process::Command, files: &[String]) -> Strin
 
 #[cfg(target_os = "linux")]
 mod hands {
+    pub fn answer(_: u32, _: &str, _: &[&str]) -> Result<String, String> { Err("only on Windows".into()) }
     pub fn drag(files: &[String]) -> String {
         let mut by = std::process::Command::new("python3");
         by.arg("/home/codyc/.cache/geode-agents/voice-tmp/run/drag.py");
@@ -761,9 +811,56 @@ mod hands {
         }
     }
     pub fn drag(files: &[String]) -> String {
-        let mut by = std::process::Command::new(std::path::Path::new(&std::env::var_os("JAVA_HOME_17_X64").unwrap()).join("bin/java.exe"));
-        by.arg(r"C:\try\Drag.java");
+        let mut by;
+        if let Some(jar) = std::env::var_os("GEODE_TRY_DRAG") {
+            // With the Java that Geode has for the game: there may be no other.
+            let home = std::path::PathBuf::from(std::env::var_os("GEODE_HOME").unwrap()).join("java");
+            let mut look = vec![home];
+            let mut java = None;
+            while let Some(at) = look.pop() {
+                let one = at.join("bin/java.exe");
+                if one.exists() { java = Some(one); continue; }
+                look.extend(std::fs::read_dir(at).into_iter().flatten().flatten().map(|it| it.path()).filter(|it| it.is_dir()));
+            }
+            by = std::process::Command::new(java.expect("no Java"));
+            // The dots of the screen, also where Windows makes everything larger.
+            by.arg("-Dsun.java2d.uiScale=1").arg("-cp").arg(jar).arg("Drag");
+        } else {
+            by = std::process::Command::new(std::path::Path::new(&std::env::var_os("JAVA_HOME_17_X64").unwrap()).join("bin/java.exe"));
+            by.arg(r"C:\try\Drag.java");
+        }
         crate::dragged(&rect(), by, files)
+    }
+    /// Presses these in the window of that program, if it is the one in front.
+    pub fn answer(of: u32, title: &str, keys: &[&str]) -> Result<String, String> {
+        let from = std::time::Instant::now();
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let mut whose = 0;
+            let (front, name) = unsafe {
+                let front = GetForegroundWindow();
+                GetWindowThreadProcessId(front, &mut whose);
+                (front, all().into_iter().find(|(it, _)| *it == front).map(|it| it.1).unwrap_or_default())
+            };
+            if whose == of && name == title {
+                let after = from.elapsed();
+                // Long enough for somebody to see it.
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                for key in keys {
+                    if unsafe { GetForegroundWindow() } != front { return Err("it did not stay in front".into()); }
+                    let vk = match *key { "esc" => VK_ESCAPE, "enter" => VK_RETURN, "left" => VK_LEFT, _ => unreachable!() };
+                    unsafe { press(vk, true); }
+                    std::thread::sleep(std::time::Duration::from_millis(80));
+                    unsafe { press(vk, false); }
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                }
+                return Ok(format!("in front after {after:.1?}"));
+            }
+            if from.elapsed().as_secs() > 20 {
+                let is = all().iter().any(|(_, name)| name == title);
+                return Err(format!("{}, and in front is {name:?}", if is { "it is there" } else { "it is not there" }));
+            }
+        }
     }
     pub fn front() -> String {
         let it = window();
@@ -954,6 +1051,7 @@ mod hands {
             println!("{}", said.replace('\n', " "));
         }
     }
+    pub fn answer(_: u32, _: &str, _: &[&str]) -> Result<String, String> { Err("only on Windows".into()) }
     pub fn drag(files: &[String]) -> String {
         if let Some(said) = away(&format!("drag {}", files.join("|"))) { return said; }
         let home = std::env::var_os("JAVA_HOME_21_arm64").or_else(|| std::env::var_os("JAVA_HOME_21_X64")).unwrap();

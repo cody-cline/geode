@@ -144,10 +144,15 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
           key: voicekit-${{ hashFiles('src-tauri/Cargo.lock') }}
+      - run: mkdir ../dist && echo x > ../dist/index.html
+        shell: bash
+      - run: cargo test --release --test pick_try --no-run
       - run: cargo test --release --no-default-features --test game_try --test sandbox --no-run
       - shell: pwsh
         run: |
           Copy-Item -Recurse ..\.github\kit C:\kit
+          Copy-Item (Get-ChildItem target\release -Recurse -Filter pick_try-*.exe | Select-Object -First 1) C:\kit\geode-window.exe
+          Set-Content C:\kit\geode-window.exe.manifest '<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0"><dependency><dependentAssembly><assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/></dependentAssembly></dependency></assembly>'
           Copy-Item (Get-ChildItem target\release -Recurse -Filter sandbox-*.exe | Select-Object -First 1) C:\kit\sandbox-test.exe
           Copy-Item (Get-ChildItem target\release -Recurse -Filter game_try-*.exe | Select-Object -First 1) C:\kit\geode-test.exe
           Get-ChildItem C:\kit\*.cmd | ForEach-Object { Set-Content $_.FullName (Get-Content $_.FullName) }
@@ -158,6 +163,8 @@ jobs:
         continue-on-error: true
       - shell: pwsh
         timeout-minutes: 75
+        env:
+          GEODE_TEST_ONLY: ${{ contains(github.event.head_commit.message, '[only files]') && 'files' || '' }}
         run: ..\.github\try\kitrun.ps1
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
