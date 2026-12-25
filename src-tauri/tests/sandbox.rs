@@ -59,7 +59,7 @@ fn main() {
                 let went = std::net::UdpSocket::bind(("127.0.0.1", *port));
                 went.is_err_and(|why| why.raw_os_error() == Some(10013))
             };
-            let first = (49152..65535).find(kept).unwrap();
+            let first = (49152..65000u16).find(|port| (*port..*port + 50).all(|port| kept(&port))).unwrap_or_else(|| { println!("none kept"); std::process::exit(0) });
             println!("kept from {first}: {}", (first..65535).take_while(kept).count());
             while !(first - 60..first).contains(&next()) {}
             println!("ports from {}", next());
