@@ -118,6 +118,7 @@ jobs:
           if ('${{ matrix.how }}' -ne 'slow-waits') { $env:GEODE_TRY_NO_WAIT = '1' }
           cargo test --no-default-features --test block_try --no-run
           $exe = (Get-ChildItem target\debug -Recurse -Filter 'block_try-*.exe' | Sort-Object LastWriteTime | Select-Object -Last 1).FullName
+          Copy-Item $exe (Join-Path (Split-Path $exe) 'javalike.exe')
           "#### ${{ matrix.how }}"
           & $exe race $(if ('${{ matrix.how }}' -eq 'as-it-was') { 60 } else { 6 }) 2>&1
           "#### end"
