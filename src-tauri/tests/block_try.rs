@@ -85,7 +85,7 @@ fn said(to: std::net::SocketAddr) -> String {
 #[cfg(windows)]
 fn matrix() {
     use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
-    let wait = std::time::Duration::from_millis(1500);
+    let wait = std::time::Duration::from_millis(700);
     for (on, tos) in [
         ("0.0.0.0", &["127.0.0.1", "127.0.0.2", "127.1.99.221"][..]),
         ("127.0.0.1", &["127.0.0.1"]),
@@ -106,8 +106,15 @@ fn matrix() {
                 there.set_read_timeout(Some(wait))?;
                 there.recv_from(&mut [0; 9])
             });
+            let again = (0..3).map(|_| {
+                let went = TcpListener::bind(SocketAddr::new(on.parse().unwrap(), 0)).and_then(|listener| {
+                    TcpStream::connect_timeout(&SocketAddr::new(to, listener.local_addr()?.port()), wait)
+                });
+                if went.is_ok() { "+" } else { "-" }
+            });
+            let again: String = again.collect();
             let how = |went: Result<(), std::io::Error>| went.map_or_else(|why| format!("NO {:?}", why.kind()), |()| "ok".into());
-            line += &format!(" | {to}: tcp {} udp {}", how(tcp.map(drop)), how(udp.map(drop)));
+            line += &format!(" | {to}: tcp {} {again} udp {}", how(tcp.map(drop)), how(udp.map(drop)));
         }
         println!("{line}");
     }
