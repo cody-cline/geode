@@ -20,6 +20,19 @@ fn main() {
             }
             return;
         }
+        Some("at once") => {
+            use std::io::Read;
+            let from = std::time::Instant::now();
+            let port: u16 = args[1].parse().unwrap();
+            let through: u16 = std::env::var("GEODE_LOCALHOST").unwrap().parse().unwrap();
+            let to = (std::net::Ipv4Addr::new(127, 1, (port >> 8) as u8, port as u8), through);
+            let mut said = String::new();
+            for _ in 0..2 {
+                let went = std::net::TcpStream::connect(to).and_then(|mut stream| stream.read_to_string(&mut said));
+                print!("{} after {} ms, ", went.map_or_else(|why| format!("NO {:?}", why.kind()), |_| "ok".into()), from.elapsed().as_millis());
+            }
+            return println!();
+        }
         Some("join") => {
             let port: u16 = args[1].parse().unwrap();
             let through: u16 = std::env::var("GEODE_LOCALHOST").unwrap().parse().unwrap();
@@ -36,6 +49,22 @@ fn main() {
         if plays { reach.plays() } else { reach }
     };
     let _: PathBuf = java.clone();
+    if let Some(times) = args.first().filter(|one| one.as_str() == "race").map(|_| args[1].parse::<u32>().unwrap()) {
+        let outside = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = outside.local_addr().unwrap().port();
+        std::thread::spawn(move || for one in outside.incoming().flatten() {
+            use std::io::Write;
+            let _ = (&one).write_all(b"served");
+        });
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            for _ in 0..times {
+                let from = std::time::Instant::now();
+                let out = sandbox::command(&geode, &reach(true)).args(["at once", &port.to_string()]).output().await.unwrap();
+                println!("{}all of it {} ms {}", String::from_utf8_lossy(&out.stdout).replace('\n', ""), from.elapsed().as_millis(), String::from_utf8_lossy(&out.stderr));
+            }
+        });
+        return;
+    }
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         for (name, program) in [("geode", &geode), ("java", &java)] {
             let out = std::process::Command::new(program).arg("matrix").output().unwrap();
