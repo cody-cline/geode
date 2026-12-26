@@ -608,7 +608,17 @@ saved its world and stopped. Paper warns there that it cannot look up the
 processor and the page file, which is the sandbox and harms nothing. The app's
 own window with a sandboxed server behind it has not been tried.
 
-That is one launch and one server, on one machine, by one person, and it is the
+On 25 December it ran Minecraft in the game's sandbox for 28 minutes, with
+nobody at it, no administrator and a test program in place of the app: 26.4.1,
+1.21.1 with Fabric and voice chat, and 1.12.2 with Forge. The mouse, sound,
+screenshots, links in chat, two players hearing each other, a file for a mod and
+a server joined from another computer all worked, as many frames a second as
+without it. No controller was there and nobody has played for long in it. A
+check of the sandbox itself hung: Windows 11 never answers a connection that is
+begun before the other side listens, and the Windows Servers GitHub has do.
+Ask its `windows-11-arm` runner about anything that could differ like that.
+
+That is one launch, one server and one test, on one machine, and it is the
 whole of what anybody has done on Windows — keep saying so. macOS has still never been run at
 all. Both code paths compile and the whole check suite passes on all three — it
 first did on 30 October, nine days after CI was added — but a suite passing is
