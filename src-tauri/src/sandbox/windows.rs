@@ -589,11 +589,11 @@ fn way_out(order: &Order, container: PSID, job: &OwnedHandle) -> Result<u16> {
     let inside = listener.local_addr()?;
     hand_over(order, container, job, WAY_OUT, &listener.into(), port)?;
     let job = job.try_clone()?;
-    // What connects before that program listens gets no answer, not even once it
-    // does. Windows decides then whether the two belong together.
+    // On Windows 11 a connection that is begun before that program listens gets
+    // no answer, not even once it does.
     let open = (Talk::Connections, At::Everywhere, port);
     let from = Instant::now();
-    while option_env!("GEODE_TRY_NO_WAIT").is_none() && !listening(&job).contains(&open) && from.elapsed() < Duration::from_secs(10) {
+    while !listening(&job).contains(&open) && from.elapsed() < Duration::from_secs(10) {
         std::thread::sleep(Duration::from_millis(5));
     }
     std::thread::spawn(move || {
@@ -632,8 +632,6 @@ const WHERE: u8 = 3;
 fn way_out_inside(args: impl Iterator<Item = OsString>) -> ! {
     let (waiting, port) = handed(args);
     let waiting = TcpListener::from(waiting);
-    // TEMPORARY
-    std::thread::sleep(Duration::from_millis(option_env!("GEODE_TRY_SLOW").map_or(0, |ms| ms.parse().unwrap())));
     let games = TcpListener::bind(("0.0.0.0", port));
     for mut game in games.iter().flat_map(TcpListener::incoming).flatten() {
         let Ok(SocketAddr::V4(asked)) = game.local_addr() else { continue };

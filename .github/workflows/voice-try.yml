@@ -170,6 +170,47 @@ jobs:
           foreach ($p in 'TCP', 'UDP') { New-NetFirewallRule -DisplayName try -Direction Inbound -Program C:\probe\blocked\sandbox-test.exe -Protocol $p -Action Block -Profile Private, Public | Out-Null }
           powershell -NoProfile -ExecutionPolicy Bypass -File C:\probe\probe.ps1 -Blocked C:\probe\blocked\sandbox-test.exe
           exit 0
+  eleven:
+    if: contains(github.event.head_commit.message, '[eleven]')
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            src-tauri/target
+          key: voicetry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: voicetry-${{ runner.os }}-${{ runner.arch }}-
+      - shell: pwsh
+        run: |
+          mkdir C:\eleven | Out-Null
+          cargo test --no-default-features --test sandbox --no-run
+          Copy-Item (Get-ChildItem target\debug -Recurse -Filter 'sandbox-*.exe' | Sort-Object LastWriteTime | Select-Object -Last 1).FullName C:\eleven\sandbox-test.exe
+          Get-FileHash C:\eleven\*; (Get-Item C:\eleven\sandbox-test.exe).Length
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: eleven, path: C:\eleven, retention-days: 5 }
+  elevenrun:
+    needs: eleven
+    strategy: { fail-fast: false, matrix: { on: [windows-2022, windows-2025, windows-11-arm] } }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 30
+    defaults: { run: { working-directory: 'C:\' } }
+    steps:
+      - run: gh run download ${{ github.run_id }} -R ${{ github.repository }} -n eleven -D C:\eleven
+        shell: pwsh
+        env: { GH_TOKEN: '${{ github.token }}' }
+      - shell: pwsh
+        run: |
+          Set-NetFirewallProfile -All -Enabled True -DefaultInboundAction Block -NotifyOnListen True
+          $env:GEODE_TEST_SERVER_PORT = '25590'; $env:CI = $null; Remove-Item env:JAVA_HOME_21_X64 -ErrorAction SilentlyContinue
+          foreach ($i in 1..4) { "#### run $i, $(Get-Date -Format HH:mm:ss)"; C:\eleven\sandbox-test.exe 2>&1; "ended $LASTEXITCODE" }
+          exit 0
   wgi:
     if: contains(github.event.head_commit.message, '[wgi]')
     strategy: { fail-fast: false, matrix: { on: [windows-2022, windows-2025] } }
