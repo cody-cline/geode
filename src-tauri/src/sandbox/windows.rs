@@ -45,6 +45,7 @@ use std::os::windows::io::{
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
@@ -588,6 +589,13 @@ fn way_out(order: &Order, container: PSID, job: &OwnedHandle) -> Result<u16> {
     let inside = listener.local_addr()?;
     hand_over(order, container, job, WAY_OUT, &listener.into(), port)?;
     let job = job.try_clone()?;
+    // On Windows 11 a connection that is begun before that program listens gets
+    // no answer, not even once it does.
+    let open = (Talk::Connections, At::Everywhere, port);
+    let from = Instant::now();
+    while !listening(&job).contains(&open) && from.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     std::thread::spawn(move || {
         while let Ok(mut waiting) = TcpStream::connect(inside) {
             let mut asked = [0; 3];
