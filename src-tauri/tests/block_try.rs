@@ -21,15 +21,15 @@ fn main() {
             return;
         }
         Some("at once") => {
-            use std::io::Read;
             let from = std::time::Instant::now();
             let port: u16 = args[1].parse().unwrap();
             let through: u16 = std::env::var("GEODE_LOCALHOST").unwrap().parse().unwrap();
-            let to = (std::net::Ipv4Addr::new(127, 1, (port >> 8) as u8, port as u8), through);
-            let mut said = String::new();
-            for _ in 0..2 {
-                let went = std::net::TcpStream::connect(to).and_then(|mut stream| stream.read_to_string(&mut said));
-                print!("{} after {} ms, ", went.map_or_else(|why| format!("NO {:?}", why.kind()), |_| "ok".into()), from.elapsed().as_millis());
+            let to = (std::net::Ipv4Addr::new(127, 1, (port >> 8) as u8, port as u8), through).into();
+            // At once, at once again, and when everything has long been there.
+            for after in [0, 0, 1500] {
+                std::thread::sleep(Duration::from_millis(after));
+                let began = from.elapsed().as_millis();
+                print!("{began}: {} at {}, ", said(to), from.elapsed().as_millis());
             }
             return println!();
         }
@@ -41,7 +41,7 @@ fn main() {
         _ => {}
     }
     let geode = std::env::current_exe().unwrap();
-    let java = geode.with_file_name("javalike.exe");
+    let java = if args.first().is_some_and(|one| one == "race") { geode.clone() } else { geode.with_file_name("javalike.exe") };
     let root = std::env::temp_dir().join(format!("block try {}", std::process::id()));
     std::fs::create_dir_all(root.join("own")).unwrap();
     let reach = |plays: bool| {
@@ -58,10 +58,11 @@ fn main() {
         });
         tokio::runtime::Runtime::new().unwrap().block_on(async {
             for _ in 0..times {
-                let from = std::time::Instant::now();
                 let out = sandbox::command(&geode, &reach(true)).args(["at once", &port.to_string()]).output().await.unwrap();
-                println!("{}all of it {} ms {}", String::from_utf8_lossy(&out.stdout).replace('\n', ""), from.elapsed().as_millis(), String::from_utf8_lossy(&out.stderr));
+                println!("  {}{}", String::from_utf8_lossy(&out.stdout).trim(), String::from_utf8_lossy(&out.stderr));
             }
+            let out = sandbox::command(&geode, &reach(true)).arg("matrix").output().await.unwrap();
+            print!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         });
         return;
     }
