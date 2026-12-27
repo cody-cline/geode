@@ -616,7 +616,8 @@ a server joined from another computer all worked, as many frames a second as
 without it. No controller was there and nobody has played for long in it. A
 check of the sandbox itself hung: Windows 11 never answers a connection that is
 begun before the other side listens, and the Windows Servers GitHub has do.
-Ask its `windows-11-arm` runner about anything that could differ like that.
+Since that was fixed, the check has passed on the laptop three times out of three.
+Ask GitHub's `windows-11-arm` runner about anything that could differ like that.
 
 That is one launch, one server and one test, on one machine, and it is the
 whole of what anybody has done on Windows — keep saying so. macOS has still never been run at
