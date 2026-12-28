@@ -281,6 +281,11 @@ impl Sided {
 /// 3. What the jar declares, because that is what the loader enforces.
 /// 4. The listing, which is an author's tick-box and the only word there is
 ///    for a jar that says nothing — most of NeoForge, and all of CurseForge.
+///    It is not believed when it says the server alone. Create is listed as
+///    optional for players and Corpse x Curios as not for them at all, and
+///    nobody joins a server that has either without having it too: a mod that
+///    is on for nothing costs a player a little memory, and one that is off by
+///    mistake costs them the server.
 ///
 /// Nothing said anywhere is both sides, never a guess at one: a wrong guess
 /// leaves a server missing a mod, or a player without one. It comes back as
@@ -301,7 +306,7 @@ pub fn side_of(
         // A jar declaring both sides says nothing the listing cannot sharpen,
         // so a one-sided listing is read before it and a both-sided one after.
         (_, _, Some(side @ (Side::Client | Side::Server)), _) => (side, Jar),
-        (_, _, _, Some(side @ (Side::Client | Side::Server))) => (side, Listing),
+        (_, _, _, Some(Side::Client)) => (Side::Client, Listing),
         (_, _, Some(Side::Both), _) => (Side::Both, Jar),
         (_, _, _, Some(Side::Both)) => (Side::Both, Listing),
         _ => (Side::Both, Nobody),
@@ -1532,7 +1537,9 @@ mod tests {
                 Side::Client,
                 Listing,
             ),
-            (Mod, None, None, Some(Side::Server), Side::Server, Listing),
+            // Never on a listing's word: see Create, in `side_of`.
+            (Mod, None, None, Some(Side::Server), Side::Both, Nobody),
+            (Mod, None, Some(Side::Both), Some(Side::Server), Side::Both, Jar),
             (Mod, None, Some(Side::Both), None, Side::Both, Jar),
             (Mod, None, None, Some(Side::Both), Side::Both, Listing),
             (Mod, None, None, None, Side::Both, Nobody),

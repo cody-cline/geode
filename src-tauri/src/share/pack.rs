@@ -7591,9 +7591,10 @@ mod tests {
     }
 
     /// Whatever carries a mod only the server needs, the manifest says so: a
-    /// jar that declares it and goes as bytes, and a jar that declares nothing
-    /// useful but is listed that way and goes through the index. The preview's
-    /// count of them is the same number.
+    /// jar that declares it and goes as bytes, and one the admin said it of
+    /// that goes through the index. The preview's count of them is the same
+    /// number. A mod that is only *listed* that way is one players get and
+    /// have on, because Create is listed that way.
     #[tokio::test]
     async fn a_server_pack_marks_what_only_the_server_needs() {
         let (scratch, mut server) = server_fixture("server-notes", false).await;
@@ -7607,8 +7608,16 @@ mod tests {
         .unwrap();
         server.content.push(ContentRecord {
             project_id: "listed-srv".into(),
-            side: Some(Side::Server),
+            chosen_side: Some(Side::Server),
             ..record("modrinth", "listed-srv.jar", ContentKind::Mod)
+        });
+        tokio::fs::write(run.join("mods/create.jar"), fabric_jar("create", "*"))
+            .await
+            .unwrap();
+        server.content.push(ContentRecord {
+            project_id: "create".into(),
+            side: Some(Side::Server),
+            ..record("modrinth", "create.jar", ContentKind::Mod)
         });
 
         let dest = paths.root.join("server.geodepack");
@@ -7629,6 +7638,7 @@ mod tests {
             manifest.note("mods/listed-srv.jar").and_then(|n| n.side),
             Some(Side::Server)
         );
+        assert_eq!(manifest.note("mods/create.jar").and_then(|n| n.side), None);
 
         let index: crate::instance::modpack::MrIndex =
             serde_json::from_slice(&read_entry(&dest, "modrinth.index.json")).unwrap();
