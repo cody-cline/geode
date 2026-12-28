@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { ArrowDownToLine, Check, Copy, Search, Terminal, Trash2 } from "lucide-react";
 
@@ -9,7 +9,7 @@ import { api } from "../../lib/api";
 import { rovingKey } from "../../lib/rovingFocus";
 import { actionHint } from "../../lib/shortcuts";
 import { useActionShortcut } from "../../lib/useActionShortcut";
-import { useStore } from "../../lib/store";
+import { lineKey, useStore } from "../../lib/store";
 import type { LogEntry } from "../../lib/types";
 
 import styles from "./LogsTab.module.css";
@@ -280,13 +280,7 @@ export default function LogsTab({
             </p>
           </div>
         ) : (
-          entries.map((entry, i) => (
-            <div key={i} className={clsx(styles.line, styles[levelClass(entry.level)])}>
-              <span className={styles.level}>{shortLevel(entry.level)}</span>
-              {entry.thread && <span className={styles.thread}>{entry.thread}</span>}
-              <span className={styles.message}>{entry.message}</span>
-            </div>
-          ))
+          entries.map((entry) => <LogLine key={lineKey(entry)} entry={entry} />)
         )}
       </div>
       </div>
@@ -294,6 +288,16 @@ export default function LogsTab({
     </div>
   );
 }
+
+const LogLine = memo(function LogLine({ entry }: { entry: LogEntry }) {
+  return (
+    <div className={clsx(styles.line, styles[levelClass(entry.level)])}>
+      <span className={styles.level}>{shortLevel(entry.level)}</span>
+      {entry.thread && <span className={styles.thread}>{entry.thread}</span>}
+      <span className={styles.message}>{entry.message}</span>
+    </div>
+  );
+});
 
 function matchesLevel(entry: LogEntry, level: Level): boolean {
   const actual = entry.level.toUpperCase();

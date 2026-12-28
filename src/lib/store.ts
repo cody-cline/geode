@@ -114,6 +114,53 @@ export interface OfflinePlayRequest {
  *  lines and unbounded retention is how a launcher ends up using a gigabyte. */
 const MAX_LOG_LINES = 3000;
 
+/**
+ * Hand on what arrives a line at a time ten times a second.
+ *
+ * A modded server prints thousands of lines as it starts, and as many again in
+ * the stack traces of a crash. Each used to be a change of the store by itself,
+ * so each drew the whole screen again, and the window stood still until the
+ * server had finished talking.
+ */
+function batched<T>(take: (lines: T[]) => void): (line: T) => void {
+  let waiting: T[] = [];
+  return (line) => {
+    if (waiting.push(line) > 1) return;
+    setTimeout(() => {
+      const lines = waiting;
+      waiting = [];
+      take(lines);
+    }, 100);
+  };
+}
+
+/** A batch added to the lines of whatever each one is about. */
+function withLines<T>(
+  logs: Record<string, T[]>,
+  lines: T[],
+  about: (line: T) => string,
+): Record<string, T[]> {
+  const next = { ...logs };
+  for (const id of new Set(lines.map(about))) {
+    const more = lines.filter((line) => about(line) === id);
+    next[id] = [...(next[id] ?? []), ...more].slice(-MAX_LOG_LINES);
+  }
+  return next;
+}
+
+/**
+ * A key for a console line that is the line's own. Its place in the list is
+ * not: once the list is full every line moves up by one with each that arrives,
+ * and all of them would be drawn again.
+ */
+const lineKeys = new WeakMap<object, number>();
+let lastLineKey = 0;
+export function lineKey(line: object): number {
+  const key = lineKeys.get(line) ?? ++lastLineKey;
+  lineKeys.set(line, key);
+  return key;
+}
+
 /** Two routes that would render the same screen. */
 function sameRoute(a: Route, b: Route): boolean {
   if (a.view !== b.view) return false;
@@ -541,29 +588,17 @@ export const useStore = create<State>((set, get) => ({
       });
     });
 
-    await listen<LogEntry>("geode://log", ({ payload }) => {
-      set((s) => {
-        const existing = s.logs[payload.instanceId] ?? [];
-        const next =
-          existing.length >= MAX_LOG_LINES
-            ? [...existing.slice(existing.length - MAX_LOG_LINES + 1), payload]
-            : [...existing, payload];
-        return { logs: { ...s.logs, [payload.instanceId]: next } };
-      });
-    });
+    const addLog = batched<LogEntry>((lines) =>
+      set((s) => ({ logs: withLines(s.logs, lines, (l) => l.instanceId) })),
+    );
+    await listen<LogEntry>("geode://log", ({ payload }) => addLog(payload));
 
     // A server's console is plain text on two streams, unlike the game's
     // structured log, so it is kept as lines and rendered as a terminal.
-    await listen<ServerLine>("geode://server-log", ({ payload }) => {
-      set((s) => {
-        const existing = s.serverLogs[payload.serverId] ?? [];
-        const next =
-          existing.length >= MAX_LOG_LINES
-            ? [...existing.slice(existing.length - MAX_LOG_LINES + 1), payload]
-            : [...existing, payload];
-        return { serverLogs: { ...s.serverLogs, [payload.serverId]: next } };
-      });
-    });
+    const addServerLine = batched<ServerLine>((lines) =>
+      set((s) => ({ serverLogs: withLines(s.serverLogs, lines, (l) => l.serverId) })),
+    );
+    await listen<ServerLine>("geode://server-log", ({ payload }) => addServerLine(payload));
 
     await listen<ServerExit>("geode://server-exit", ({ payload }) => {
       get().refreshServers();

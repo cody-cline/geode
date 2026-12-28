@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -59,7 +60,7 @@ import { fileSize, hashHue, relativeTime } from "../lib/format";
 import { RESTORING_SAYS, serverRestoring } from "../lib/held";
 import { hasLog4Shell } from "../lib/mcversion";
 import { rovingKey } from "../lib/rovingFocus";
-import { useStore } from "../lib/store";
+import { lineKey, useStore } from "../lib/store";
 import type {
   BackupInfo,
   CommandNode,
@@ -140,7 +141,7 @@ function commonPrefix(items: string[]): string {
  * it twice on every line is what makes a console unreadable. The red stays as
  * the second channel rather than the only one.
  */
-function ConsoleLine({ entry }: { entry: ServerLine }) {
+const ConsoleLine = memo(function ConsoleLine({ entry }: { entry: ServerLine }) {
   const parsed = parseLine(entry);
   return (
     <div className={clsx(styles.line, styles[parsed.level])}>
@@ -170,7 +171,7 @@ function ConsoleLine({ entry }: { entry: ServerLine }) {
       )}
     </div>
   );
-}
+});
 
 export default function ServerView({ id }: { id: string }) {
   const servers = useStore((s) => s.servers);
@@ -178,10 +179,12 @@ export default function ServerView({ id }: { id: string }) {
   const toast = useStore((s) => s.toast);
   const reportError = useStore((s) => s.reportError);
   const refreshServers = useStore((s) => s.refreshServers);
-  const lines = useStore((s) => s.serverLogs[id]);
   const clearServerLog = useStore((s) => s.clearServerLog);
 
   const [active, setActive] = useState<TabId>(() => lastTab.get(id) ?? "console");
+  // Only for the tab that shows them, or a server that is starting would have
+  // every other tab drawn again with each thing it says.
+  const lines = useStore((s) => (active === "console" ? s.serverLogs[id] : undefined));
   // Written here rather than at the four places that set the tab, so a fifth
   // one cannot forget to.
   useEffect(() => {
@@ -731,7 +734,7 @@ export default function ServerView({ id }: { id: string }) {
                   : "Nothing yet. Start the server and its console appears here."}
               </p>
             ) : (
-              shown.map((entry, i) => <ConsoleLine key={i} entry={entry} />)
+              shown.map((entry) => <ConsoleLine key={lineKey(entry)} entry={entry} />)
             )}
           </div>
 
