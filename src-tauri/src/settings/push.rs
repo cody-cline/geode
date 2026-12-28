@@ -395,6 +395,7 @@ mod tests {
             listing: None,
             shared: true,
             forbidden: Vec::new(),
+            player_memory_mb: None,
         };
         crate::server::share::save(&paths, &server.id, &share)
             .await

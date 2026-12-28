@@ -819,13 +819,17 @@ connects straight to the admin's machine. Nothing sits in the middle.
   leave two rows for one server, and nothing here ever takes a row away, so
   ours is left at an address that no longer answers for the player to keep or
   delete.
-- Importing also sets `quick_play_server`, and the launch now emits
-  `--quickPlayMultiplayer` only when the version's own manifest declares the
-  `is_quick_play_multiplayer` feature — 1.20 does, 1.19.4 does not, and 1.12.2
-  has no `arguments` object at all. Before this the flag was pushed on
-  unconditionally, which handed older versions an argument they had never heard
-  of. Pre-1.20 gets no flag and no substitute: the row in the list is the
-  answer there, and it works on every version.
+- Importing does **not** make Play open straight into the server. It did up to
+  0.1.2, and the owner did not want it: going straight in is the player's to
+  choose, as *Join a server on launch* in the instance's Settings. The launch
+  emits it only where the version's own manifest declares the
+  `is_quick_play_multiplayer` feature — 1.20 does, 1.19.4 does not.
+- The admin can say how much **memory** the pack needs (*Memory for players* on
+  the Share tab). It travels in the server's description only, so it reaches a
+  player on their next Play with nothing downloaded. It is a default, worked
+  out in `Instance::memory_mb`: what the player chose for the instance wins,
+  it never gives less than their own setting for every instance, and their
+  Geode holds it to half of their computer.
 - What stops the game and what does not. An update the server says is due has
   to finish: a client that does not match its server cannot join it, so a
   download or an import that fails or is cancelled stops the launch, and the
@@ -1385,7 +1389,10 @@ carrying a `SideSource`. In order:
 4. Modrinth's listing, captured when the mod was installed and kept on its
    record as `side`. `Project::listed_side` reads the two tick-boxes: server
    unsupported is client; client unsupported, or client optional with server
-   required, is server; any other stated pair is both. CurseForge states
+   required, is server; any other stated pair is both. A listing that says
+   *server* is not believed, and counts as nobody having said: Create, Almost
+   Unified and Corpse x Curios are all listed that way, and a player without
+   them cannot join. Only the jar or the admin can say that. CurseForge states
    nothing, so its projects have no listed side. (SpigotMC's projects are
    listed as server software by Geode itself, which only a plugin ever is.)
 

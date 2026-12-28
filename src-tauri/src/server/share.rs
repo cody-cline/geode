@@ -81,6 +81,10 @@ pub struct ServerShare {
     /// server minutes ago cannot undo an address the admin corrected since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listing: Option<crate::share::manifest::Listing>,
+    /// How much memory a player's game gets when they have not chosen for
+    /// themselves. `None` leaves it to each player's own Geode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player_memory_mb: Option<u32>,
     /// Mods this server does not allow its players to run, with the admin's
     /// reason for each. Empty unless they have said.
     ///
@@ -332,6 +336,7 @@ pub async fn start(paths: &Paths, id: &str) -> Result<ServerShare> {
                 listing: None,
                 forbidden: Vec::new(),
                 shared: true,
+                player_memory_mb: None,
             };
             save(paths, id, &share).await?;
             Ok(share)
@@ -504,6 +509,7 @@ mod tests {
             listing: None,
             shared: true,
             forbidden: Vec::new(),
+            player_memory_mb: None,
         };
         save(&paths, "survival", &share).await.unwrap();
         assert_eq!(load(&paths, "survival").await.unwrap(), Some(share.clone()));
@@ -556,6 +562,7 @@ mod tests {
             listing: None,
             forbidden: Vec::new(),
             shared: true,
+            player_memory_mb: None,
         };
         share.settings.choose("config", Policy::ShipOnce);
         save(&paths, "survival", &share).await.unwrap();
@@ -586,6 +593,7 @@ mod tests {
             listing: None,
             forbidden: Vec::new(),
             shared: true,
+            player_memory_mb: None,
         };
 
         // Opting in says nothing about behaviour, so what answers is the one
@@ -792,6 +800,7 @@ mod tests {
             listing: None,
             shared: true,
             forbidden: Vec::new(),
+            player_memory_mb: None,
         };
         save(&paths, &server.id, &leaked).await.unwrap();
 
@@ -805,6 +814,7 @@ mod tests {
             listing: None,
             shared: true,
             forbidden: Vec::new(),
+            player_memory_mb: None,
         };
         save(&paths, &server.id, &replaced).await.unwrap();
 
@@ -920,6 +930,7 @@ mod tests {
             listing: None,
             shared: true,
             forbidden: Vec::new(),
+            player_memory_mb: None,
         };
         save(&paths, "nowhere", &share).await.unwrap_err();
         start(&paths, "nowhere").await.unwrap_err();
@@ -945,6 +956,7 @@ mod tests {
             listing: None,
             shared: true,
             forbidden: Vec::new(),
+            player_memory_mb: None,
         };
         let a = ServerShare {
             code: Code::generate(),
@@ -954,6 +966,7 @@ mod tests {
             listing: None,
             shared: true,
             forbidden: Vec::new(),
+            player_memory_mb: None,
         };
         save(&paths, "b-shared", &b).await.unwrap();
         save(&paths, "a-shared", &a).await.unwrap();

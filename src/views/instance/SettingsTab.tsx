@@ -136,6 +136,10 @@ export default function SettingsTab({ instance }: { instance: Instance }) {
   /** The "where else could this run?" dialog, open or not. */
   const [asking, setAsking] = useState(false);
   const [systemMemory, setSystemMemory] = useState<number | null>(null);
+  // What the game gets while the box is empty, as `Instance::memory_mb` works
+  // it out: the server's amount when it is more than this player's own.
+  const inherited = Math.max(config?.memoryMb ?? 4096, instance.joinedMemoryMb ?? 0);
+  const fromServer = config != null && inherited > config.memoryMb;
   /**
    * What the last update from this instance's server changed in its settings
    * files. `undefined` while it is being read, `null` when no update has
@@ -546,7 +550,9 @@ export default function SettingsTab({ instance }: { instance: Instance }) {
                     never chosen and may not be using. */}
                 {overrides.memoryMb == null &&
                   config &&
-                  ` — using the global ${config.memoryMb} MB`}
+                  (fromServer
+                    ? ` — using the server's ${inherited} MB`
+                    : ` — using the global ${config.memoryMb} MB`)}
               </span>
             </label>
             <div className={styles.memoryRow}>
@@ -556,7 +562,7 @@ export default function SettingsTab({ instance }: { instance: Instance }) {
                 min={1024}
                 max={systemMemory ?? 16384}
                 step={512}
-                value={overrides.memoryMb ?? config?.memoryMb ?? 4096}
+                value={overrides.memoryMb ?? inherited}
                 onChange={(e) => set("memoryMb", Number(e.target.value))}
                 className={styles.slider}
               />
@@ -564,7 +570,7 @@ export default function SettingsTab({ instance }: { instance: Instance }) {
                 className={`input ${styles.memoryNumber}`}
                 type="number"
                 value={overrides.memoryMb ?? ""}
-                placeholder={String(config?.memoryMb ?? 4096)}
+                placeholder={String(inherited)}
                 onChange={(e) => set("memoryMb", numberOrNull(e.target.value))}
               />
               <span className={styles.unit}>MB</span>

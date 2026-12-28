@@ -235,6 +235,7 @@ async fn share_a_server(paths: &Paths, code: &Code, filler_mb: usize) -> Server 
             listing: None,
             forbidden: Vec::new(),
             shared: true,
+            player_memory_mb: None,
         },
     )
     .await

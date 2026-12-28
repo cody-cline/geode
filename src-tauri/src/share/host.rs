@@ -310,6 +310,13 @@ pub struct PackInfo {
     /// than this, and from an admin who has not set one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listing: Option<super::manifest::Listing>,
+    /// How much memory the admin says this pack needs. Read on every Play and
+    /// left out of `revision`, as the listing is: changing it is no reason to
+    /// download a pack again. Only a default — see [`Instance::memory_mb`].
+    ///
+    /// [`Instance::memory_mb`]: crate::instance::Instance::memory_mb
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_mb: Option<u32>,
 }
 
 /// Be the pack host, and nothing else, if that is what this process was started
@@ -1205,6 +1212,7 @@ pub(super) mod tests {
                 listing: None,
                 shared: true,
                 forbidden: Vec::new(),
+                player_memory_mb: None,
             },
         )
         .await
@@ -1506,6 +1514,7 @@ pub(super) mod tests {
             listing: None,
             shared: true,
             forbidden: Vec::new(),
+            player_memory_mb: None,
         }
     }
 
@@ -2075,6 +2084,7 @@ pub(super) mod tests {
             revision: "r".into(),
             server_id: "survival".into(),
             listing: None,
+            memory_mb: None,
         }
     }
 
@@ -2506,6 +2516,7 @@ pub(super) mod tests {
             listing: None,
             shared: true,
             forbidden: Vec::new(),
+            player_memory_mb: None,
         };
         crate::server::share::save(&scratch.paths, &server.id, &replaced)
             .await

@@ -246,6 +246,7 @@ fn a_share(code: &Code) -> ServerShare {
         listing: None,
         forbidden: Vec::new(),
         shared: true,
+        player_memory_mb: None,
     }
 }
 

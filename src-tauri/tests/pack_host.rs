@@ -58,6 +58,7 @@ async fn a_home(tag: &str) -> (Scratch, Code) {
         listing: None,
         forbidden: Vec::new(),
         shared: true,
+        player_memory_mb: None,
     };
     geode_lib::server::share::save(paths, "survival", &share).await.unwrap();
     for secret in [paths.accounts_file(), paths.config_file(), paths.hosts_file()] {

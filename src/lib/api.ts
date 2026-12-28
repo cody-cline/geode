@@ -871,6 +871,9 @@ export const api = {
   /** How this server appears in players' multiplayer lists. An empty name means the server's own. */
   setServerListing: (id: string, name: string, address: string) =>
     invoke<ServerShareView>("set_server_listing", { id, name, address }),
+  /** The memory a player's game gets when they have not chosen for themselves; null leaves it to them. */
+  setServerPlayerMemory: (id: string, memoryMb: number | null) =>
+    invoke<ServerShareView>("set_server_player_memory", { id, memoryMb }),
   /** The mods this server does not allow: the whole list, replacing what was there. Client-side only — a rule, not a wall. */
   setServerForbidden: (id: string, forbidden: Forbidden[]) =>
     invoke<ServerShareView>("set_server_forbidden", { id, forbidden }),

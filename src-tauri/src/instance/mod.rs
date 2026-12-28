@@ -280,6 +280,10 @@ pub struct Instance {
     /// rewritten to the admin's.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub joined_listing_claimed: bool,
+    /// What the server this was joined from says its pack needs, already held
+    /// to what this computer can spare. See [`Instance::memory_mb`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joined_memory_mb: Option<u32>,
 }
 
 /// Where an instance came from, and enough of the source's identity to keep
@@ -415,6 +419,17 @@ impl PackSource {
 }
 
 impl Instance {
+    /// The memory this instance's game gets, given the player's setting for
+    /// every instance.
+    ///
+    /// What the player chose here wins. What the server asked for is only a
+    /// default, and only ever more than they would have had.
+    pub fn memory_mb(&self, everywhere: u32) -> u32 {
+        self.overrides
+            .memory_mb
+            .unwrap_or_else(|| everywhere.max(self.joined_memory_mb.unwrap_or(0)))
+    }
+
     pub fn new(name: String, mc_version: String, loader: Loader, loader_version: String) -> Self {
         Self {
             id: slugify(&name),
@@ -442,6 +457,7 @@ impl Instance {
             server_settings_off: false,
             joined_listing_address: None,
             joined_listing_claimed: false,
+            joined_memory_mb: None,
         }
     }
 

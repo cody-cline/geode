@@ -912,6 +912,7 @@ async fn the_pack_host(place: &Place) {
         listing: None,
         forbidden: Vec::new(),
         shared: true,
+        player_memory_mb: None,
     };
     server::share::save(&paths, &server.id, &share).await.unwrap();
 

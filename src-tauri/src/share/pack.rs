@@ -2838,6 +2838,9 @@ pub async fn server_pack_info(
         // it is the only carrier a `.geodepack` handed over as a file has —
         // and this is authority afterwards, because it is current.
         listing: listing_for(paths, &server.id).await?,
+        memory_mb: crate::server::share::load(paths, &server.id)
+            .await?
+            .and_then(|share| share.player_memory_mb),
     })
 }
 
@@ -5375,6 +5378,7 @@ mod tests {
                 listing: None,
                 shared: true,
                 forbidden: Vec::new(),
+                player_memory_mb: None,
             },
         )
         .await
@@ -6269,6 +6273,7 @@ mod tests {
                 server_id: "srv-info".into(),
                 // No listing set on this server, so none is described.
                 listing: None,
+                memory_mb: None,
             }
         );
         assert_eq!(info.revision.len(), 64, "{}", info.revision);
@@ -8102,6 +8107,7 @@ mod tests {
             listing: None,
             shared: true,
             forbidden: Vec::new(),
+            player_memory_mb: None,
         };
 
         let mut last = revision_of(&paths, &server).await;

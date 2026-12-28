@@ -163,6 +163,8 @@ export interface Instance {
   joinedListingAddress?: string | null;
   /** Whether that row is the player's own, claimed rather than written, so its name is left alone. */
   joinedListingClaimed?: boolean;
+  /** What its server says the pack needs, held to half of this computer's memory. A default: the player's own choice wins. */
+  joinedMemoryMb?: number | null;
   /** Added by the backend view layer. */
   running: boolean;
   /**
@@ -1183,6 +1185,8 @@ export interface ServerShareView {
   lastLinkAddress: string | null;
   /** Set by the admin; `null` means no row is written into anybody's list. */
   listing: Listing | null;
+  /** What a player's game gets when they have not chosen for themselves; `null` leaves it to them. */
+  playerMemoryMb: number | null;
   suggested: ListingSuggestion;
   /** The address packs come down, shown beside the game address so the two are not confused. */
   packAddress: string | null;

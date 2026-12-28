@@ -278,6 +278,7 @@ async fn share_a_server(
             listing,
             forbidden: Vec::new(),
             shared: true,
+            player_memory_mb: None,
         },
     )
     .await

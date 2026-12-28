@@ -1102,6 +1102,7 @@ mod tests {
             revision: String::new(),
             server_id: String::new(),
             listing: None,
+            memory_mb: None,
         }
     }
 

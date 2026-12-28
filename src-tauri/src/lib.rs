@@ -379,6 +379,7 @@ pub fn run() {
             commands::push_server_settings,
             commands::share_link_copied,
             commands::set_server_listing,
+            commands::set_server_player_memory,
             commands::set_server_forbidden,
             commands::rotate_server_share_code,
             commands::preview_join,

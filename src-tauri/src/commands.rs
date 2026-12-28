@@ -128,10 +128,14 @@ pub struct AppInfo {
 /// instead of an arbitrary one.
 #[tauri::command]
 pub async fn system_memory_mb() -> Result<u64> {
+    Ok(total_memory_mb())
+}
+
+fn total_memory_mb() -> u64 {
     use sysinfo::System;
     let mut system = System::new();
     system.refresh_memory();
-    Ok((system.total_memory() / (1024 * 1024)).max(2048))
+    (system.total_memory() / (1024 * 1024)).max(2048)
 }
 
 #[tauri::command]
@@ -4087,6 +4091,11 @@ async fn bring_up_to_date(
     // change, and the listing is deliberately left out of the revision so
     // that renaming a server does not re-download its pack for every player.
     let mut notices = reconcile_listing(state, inst, &info).await;
+    let memory = info.memory_mb.map(|mb| mb.min(half_of_the_memory()));
+    if memory != inst.joined_memory_mb {
+        inst.joined_memory_mb = memory;
+        save_joined_memory(&state.paths, &inst.id, memory).await?;
+    }
 
     // Why this instance is fetching, which is what a failure below costs it: a
     // revision it does not hold means it cannot join until it has the pack,
@@ -4274,6 +4283,20 @@ async fn reconcile_listing(
     // it, so there is nothing here a player would ever see.
     let _ = save_listing(&state.paths, inst).await;
     Vec::new()
+}
+
+/// The most memory a server may ask this computer to give its game. Past half
+/// the machine a game runs worse rather than better.
+fn half_of_the_memory() -> u32 {
+    (total_memory_mb() / 2) as u32
+}
+
+/// Record what the server says its pack needs, and nothing else, as
+/// [`save_listing`] does.
+async fn save_joined_memory(paths: &crate::paths::Paths, id: &str, mb: Option<u32>) -> Result<()> {
+    let mut inst = instance::load(paths, id).await?;
+    inst.joined_memory_mb = mb;
+    inst.save(paths).await
 }
 
 /// Record where this instance's row stands, and nothing else.
@@ -5002,6 +5025,9 @@ pub struct ServerShareView {
     /// How this server appears in its players' multiplayer list, once the
     /// admin has said. `None` means no row is written for anybody.
     pub listing: Option<share::manifest::Listing>,
+    /// How much memory a player's game gets when they have not chosen for
+    /// themselves. `None` leaves it to each player's own Geode.
+    pub player_memory_mb: Option<u32>,
     /// What to offer them before they have: the server's own name, and a game
     /// address worked out from what is already known — or nothing to put in
     /// that field, when it cannot be worked out.
@@ -5049,6 +5075,7 @@ async fn share_view(
         unsupported: share::pack::client_loader(server).err().map(|e| e.to_string()),
         last_link_address: crate::server::share::link_address(&state.paths, &server.id).await,
         listing: share.listing.clone(),
+        player_memory_mb: share.player_memory_mb,
         suggested: crate::server::share::suggest(&state.paths, server, reachable.as_ref()).await,
         pack_address: reachable.map(|address| address.display()),
         forbidden: share.forbidden.clone(),
@@ -5132,6 +5159,23 @@ pub async fn set_server_listing(
         }
         .checked()?,
     );
+    crate::server::share::save(&state.paths, &id, &share).await?;
+    Ok(share_view(&state, &server, &share).await)
+}
+
+/// Set how much memory this server's players start with, or `None` to leave it
+/// to each of them. Players hear on their next Play, with nothing downloaded.
+#[tauri::command]
+pub async fn set_server_player_memory(
+    state: State<'_, AppState>,
+    id: String,
+    memory_mb: Option<u32>,
+) -> Result<ServerShareView> {
+    let server = crate::server::load(&state.paths, &id).await?;
+    let mut share = crate::server::share::load(&state.paths, &id)
+        .await?
+        .ok_or_else(|| Error::msg("this server has not been shared yet — share it first"))?;
+    share.player_memory_mb = memory_mb;
     crate::server::share::save(&state.paths, &id, &share).await?;
     Ok(share_view(&state, &server, &share).await)
 }
@@ -6126,6 +6170,7 @@ mod tests {
             listing: None,
             forbidden: Vec::new(),
             shared: true,
+            player_memory_mb: None,
         };
         crate::server::share::save(paths, &server.id, &share).await.unwrap();
         (server, share)
@@ -7610,6 +7655,7 @@ mod tests {
             revision: "r1".into(),
             server_id: "survival".into(),
             listing,
+            memory_mb: None,
         }
     }
 
@@ -7793,6 +7839,8 @@ mod tests {
             address: address.into(),
         };
         share.listing = Some(listed("Survival Club", "play.example.com"));
+        // More than any computer this runs on has half of.
+        share.player_memory_mb = Some(u32::MAX);
         crate::server::share::save(&admin.paths, &server.id, &share).await.unwrap();
 
         let host = share::host::Host::start(admin.paths.clone(), 0, None).await.unwrap();
@@ -7833,10 +7881,18 @@ mod tests {
 
         // Recorded where the launch can read it back, not only onto the copy
         // the launch is holding.
-        assert_eq!(
-            instance::load(&paths, "stepping").await.unwrap().joined_listing_address.as_deref(),
-            Some("play.example.com")
-        );
+        let kept = instance::load(&paths, "stepping").await.unwrap();
+        assert_eq!(kept.joined_listing_address.as_deref(), Some("play.example.com"));
+
+        // The memory came the same way, held to what this computer can spare,
+        // and it is a default: never less than the player's own, and nothing
+        // once they have chosen for this instance.
+        assert_eq!(kept.joined_memory_mb, Some(half_of_the_memory()));
+        inst.joined_memory_mb = Some(8192);
+        assert_eq!(inst.memory_mb(4096), 8192);
+        assert_eq!(inst.memory_mb(10240), 10240);
+        inst.overrides.memory_mb = Some(3072);
+        assert_eq!(inst.memory_mb(4096), 3072);
 
         // And renaming or moving the server leaves the revision where it is,
         // so none of this ever costs a player a download.

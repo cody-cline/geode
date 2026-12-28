@@ -147,6 +147,7 @@ export default function ShareTab({ server }: { server: Server }) {
     | "share"
     | "config"
     | "listing"
+    | "memory"
     | "forbidden"
     | "rotate"
     | "stop"
@@ -492,6 +493,13 @@ export default function ShareTab({ server }: { server: Server }) {
     }
   }
 
+  async function saveMemory(mb: number | null) {
+    const view = await run("memory", "Could not save the memory for players", () =>
+      api.setServerPlayerMemory(server.id, mb),
+    );
+    if (view) setShare(view);
+  }
+
   async function rotate() {
     setConfirming(null);
     const view = await run("rotate", "Could not replace the password", () =>
@@ -826,6 +834,32 @@ export default function ShareTab({ server }: { server: Server }) {
                 )}
               </div>
             )}
+
+            <div>
+              <label className="label" htmlFor="player-memory">
+                Memory for players
+              </label>
+              <select
+                id="player-memory"
+                className="input"
+                value={share.playerMemoryMb ?? ""}
+                disabled={busy !== null}
+                onChange={(e) =>
+                  void saveMemory(e.target.value ? Number(e.target.value) : null)
+                }
+              >
+                <option value="">Whatever each player has set</option>
+                {[4, 6, 8, 10, 12, 16].map((gb) => (
+                  <option key={gb} value={gb * 1024}>
+                    {gb} GB
+                  </option>
+                ))}
+              </select>
+              <p className="hint">
+                What their game gets from their next Play, up to half of their
+                computer&apos;s memory. A player who sets their own amount keeps it.
+              </p>
+            </div>
 
             <div>
               <label className={viewStyles.settingToggle}>

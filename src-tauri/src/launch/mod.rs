@@ -164,7 +164,7 @@ pub fn build_plan(
     let mut args: Vec<String> = Vec::new();
 
     // --- JVM ---
-    let memory = instance.overrides.memory_mb.unwrap_or(config.memory_mb);
+    let memory = instance.memory_mb(config.memory_mb);
     args.push(format!("-Xmx{memory}M"));
     args.push(format!("-Xms{}M", (memory / 2).max(512)));
 
