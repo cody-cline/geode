@@ -33,6 +33,27 @@ use super::packlink::PackLink;
 /// The scheme links are registered under.
 pub const SCHEME: &str = "geode";
 
+/// The page that opens a link, for Discord and everywhere else that only makes
+/// a web address clickable. It is one file, in the repository `geode-join`.
+/// The link goes after the `#`, which a browser sends to nobody, so whoever
+/// serves the page never sees an address or a password.
+const PAGE: &str = "https://cody-cline.github.io/geode-join/#";
+
+/// A link as Geode hands it out: the web address that opens it.
+pub fn for_the_web(link: &str) -> String {
+    let link = link.strip_prefix("geode://").unwrap_or(link);
+    format!("{PAGE}{link}")
+}
+
+/// The `geode://` link inside a web address of Geode's own, and anything else
+/// as it was. Whichever it is still has to be parsed.
+pub fn from_the_web(pasted: &str) -> String {
+    match pasted.strip_prefix(PAGE) {
+        Some(link) => format!("{SCHEME}://{}", link.strip_prefix("geode://").unwrap_or(link)),
+        None => pasted.to_string(),
+    }
+}
+
 /// The port Minecraft connects on when an address names none. Nothing to do
 /// with the port packs come down — see [`game_address`].
 pub const GAME_PORT: u16 = 25565;
@@ -539,6 +560,28 @@ mod tests {
     use super::*;
 
     const CODE: &str = "7K2QF9XWMP";
+
+    /// The page only passes a link on, so what comes back out of a web address
+    /// is the link that went in — however it was pasted together — and an
+    /// address that is somebody else's is left for the parser to refuse.
+    #[test]
+    fn a_web_link_is_the_link_inside_it_and_nobody_elses() {
+        let pin = "ab".repeat(32);
+        let link = format!("geode://join?addr=203.0.113.7:25590&code={CODE}&pin={pin}");
+        let web = for_the_web(&link);
+        assert!(web.starts_with("https://cody-cline.github.io/geode-join/#join?addr="), "{web}");
+        assert_eq!(from_the_web(&web), link);
+        assert_eq!(from_the_web(&format!("{PAGE}{link}")), link, "with its geode:// left on");
+        assert_eq!(from_the_web(&link), link);
+        assert_eq!(Link::parse(&from_the_web(&web)).unwrap().to_url(), link);
+        for other in [
+            web.replace("cody-cline", "somebody"),
+            web.replace("https", "http"),
+            format!("{PAGE}https://example.com/"),
+        ] {
+            assert!(Link::parse(&from_the_web(&other)).is_err(), "{other}");
+        }
+    }
 
     /// SHA-256 of nothing: a real fingerprint, and one whose bytes all differ
     /// enough that a hex routine which reversed or shuffled them would show.

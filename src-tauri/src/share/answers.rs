@@ -1082,7 +1082,9 @@ pub(super) mod tests {
         assert_eq!(answers.lock().asked.len(), 1);
         answers.revoke(&crate::server::share::list(&scratch.paths).await.unwrap());
         assert!(answers.lock().asked.is_empty(), "a pack went on being built for an old code");
-        assert!(matches!(said.recv().await, Some(Answer::Close { .. })));
+        // On a fast enough computer the pack was built before the code went,
+        // and that answer comes first.
+        while !matches!(said.recv().await.unwrap(), Answer::Close { .. }) {}
         assert!(nothing(told(&answers, &mut said, &ask(door)).await), "an old code still worked");
         // A build that had begun runs to its end first.
         assert!(outgoing_files_removed(&scratch.paths).await);

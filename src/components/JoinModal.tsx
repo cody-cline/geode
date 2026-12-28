@@ -306,7 +306,7 @@ export default function JoinModal({
             id="join-link"
             className={clsx("input", styles.mono)}
             value={form.link}
-            placeholder="geode://join?…"
+            placeholder="Paste the link you were sent"
             spellCheck={false}
             autoComplete="off"
             disabled={busy}

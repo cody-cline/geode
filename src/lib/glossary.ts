@@ -72,7 +72,7 @@ export const GLOSSARY: Term[] = [
     term: "geode:// link",
     short:
       "A link that opens Geode rather than a web page — to join a shared server, or to install a pack somebody put online.",
-    more: "A join link carries an address and the server's share code; a pack link carries an address and a checksum of the file. Either way, clicking one shows you what it would do before anything is installed or joined.",
+    more: "A join link carries an address and the server's share code; a pack link carries an address and a checksum of the file. Geode gives them out as web addresses, because Discord and most other places only let you click those; the page passes the link on to Geode and is never sent what is in it. Either way, clicking one shows you what it would do before anything is installed or joined.",
   },
   {
     term: "Host",

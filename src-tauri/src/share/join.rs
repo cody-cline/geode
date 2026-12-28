@@ -115,7 +115,7 @@ pub enum JoinInput {
 impl JoinInput {
     pub fn into_link(self, default_port: u16) -> Result<Link> {
         match self {
-            JoinInput::Link { link } => Link::parse(link.trim()),
+            JoinInput::Link { link } => Link::parse(&super::link::from_the_web(link.trim())),
             JoinInput::Parts { address, code } => {
                 Link::from_parts(address.trim(), &code, default_port)
             }

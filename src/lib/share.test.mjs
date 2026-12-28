@@ -116,6 +116,8 @@ test("an address needs a code before it can be looked up", () => {
 test("a link pasted into the address box keeps its fingerprint", () => {
   const link = "GEODE://join?addr=203.0.113.7:25590&code=X&pin=ab";
   assert.deepEqual(joinInput({ mode: "address", link: "", address: link, code: "" }), { link });
+  const web = "https://cody-cline.github.io/geode-join/#join?addr=203.0.113.7:25590&code=X&pin=ab";
+  assert.deepEqual(joinInput({ mode: "address", link: "", address: web, code: "" }), { link: web });
 });
 
 test("the same link twice leaves the open dialog alone", () => {

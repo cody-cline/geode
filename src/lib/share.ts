@@ -66,7 +66,8 @@ export function joinInput(form: JoinForm): JoinInput | null {
   const address = form.address.trim();
   // A link pasted into the address box is still a link, and the better kind:
   // it carries the fingerprint, where a typed address is trusted on first use.
-  if (/^geode:/i.test(address)) return { link: address };
+  // A web link is one too, and no address has a # in it.
+  if (/^geode:|#/i.test(address)) return { link: address };
   const code = form.code.trim();
   return address && code ? { address, code } : null;
 }

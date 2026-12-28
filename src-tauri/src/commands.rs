@@ -5050,12 +5050,12 @@ async fn share_view(
         .share
         .link_for(&state.paths, &config.share, share)
         .await
-        .map(|link| link.to_url());
+        .map(|link| share::link::for_the_web(&link.to_url()));
     let local_link = state
         .share
         .local_link_for(&state.paths, &config.share, share)
         .await
-        .map(|link| link.to_url());
+        .map(|link| share::link::for_the_web(&link.to_url()));
     // The address this machine is reachable at, whether or not the listener is
     // up: a link needs one that works *now*, but a suggestion for a settings
     // field is only "what would this be", and withholding it while the
@@ -8124,7 +8124,7 @@ pub async fn build_pack_link(file: String, url: String) -> Result<PackLinkBuilt>
     let parsed = share::packlink::PackLink::parse(&link)?;
 
     let check = share::fetch::probe(&parsed.source.download_urls()[0]).await;
-    Ok(PackLinkBuilt { link, check })
+    Ok(PackLinkBuilt { link: share::link::for_the_web(&link), check })
 }
 
 /// Read a pack link, as strictly as a join link is read, before anything is

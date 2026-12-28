@@ -690,8 +690,9 @@ export default function ShareTab({ server }: { server: Server }) {
                     />
                   </div>
                   <p className="hint">
-                    Send this to players. Opening it shows them the pack in
-                    Geode before anything is downloaded.
+                    Send this to players. It can be clicked anywhere, Discord
+                    included, and shows them the pack in Geode before anything
+                    is downloaded.
                   </p>
                   {/* Only once a link has been taken and the address has moved
                       on since. Nothing is said before that: an address that

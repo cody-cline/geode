@@ -220,6 +220,13 @@ connects straight to the admin's machine. Nothing sits in the middle.
   certificate and no other (`trust.rs`). The handshake signature is always
   checked too, so a copy of the certificate without its private key is refused
   — there is a test that presents exactly that.
+- What Geode hands out is that link behind a web address,
+  `https://cody-cline.github.io/geode-join/#join?…`, because Discord and most
+  other places only make a web address clickable (`for_the_web` in
+  `share/link.rs`; pack links too). The page is one static file in the
+  repository `geode-join`, and all it does is open the `geode://` link. The link
+  is after the `#`, which a browser sends to nobody, so GitHub is told neither
+  the address nor the password. Geode reads either form when it is pasted.
 - A link is `geode://join?addr=HOST:PORT&code=CODE&pin=FINGERPRINT`. An admin
   with their own domain or tunnel in front of the machine sets a public address
   in Settings; an `https://` one gets ordinary certificate-authority checks and
