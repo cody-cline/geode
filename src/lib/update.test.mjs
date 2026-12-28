@@ -391,6 +391,8 @@ test("nothing is uploaded when the draft is not what it should be", linux, async
   };
   await refused(/already published/, { change: ({ releases }) => (releases[0].draft = false) });
   await refused(/built from b{40}/, { change: ({ runs }) => (runs[0].headSha = "b".repeat(40)) });
+  // The installers are built beside the checks, so this is what waits for them.
+  await refused(/did not succeed/, { change: ({ runs }) => (runs[0].conclusion = "failure") });
   await refused(/No run of the release workflow/, { change: (answers) => (answers.runs = []) });
   await refused(/by somebody, not by the release workflow/, {
     change: ({ releases }) => (releases[0].assets[1].uploader.login = "somebody"),

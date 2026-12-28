@@ -69,6 +69,10 @@ published as "Geode main". Builds the installers and attaches them to a
 | `windows-2022` | `nsis` | one x64 `-setup.exe` installer |
 | `macos-15` | `app`, `dmg` | one universal dmg, arm64 and x86_64 in one file |
 
+The installers are built beside the checks and not after them, to save half the
+wait. A draft can therefore exist while a check is failing: do not publish one
+that `scripts/sign-release.mjs` has not signed, because that is what looks.
+
 **The Mac is left out of releases for now**, since 27 December and by the owner's
 choice: v0.1.0 has the only one, and the README's button goes to that. A push
 still runs the checks on a Mac. A comment in `build.yml` says what brings it back.

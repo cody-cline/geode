@@ -155,9 +155,9 @@ jobs:
 
   bundle:
     name: bundle (${{ matrix.name }})
-    # Nothing is published that the checks have not passed on its own
-    # platform.
-    needs: check
+    # Beside the checks rather than after them, which halves the wait. This only
+    # makes a draft, and `scripts/sign-release.mjs` signs nothing out of a run in
+    # which a check failed.
     if: ${{ inputs.release }}
     runs-on: ${{ matrix.os }}
     permissions:
