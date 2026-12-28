@@ -350,6 +350,23 @@ jobs:
           uploadUpdaterJson: false
           args: ${{ matrix.args }}
 
+      # The README's download buttons go to `releases/latest/download/<name>`,
+      # which only works for a name that is the same in every release.
+      - name: Attach each installer again, under a name without the version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+          NAME: ${{ matrix.name }}
+        run: |
+          shopt -s nullglob
+          mkdir unversioned
+          for file in src-tauri/target/{,*/}release/bundle/*/Geode*.{exe,dmg,AppImage,deb,rpm}; do
+            cp "$file" "unversioned/Geode-$NAME.${file##*.}"
+          done
+          gh release upload "$TAG" unversioned/* --clobber
+
       # What the owner's signatures are checked against: the public half this
       # release was built with, which is the only one its Geode will ever
       # trust. A `latest.json` already there was signed for files this run has

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="180" height="48" viewBox="0 0 180 48">
+  <rect width="180" height="48" rx="8" fill="#4ade80"/>
+  <g transform="translate(52 14) scale(.8333)" fill="none" stroke="#04140a" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 3v12M7 10l5 5 5-5M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+  </g>
+  <text x="82" y="30.5" fill="#04140a" font-family="-apple-system, 'Segoe UI', Ubuntu, Cantarell, 'Noto Sans', Helvetica, Arial, sans-serif" font-size="18" font-weight="600">Linux</text>
+</svg>

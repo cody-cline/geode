@@ -559,6 +559,36 @@ mod tests {
         );
     }
 
+    /// A download button is a 404 for any name the release does not carry, and
+    /// nothing but a person pressing it would notice.
+    #[test]
+    fn every_download_button_names_a_file_a_release_has() {
+        let workflow = include_str!("../../.github/workflows/build.yml");
+        assert!(
+            workflow.contains(
+                r#"release/bundle/*/Geode*.{exe,dmg,AppImage,deb,rpm}; do
+            cp "$file" "unversioned/Geode-$NAME.${file##*.}""#
+            ),
+            "build.yml no longer attaches the names the README's buttons ask for"
+        );
+        let mut asked: Vec<&str> = include_str!("../../README.md")
+            .split("/releases/latest/download/")
+            .skip(1)
+            .filter_map(|rest| rest.split(['"', ')']).next())
+            .collect();
+        asked.sort_unstable();
+        assert_eq!(
+            asked,
+            [
+                "Geode-linux.AppImage",
+                "Geode-linux.deb",
+                "Geode-linux.rpm",
+                "Geode-macos.dmg",
+                "Geode-windows.exe",
+            ]
+        );
+    }
+
     /// `requireSignedVersion`, the signer that records one and the plugin that
     /// reads the flag have to move together, and this is the only place that
     /// can hold them to each other.

@@ -69,6 +69,11 @@ published as "Geode main". Builds the installers and attaches them to a
 | `windows-2022` | `nsis` | one x64 `-setup.exe` installer |
 | `macos-15` | `app`, `dmg` | one universal dmg, arm64 and x86_64 in one file |
 
+Each of them is attached a second time as `Geode-windows.exe`,
+`Geode-macos.dmg` or `Geode-linux.AppImage`, `.deb` and `.rpm`. The README's
+download buttons go to `releases/latest/download/<name>`, which only works for a
+name that is the same in every release, and only once a release is published.
+
 macOS is built with `--target universal-apple-darwin` rather than one job per
 architecture because a player should not have to know which kind of Mac they
 have. It costs a second compile of every crate; macOS runner minutes are
