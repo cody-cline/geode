@@ -29,7 +29,7 @@ import Modal from "../components/Modal";
 import { api, errorMessage } from "../lib/api";
 import { rovingKey } from "../lib/rovingFocus";
 import { DEFAULT_SHARE_PORT, parsePort } from "../lib/share";
-import { RELEASES_URL, panelHint, panelLine } from "../lib/update";
+import { RELEASES_URL, panelHint, panelLine, skippedToast } from "../lib/update";
 import { useStore } from "../lib/store";
 import StatusNote from "../components/StatusNote";
 import type {
@@ -1416,11 +1416,7 @@ function Updates() {
       await patchConfig({ skippedUpdate: version });
       await check(false);
       if (version) {
-        toast({
-          kind: "info",
-          title: `Skipping Geode ${version}`,
-          body: "You will not be asked about this version again. The next release is offered as usual.",
-        });
+        toast({ kind: "info", ...skippedToast(version) });
       }
     } catch (e) {
       reportError("Could not save that", e);

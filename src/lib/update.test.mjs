@@ -11,10 +11,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-  availableToast,
   checkFailedLine,
   panelHint,
   panelLine,
+  plainNotes,
   putOffLine,
   updateLine,
 } from "./update.ts";
@@ -182,50 +182,64 @@ test("each half of the feature gets the paragraph that describes it", () => {
   assert.doesNotMatch(notify, /AppImage you are running/);
 });
 
-test("the toast at start points at a button that installs only when there is one", () => {
-  const signed = availableToast(status({ available: "0.2.0" }));
-  assert.match(signed.title, /0\.2\.0 is available/);
-  assert.match(signed.body, /installing it would do/);
+test("the popup shows what changed, without the page's Markdown or its downloads", () => {
+  const notes =
+    "Rename your servers.\n\n## What's new\n\n- **Rename a server.** See [Settings](https://example.com).\n\n" +
+    "## Download\n\n- [Geode-windows.exe](https://example.com/x.exe)\n";
+  assert.equal(
+    plainNotes(notes),
+    "Rename your servers.\n\nWhat's new\n\n• Rename a server. See Settings.",
+  );
+  assert.equal(plainNotes(null), "");
+});
 
-  const notify = availableToast(status({ available: "0.2.0", configured: false }));
-  assert.match(notify.title, /0\.2\.0 is available/);
-  assert.match(notify.body, /cannot install it/);
-  assert.match(notify.body, /releases page/);
-  assert.doesNotMatch(notify.body, /installing it would do/);
+test("a newer version is asked about at start, and can be skipped there", async () => {
+  const read = (path) => readFile(new URL(path, import.meta.url), "utf8");
+  assert.match(await read("./store.ts"), /if \(status\.available\) set\(\{ update: status \}\)/);
+  assert.match(await read("../App.tsx"), /<UpdateModal status=\{update\}/);
+  const popup = await read("../components/UpdateModal.tsx");
+  assert.match(popup, /patchConfig\(\{ skippedUpdate: /);
+  // It arrives by itself, so an Enter meant for something else must not be
+  // what replaces Geode.
+  assert.match(popup.split("void install()")[0], /data-enter="never"/);
 });
 
 // The invariant below lives in a file `npm test` cannot run — there is no DOM
 // and no React renderer under it — so it is checked where it is written, the
 // way blocked.test.mjs checks the version list's Install button.
 test("a build that cannot verify an update is never given a button that installs one", async () => {
-  const settings = await readFile(new URL("../views/Settings.tsx", import.meta.url), "utf8");
+  for (const [path, end] of [
+    ["../views/Settings.tsx", "Not now"],
+    ["../components/UpdateModal.tsx", "</Modal>"],
+  ]) {
+    const source = await readFile(new URL(path, import.meta.url), "utf8");
+    const before = source.split("void install()")[0];
+    assert.ok(before.length < source.length, `${path} no longer installs an update`);
+    // Whatever guards the Install button has to be the key: with no key there is
+    // no signature to check a download against and no plugin to check one with,
+    // so a build without one must not be able to start an install at all. The
+    // backend refuses it too, but a button that only ever errors is its own bug.
+    // Matched with its opening brace, because the negation is the mistake this
+    // is here to catch and `status.configured` on its own is a substring of
+    // `!status.configured`: searching for the bare name found the same
+    // characters inside an inverted guard and read the arms as unchanged, so
+    // flipping one character handed the keyless build the Install button with
+    // this test still green.
+    const guard = before.lastIndexOf("{status.configured ? (");
+    assert.ok(
+      guard > 0,
+      "the Install button is not inside a `{status.configured ? (` branch, so a build with " +
+        "no updater key can press it",
+    );
 
-  const before = settings.split("void install()")[0];
-  assert.ok(before.length < settings.length, "Settings no longer installs an update");
-  // Whatever guards the Install button has to be the key: with no key there is
-  // no signature to check a download against and no plugin to check one with,
-  // so a build without one must not be able to start an install at all. The
-  // backend refuses it too, but a button that only ever errors is its own bug.
-  // Matched with its opening brace, because the negation is the mistake this
-  // is here to catch and `status.configured` on its own is a substring of
-  // `!status.configured`: searching for the bare name found the same
-  // characters inside an inverted guard and read the arms as unchanged, so
-  // flipping one character handed the keyless build the Install button with
-  // this test still green.
-  const guard = before.lastIndexOf("{status.configured ? (");
-  assert.ok(
-    guard > 0,
-    "the Install button is not inside a `{status.configured ? (` branch, so a build with " +
-      "no updater key can press it",
-  );
-
-  // And the other half of the same ternary opens the releases page instead.
-  const after = settings.slice(settings.indexOf("void install()"));
-  assert.match(
-    after.slice(0, after.indexOf("Not now")),
-    /openUrl\(RELEASES_URL\)/,
-    "a build with no key is offered nothing in place of Install",
-  );
+    // And the other half of the same ternary opens the releases page instead.
+    const after = source.slice(source.indexOf("void install()"));
+    assert.match(
+      after.slice(0, after.indexOf(end)),
+      /openUrl\(RELEASES_URL\)/,
+      "a build with no key is offered nothing in place of Install",
+    );
+  }
 });
 
 // scripts/sign-release.mjs, run whole: throwaway keys, the real signer from

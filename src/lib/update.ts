@@ -216,18 +216,26 @@ export function panelHint(status: UpdateStatus | null): string | null {
 }
 
 /**
- * The toast at start, when a check nobody asked for found something.
+ * What changed, as plain words for the popup at start.
  *
- * Here rather than written where it is raised because the two halves owe
- * different sentences — one points at a button that installs, the other at a
- * page to download from — and this is the file those words are tested in.
- * Called only once `available` is known to hold a version.
+ * The notes are the release's own page, written in Markdown for GitHub, and
+ * from "Download" on they are about getting the file somebody is a press away
+ * from getting.
  */
-export function availableToast(status: UpdateStatus): { title: string; body: string } {
+export function plainNotes(notes: string | null): string {
+  return (notes ?? "")
+    .split(/^#+ *Download\b/m)[0]
+    .replace(/^#+ */gm, "")
+    .replace(/^[-*] /gm, "• ")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\*\*|`/g, "")
+    .trim();
+}
+
+/** Said wherever a version is skipped, which is the popup and Settings. */
+export function skippedToast(version: string): { title: string; body: string } {
   return {
-    title: `Geode ${status.available} is available`,
-    body: status.configured
-      ? `You have ${status.current}. Settings → About says what installing it would do.`
-      : `You have ${status.current}. Geode cannot install it itself — Settings → About opens the releases page to download it from.`,
+    title: `Skipping Geode ${version}`,
+    body: "You will not be asked about this version again. The next release is offered as usual.",
   };
 }

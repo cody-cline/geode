@@ -4,7 +4,6 @@ import { listen } from "@tauri-apps/api/event";
 import { api, errorMessage } from "./api";
 import { linkKind, nextJoin, nextPack, sentence } from "./share";
 import type { JoinRequest, PackRequest } from "./share";
-import { availableToast } from "./update";
 import type {
   Account,
   Config,
@@ -20,6 +19,7 @@ import type {
   ShareListenNotice,
   SharePackFailed,
   ShareStatus,
+  UpdateStatus,
 } from "./types";
 
 export type Route =
@@ -258,6 +258,10 @@ interface State {
   offerOfflinePlay: (offer: Omit<OfflinePlayRequest, "seq">) => void;
   closeOfflinePlay: () => void;
 
+  /** The newer Geode found at start, until somebody has answered about it. */
+  update: UpdateStatus | null;
+  closeUpdate: () => void;
+
   init: () => Promise<void>;
 }
 
@@ -455,6 +459,9 @@ export const useStore = create<State>((set, get) => ({
     set({ offlinePlay: { ...offer, seq: ++offlinePlaySeq } }),
   closeOfflinePlay: () => set({ offlinePlay: null }),
 
+  update: null,
+  closeUpdate: () => set({ update: null }),
+
   init: async () => {
     // React's StrictMode mounts, unmounts and mounts again in development, so
     // this runs twice. Every `listen` below is registered for the lifetime of
@@ -479,16 +486,12 @@ export const useStore = create<State>((set, get) => ({
     // Once, at start, and quietly. A check that cannot reach GitHub says
     // nothing — nobody asked for it, and a launcher that complains about its
     // own update server on every cold start is a launcher people learn to
-    // ignore. A version that is waiting is mentioned and never installed:
-    // Settings → About holds Install, Not now and Skip this one, and is
-    // where somebody looking for their version number already is. A build
-    // with no key gets the same mention and a different sentence, which is
-    // `availableToast`'s to write.
+    // ignore. A version that is waiting is asked about, in `UpdateModal`, and
+    // one that was skipped is not: the check leaves it out.
     api
       .checkForUpdate()
       .then((status) => {
-        if (!status.available) return;
-        get().toast({ kind: "info", ...availableToast(status) });
+        if (status.available) set({ update: status });
       })
       .catch(() => {});
 

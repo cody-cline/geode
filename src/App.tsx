@@ -7,6 +7,7 @@ import PackLinkModal from "./components/PackLinkModal";
 import Sidebar from "./components/Sidebar";
 import ProgressDock from "./components/ProgressDock";
 import Toasts from "./components/Toasts";
+import UpdateModal from "./components/UpdateModal";
 import ErrorBoundary from "./components/ErrorBoundary";
 import Browse from "./views/Browse";
 import InstanceView from "./views/InstanceView";
@@ -86,6 +87,8 @@ export default function App() {
   const closePack = useStore((s) => s.closePack);
   const offlinePlay = useStore((s) => s.offlinePlay);
   const closeOfflinePlay = useStore((s) => s.closeOfflinePlay);
+  const update = useStore((s) => s.update);
+  const closeUpdate = useStore((s) => s.closeUpdate);
 
   // Bumped by a route shortcut and read by the effect below, which runs once
   // the screen it asked for has rendered. A counter rather than a flag on the
@@ -203,6 +206,10 @@ export default function App() {
           request={offlinePlay}
           onClose={closeOfflinePlay}
         />
+      )}
+      {/* After whatever Geode was opened for, which can be a friend's link. */}
+      {update && !join && !pack && !offlinePlay && (
+        <UpdateModal status={update} onClose={closeUpdate} />
       )}
       <ContextMenu />
       <Toasts />
