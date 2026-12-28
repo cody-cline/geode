@@ -4276,8 +4276,7 @@ async fn reconcile_listing(
     Vec::new()
 }
 
-/// Record where this instance's row stands and where Play goes, and nothing
-/// else.
+/// Record where this instance's row stands, and nothing else.
 ///
 /// Narrow for the same reason as [`save_learned_id`]: the launch loaded its
 /// copy of the instance before any of this ran, and a name or a setting the
@@ -7654,7 +7653,9 @@ mod tests {
         let first = described_with(Some(listing("Survival", "play.example.com")));
         assert!(reconcile_listing(&state, &mut inst, &first).await.is_empty());
         assert_eq!(inst.joined_listing_address.as_deref(), Some("play.example.com"));
-        assert_eq!(inst.overrides.quick_play_server.as_deref(), Some("play.example.com"));
+        assert_eq!(inst.overrides.quick_play_server, None);
+        // As an older Geode left it, which pointed Play there as well.
+        inst.overrides.quick_play_server = Some("play.example.com".into());
         assert_eq!(rows(&paths, "joined"), 1);
         assert!(list_text(&paths, "joined").contains("Survival"));
         // Written where the launch can read it back, not only onto the copy
@@ -7680,10 +7681,7 @@ mod tests {
         assert!(text.contains("Survival Reborn"), "{text}");
         assert!(text.contains("moved.example.com:25566"), "{text}");
         assert!(!text.contains("play.example.com"), "the old address is still there: {text}");
-        assert_eq!(
-            inst.overrides.quick_play_server.as_deref(),
-            Some("moved.example.com:25566")
-        );
+        assert_eq!(inst.overrides.quick_play_server, None, "Play goes where the server was");
 
         // A name a player's list could not show is dropped rather than
         // written, and nothing else moves with it.
@@ -7725,12 +7723,8 @@ mod tests {
             assert_eq!(rows(&paths, "claimed"), 1, "play {play} added a second row");
         }
 
-        // Play still goes there, and the row is remembered as theirs — which
-        // is what keeps the Play after this one off it as well.
-        assert_eq!(
-            inst.overrides.quick_play_server.as_deref(),
-            Some("play.example.com")
-        );
+        // The row is remembered as theirs, which is what keeps the Play after
+        // this one off it as well.
         assert!(inst.joined_listing_claimed);
         assert!(
             instance::load(&paths, "claimed").await.unwrap().joined_listing_claimed,

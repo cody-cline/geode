@@ -2040,7 +2040,7 @@ async fn apply_pack(
     Ok(missing)
 }
 
-/// Put the server in this instance's multiplayer list, and point Play at it.
+/// Put the server in this instance's multiplayer list.
 ///
 /// The whole point of joining a server is to play on it, and until now an
 /// import left the player at a title screen with an empty Multiplayer list and
@@ -2079,12 +2079,18 @@ async fn add_to_the_multiplayer_list(paths: &Paths, instance: &mut Instance, man
     }
 }
 
-/// Record the address this instance's row stands at and whose row it is, and
-/// send Play straight there on the versions of the game that have the flag.
+/// Record the address this instance's row stands at and whose row it is.
+///
+/// Up to 0.1.2 this pointed Play straight at the server too, which the owner
+/// did not want: Play opens the title screen, and going straight in is the
+/// player's to choose in Settings. One that still points where the row used to
+/// be was Geode's, and leads nowhere now.
 pub(crate) fn listed(instance: &mut Instance, address: &str, wrote: Wrote) {
-    instance.joined_listing_address = Some(address.to_string());
+    let was = instance.joined_listing_address.replace(address.to_string());
+    if was.is_some() && instance.overrides.quick_play_server == was {
+        instance.overrides.quick_play_server = None;
+    }
     instance.joined_listing_claimed = wrote == Wrote::Claimed;
-    instance.overrides.quick_play_server = Some(address.to_string());
 }
 
 /// The row [`instance::multiplayer::ensure`] should find again for this
@@ -5111,14 +5117,14 @@ mod tests {
 
     /// The whole point of the feature, through the app's own import sequence:
     /// the server is in the instance's multiplayer list when the import
-    /// finishes, and Play is pointed at the same address.
+    /// finishes, and Play still opens the title screen.
     ///
     /// The instance's pack is turned into a server's the way the other import
     /// tests here do it, so nothing is fetched. Put the share address in the
     /// listing instead of the game address and the pack port lands in the
     /// player's list, which the last assertion is watching for.
     #[tokio::test]
-    async fn importing_a_server_pack_adds_the_row_and_points_quick_play_at_it() {
+    async fn importing_a_server_pack_adds_the_row_and_leaves_play_alone() {
         let (scratch, inst) = fixture("listed", &[("mods", "homemade.jar")]).await;
         let paths = scratch.paths.clone();
         let personal = paths.root.join("listed-personal.geodepack");
@@ -5126,7 +5132,7 @@ mod tests {
             .await
             .unwrap();
 
-        // No listing: no row, and Play points nowhere. This is also what an
+        // No listing: no row. This is also what an
         // older admin's Geode sends, and what an admin who has not set one
         // sends — the graceful degrade, rather than an error.
         let unlisted = paths.root.join("unlisted.geodepack");
@@ -5141,7 +5147,7 @@ mod tests {
             "a pack with no listing wrote a multiplayer list"
         );
 
-        // With one: the row, and Play pointed at it.
+        // With one: the row, and nothing else.
         let listed_pack = paths.root.join("listed-server.geodepack");
         std::fs::copy(&personal, &listed_pack).unwrap();
         rewrite_pack(
@@ -5162,10 +5168,7 @@ mod tests {
             joined.joined_listing_address.as_deref(),
             Some("play.example.com:25566")
         );
-        assert_eq!(
-            joined.overrides.quick_play_server.as_deref(),
-            Some("play.example.com:25566")
-        );
+        assert_eq!(joined.overrides.quick_play_server, None);
 
         let list = tokio::fs::read(instance::multiplayer::file(&paths.game_dir(&joined.id)))
             .await
@@ -5250,12 +5253,8 @@ mod tests {
             joined.joined_listing_claimed,
             "their row was recorded as one of Geode's, so the next Play renames it"
         );
-        // Still the row this instance is reached by, and Play still goes there.
+        // Still the row this instance is reached by.
         assert_eq!(joined.joined_listing_address.as_deref(), Some("play.example.com"));
-        assert_eq!(
-            joined.overrides.quick_play_server.as_deref(),
-            Some("play.example.com")
-        );
     }
 
     // -----------------------------------------------------------------------

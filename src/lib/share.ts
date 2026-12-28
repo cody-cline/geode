@@ -150,16 +150,10 @@ export function existingLine(existing: ExistingInstance): StatusLine {
  */
 export function listingLine(info: PackInfo): StatusLine | null {
   if (!info.listing) return null;
-  // Opening straight into the server is quick play, which the launch emits
-  // only where the version's own manifest declares the feature. Promising it
-  // on a version that has never had it would be promising a title screen.
-  const andPlay = opensStraightIntoAServer(info.mcVersion)
-    ? ", and points Play straight at it."
-    : `. Play cannot open straight into a server before Minecraft 1.20, so on ${info.mcVersion} pick it from the Multiplayer screen.`;
   return {
     tone: "info",
     title: `${info.listing.name} will be added to your server list`,
-    detail: `Importing adds ${info.listing.name} at ${info.listing.address} to this instance's multiplayer list${andPlay} Your own servers are left alone. Close Minecraft first if it is open — the game rewrites that list when it closes.`,
+    detail: `Importing adds ${info.listing.name} at ${info.listing.address} to this instance's Multiplayer screen. Your own servers are left alone. Close Minecraft first if it is open — the game rewrites that list when it closes.`,
   };
 }
 
@@ -444,19 +438,6 @@ export function whenPlayersGetChanges(policy: ConfigPolicy | null): string {
           ? " Config files do not go with them: players keep their own, and the settings you send below reach them the same way."
           : " The config folder does not: they were sent it once and it is theirs now.";
   return `Players who joined get your changes to mods and client mods the next time they press Play.${config} Their Geode checks with this computer first, so keep Geode open and this server shared.`;
-}
-
-/**
- * Whether this version can be launched straight into a server.
- *
- * The launch asks the version's own manifest for the `is_quick_play_multiplayer`
- * feature rather than reading the number, so this is the dialog's nearest
- * answer to the same question: 1.20 is where Mojang added it, and a version
- * this cannot read as a release — a snapshot — is not promised it either.
- */
-function opensStraightIntoAServer(mcVersion: string): boolean {
-  const release = /^1\.(\d+)(\D|$)/.exec(mcVersion.trim());
-  return release ? Number(release[1]) >= 20 : false;
 }
 
 /**

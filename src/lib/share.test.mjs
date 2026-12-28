@@ -1029,20 +1029,7 @@ test("a player is told what importing adds to their server list, and only when t
   assert.match(line.detail, /own servers are left alone/);
   assert.match(line.detail, /Close Minecraft first/);
 
-  // Play opens straight into the server only where the version's own manifest
-  // declares quick play, which 1.19.4 and older never did — so an older pack
-  // is told where the row is instead of being promised a jump.
-  assert.match(line.detail, /points Play straight at it/);
-  const old = listingLine(
-    described({ name: "Survival Club", address: "play.example.com:25566" }, "1.19.4"),
-  );
-  assert.doesNotMatch(old.detail, /points Play straight at it/);
-  assert.match(old.detail, /1\.19\.4/);
-  assert.match(old.detail, /Multiplayer screen/);
-  // A snapshot is not a release number this can read, so it is promised
-  // nothing either.
-  const snapshot = listingLine(described({ name: "Survival Club", address: "s" }, "23w31a"));
-  assert.doesNotMatch(snapshot.detail, /points Play straight at it/);
+  assert.match(line.detail, /Multiplayer screen/);
 
   // A server on a Geode too old to send one, or an admin who set none, says
   // nothing at all rather than promising something that will not happen.

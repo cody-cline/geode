@@ -1459,15 +1459,10 @@ mod tests {
         .await
         .expect_err("a player cannot delete the server's mod");
 
-        // And the server is in the player's multiplayer list, with Play
-        // pointed at it — so the import ends at a server they can join rather
-        // than a title screen and an empty list.
+        // And the server is in the player's multiplayer list, so the import
+        // ends at a server they can join rather than an empty list.
         assert_eq!(
             instance.joined_listing_address.as_deref(),
-            Some("play.example.com:25566")
-        );
-        assert_eq!(
-            instance.overrides.quick_play_server.as_deref(),
             Some("play.example.com:25566")
         );
         let list = std::fs::read(crate::instance::multiplayer::file(
