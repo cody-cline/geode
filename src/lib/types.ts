@@ -239,6 +239,14 @@ export interface Sided {
   saidBy: "folder" | "admin" | "jar" | "listing" | "server" | "nobody";
 }
 
+/** A mod some of a server's mods cannot run without, which it does not have. */
+export interface MissingMod {
+  /** The mod id, which is all a jar says about it. */
+  id: string;
+  /** The files that ask for it. */
+  wantedBy: string[];
+}
+
 /**
  * One of a server's mods that only the platform's listing calls client-side.
  *

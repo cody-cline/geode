@@ -287,6 +287,8 @@ pub fn run() {
             commands::set_server_mod_side,
             commands::set_server_mod_kept,
             commands::list_server_client_only_mods,
+            commands::list_server_missing_mods,
+            commands::add_server_missing_mods,
             commands::add_cardboard,
             commands::set_instance_image,
             commands::set_server_image,

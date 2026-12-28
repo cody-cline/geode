@@ -994,9 +994,8 @@ pub(crate) fn folder_for(
 ///
 /// No dependency walk. A pack already lists its whole closure, so chasing each
 /// mod's dependencies would re-resolve what is about to be installed anyway, at
-/// the cost of a network round trip per mod. A plan does not list one — the
-/// same plan built as an instance walks them in [`crate::plan::build`] — so a
-/// server built from a plan gets the mods the plan names and nothing else.
+/// the cost of a network round trip per mod. A plan does not list one, so a
+/// server built from it goes through [`add_missing`] once its mods are in.
 ///
 /// `picked` is the version somebody chose for this mod in a plan; without one
 /// it is the newest for this loader and Minecraft version.
@@ -1052,6 +1051,79 @@ pub(crate) async fn install_one(
         fallback,
     )
     .await
+}
+
+/// The folder of `kind` and, for Client mods, the one a player's game loads with
+/// it. The server itself loads Mods alone.
+async fn mod_folders(paths: &Paths, id: &str, kind: crate::instance::content::ContentKind) -> Result<(std::path::PathBuf, Option<std::path::PathBuf>)> {
+    let beside = match kind {
+        crate::instance::content::ContentKind::ClientMod => Some(content_dir(paths, id, crate::instance::content::ContentKind::Mod).await?),
+        _ => None,
+    };
+    Ok((content_dir(paths, id, kind).await?, beside))
+}
+
+/// What this server's mods need and it does not have.
+pub async fn missing_mods(
+    paths: &Paths,
+    server: &Server,
+    jars: &crate::instance::jar::MetaCache,
+) -> Result<Vec<crate::install::content::Missing>> {
+    let mut missing = Vec::new();
+    let Some(loader) = server.kind.mod_loader() else {
+        return Ok(missing);
+    };
+    for kind in [crate::instance::content::ContentKind::Mod, crate::instance::content::ContentKind::ClientMod] {
+        let (dir, beside) = mod_folders(paths, &server.id, kind).await?;
+        missing.extend(
+            crate::install::content::missing_in(&dir, beside.as_deref(), loader, jars).await?,
+        );
+    }
+    Ok(missing)
+}
+
+/// Install what this server's mods need and it does not have.
+///
+/// Mods before Client mods, so that a library both want goes where the server
+/// loads it, which is where players get it from as well.
+pub async fn add_missing(
+    client: &reqwest::Client,
+    paths: &Paths,
+    server: &mut Server,
+    curseforge_key: Option<&str>,
+    jars: &crate::instance::jar::MetaCache,
+    progress: &crate::net::Progress,
+) -> Result<crate::install::content::InstallReport> {
+    let loader = server
+        .kind
+        .mod_loader()
+        .ok_or_else(|| Error::msg("this server does not run mods"))?;
+    let game_version = server.mc_version.clone();
+    let mut report: Option<crate::install::content::InstallReport> = None;
+    for kind in [crate::instance::content::ContentKind::Mod, crate::instance::content::ContentKind::ClientMod] {
+        let (dir, beside) = mod_folders(paths, &server.id, kind).await?;
+        let more = crate::install::content::add_missing(
+            client,
+            &dir,
+            beside.as_deref(),
+            &mut server.content,
+            kind,
+            &game_version,
+            loader,
+            curseforge_key,
+            jars,
+            progress,
+        )
+        .await?;
+        match &mut report {
+            Some(report) => {
+                report.installed.extend(more.installed);
+                report.skipped.extend(more.skipped);
+            }
+            None => report = Some(more),
+        }
+    }
+    Ok(report.expect("the loop above runs twice"))
 }
 
 /// Move one mod between Mods and Client mods, turned off or not.

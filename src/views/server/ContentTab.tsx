@@ -32,6 +32,7 @@ import type {
   ContentItem,
   HeldBack,
   ListedClientOnly,
+  MissingMod,
   Server,
   Sided,
   UpdateCandidate,
@@ -152,6 +153,8 @@ export default function ServerContentTab({
   const [failed, setFailed] = useState<string | null>(null);
   const [clientOnly, setClientOnly] = useState<ListedClientOnly[]>([]);
   const [heldBack, setHeldBack] = useState<HeldBack[]>([]);
+  const [missing, setMissing] = useState<MissingMod[]>([]);
+  const [addingMissing, setAddingMissing] = useState(false);
   const [answering, setAnswering] = useState(false);
   const [filter, setFilter] = useState("");
   const filterBox = useRef<HTMLInputElement>(null);
@@ -212,6 +215,16 @@ export default function ServerContentTab({
       );
     } catch {
       setClientOnly([]);
+    }
+    // Silent as well: the server says the same when it is started.
+    try {
+      setMissing(
+        folder === "mod" || folder === "clientmod"
+          ? await api.listServerMissingMods(server.id)
+          : [],
+      );
+    } catch {
+      setMissing([]);
     }
     try {
       setHeldBack(await api.listServerHeldBack(server.id));
@@ -406,6 +419,25 @@ export default function ServerContentTab({
       });
     } catch (e) {
       reportError(`Could not keep ${mod.name} in Mods`, e);
+    }
+  }
+
+  async function addMissing() {
+    setAddingMissing(true);
+    try {
+      const report = await api.addServerMissingMods(server.id);
+      const added = report.installed.length;
+      toast({
+        kind: report.skipped.length > 0 ? "info" : "success",
+        title: added === 1 ? "Added 1 mod" : `Added ${added} mods`,
+        body: report.skipped.length > 0 ? report.skipped.join("; ") : undefined,
+      });
+    } catch (e) {
+      reportError("Could not add what is missing", e);
+    } finally {
+      setAddingMissing(false);
+      await load();
+      await refreshServers();
     }
   }
 
@@ -767,6 +799,27 @@ export default function ServerContentTab({
           >
             {addingCardboard && <Loader2 size={12} className="spin" />}
             Add Cardboard
+          </button>
+        </div>
+      )}
+
+      {missing.length > 0 && (
+        <div className={styles.offer}>
+          <p className={styles.offerLead}>
+            {missing.length === 1
+              ? "Some mods here need another mod that is not installed, and will not start without it: "
+              : `Some mods here need ${missing.length} other mods that are not installed, and will not start without them: `}
+            {missing.slice(0, 6).map((m) => m.id).join(", ")}
+            {missing.length > 6 && ` and ${missing.length - 6} more`}.
+          </p>
+          <button
+            className="btn btn-sm btn-primary"
+            onClick={() => void addMissing()}
+            disabled={addingMissing || server.running}
+            title={server.running ? "Stop the server first" : undefined}
+          >
+            {addingMissing && <Loader2 size={12} className="spin" />}
+            {missing.length === 1 ? "Add it" : "Add them"}
           </button>
         </div>
       )}

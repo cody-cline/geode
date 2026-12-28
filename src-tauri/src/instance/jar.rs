@@ -147,25 +147,41 @@ async fn stamp(path: &Path) -> (u64, u64) {
 /// Read one jar. Blocking — callers go through [`MetaCache`].
 pub fn read(path: &Path) -> Option<JarMeta> {
     let mut zip = crate::instance::modpack::open_pack(path).ok()?;
-    let mut meta = declaration(&mut zip)?;
+    let own = declaration(&mut zip);
+    let bare = own.is_none();
+    let mut meta = own.unwrap_or_default();
 
     // A bundled jar satisfies its ids without being a separate file, so those
     // ids count as provided here. Skipping this is how a mod that carries its
     // own dependencies ends up looking like it is missing them.
-    for name in nested_jar_names(&mut zip) {
-        let Some(bytes) = entry_bytes(&mut zip, &name) else {
+    bundled_ids(&mut zip, 0, &mut meta.bundled);
+    // Some libraries are only a box around the mod inside them, Kotlin for
+    // Forge being the one everybody meets.
+    if bare && meta.bundled.is_empty() {
+        return None;
+    }
+
+    normalise(&mut meta);
+    Some(meta)
+}
+
+/// The ids of the jars packed inside this one, and inside those: a loader
+/// unpacks them all.
+fn bundled_ids<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, depth: usize, ids: &mut Vec<String>) {
+    for name in nested_jar_names(zip) {
+        let Some(bytes) = entry_bytes(zip, &name) else {
             continue;
         };
         let Ok(mut inner) = zip::ZipArchive::new(Cursor::new(bytes)) else {
             continue;
         };
         if let Some(nested) = declaration(&mut inner) {
-            meta.bundled.extend(nested.primary);
+            ids.extend(nested.primary);
+        }
+        if depth < 2 {
+            bundled_ids(&mut inner, depth + 1, ids);
         }
     }
-
-    normalise(&mut meta);
-    Some(meta)
 }
 
 fn normalise(meta: &mut JarMeta) {

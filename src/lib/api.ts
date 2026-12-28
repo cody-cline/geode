@@ -33,6 +33,7 @@ import type {
   LastServerSync,
   LinkReport,
   ListedClientOnly,
+  MissingMod,
   LogFile,
   OnlinePlayers,
   PackArrival,
@@ -538,6 +539,11 @@ export const api = {
    */
   listServerClientOnlyMods: (id: string) =>
     invoke<ListedClientOnly[]>("list_server_client_only_mods", { id }),
+  /** What a server's mods need and it does not have. */
+  listServerMissingMods: (id: string) =>
+    invoke<MissingMod[]>("list_server_missing_mods", { id }),
+  addServerMissingMods: (id: string) =>
+    invoke<InstallReport>("add_server_missing_mods", { id }),
   /**
    * Keep one of a server's mods off the packs it writes, or stop keeping it.
    * The server still loads it; players simply never receive it.

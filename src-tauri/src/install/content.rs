@@ -1,13 +1,14 @@
 //! Installing mods and other content into an instance, with dependency
 //! resolution and update checking.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 
 use serde::Serialize;
 
 use crate::error::{Error, Result};
-use crate::instance::content::{disabled_name, ContentKind, ContentRecord};
+use crate::instance::content::{disabled_name, id_key, ContentKind, ContentRecord};
+use crate::instance::jar::{JarMeta, MetaCache};
 use crate::instance::Instance;
 use crate::install::blocked;
 use crate::net::{Download, Progress};
@@ -487,6 +488,173 @@ pub async fn install_with_dependencies_into(
     }
 
     Ok(report)
+}
+
+/// A mod some jars in a folder say they cannot run without, and nothing there
+/// answers to.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Missing {
+    /// The mod id, which is all a jar says about it.
+    pub id: String,
+    /// The files that ask for it.
+    pub wanted_by: Vec<String>,
+}
+
+/// What the jars in `dir` need and do not have, by their own account.
+///
+/// Off the jars and not off the records, because the jars are what a loader
+/// reads: a library may have come from another platform, by hand, or inside
+/// another mod. `beside` is a folder that is loaded together with this one.
+/// A mod that is turned off neither needs anything nor provides it.
+pub async fn missing_in(
+    dir: &Path,
+    beside: Option<&Path>,
+    loader: &str,
+    jars: &MetaCache,
+) -> Result<Vec<Missing>> {
+    let provided = provided_ids(dir, beside, jars).await?;
+    // One jar can be built for two loaders, and is read as the Fabric mod it
+    // also is.
+    let fabric = matches!(loader, "fabric" | "quilt");
+    let platform = |id: &str| !fabric && matches!(id, "fabric" | "fabric_api" | "fabric_api_base");
+    let mut wanted: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (name, meta) in metas_in(dir, jars).await? {
+        for id in meta.requires.iter().filter(|id| !platform(&id_key(id))) {
+            wanted.entry(id_key(id)).or_default().insert(name.clone());
+        }
+    }
+    Ok(wanted
+        .into_iter()
+        .filter(|(id, _)| !provided.contains(id))
+        .map(|(id, by)| Missing { id, wanted_by: by.into_iter().collect() })
+        .collect())
+}
+
+/// Install what the mods in a folder need and do not have, and what that needs.
+///
+/// For mods that went in one by one with nobody looking at the whole. Which
+/// mod is short of something is read off the jars, and what to fetch for it off
+/// what its platform lists it as requiring, which `records` keeps. Whatever is
+/// still missing at the end is in `skipped`.
+#[allow(clippy::too_many_arguments)] // one folder's coordinates, travelling together
+pub async fn add_missing(
+    client: &reqwest::Client,
+    dir: &Path,
+    beside: Option<&Path>,
+    records: &mut Vec<ContentRecord>,
+    kind: ContentKind,
+    game_version: &str,
+    loader: &str,
+    curseforge_key: Option<&str>,
+    jars: &MetaCache,
+    progress: &Progress,
+) -> Result<InstallReport> {
+    let mut report = InstallReport {
+        installed: Vec::new(),
+        skipped: Vec::new(),
+        kind,
+        ignored_game_version: false,
+    };
+    let mut asked = HashSet::new();
+    loop {
+        progress.check_cancelled()?;
+        let missing = missing_in(dir, beside, loader, jars).await?;
+        let short: HashSet<&String> = missing.iter().flat_map(|m| &m.wanted_by).collect();
+        let mut fetch = Vec::new();
+        for record in records.iter().filter(|r| r.kind == kind && short.contains(&r.file_name)) {
+            let Some(provider) = Provider::parse(&record.provider) else { continue };
+            let have = installed_projects(records, &record.provider, kind);
+            for id in record.requires.iter().flatten().filter(|id| !have.contains(*id)) {
+                if asked.insert((provider, id.clone())) {
+                    fetch.push((provider, id.clone()));
+                }
+            }
+        }
+        // Nothing left to ask a platform for, which is the end either way.
+        if fetch.is_empty() {
+            report.skipped.extend(missing.iter().map(|m| {
+                format!("{} is still missing, and {} needs it", m.id, m.wanted_by.join(", "))
+            }));
+            return Ok(report);
+        }
+
+        progress.stage("Adding what the mods need", fetch.len() as u64).await;
+        for (provider, project_id) in fetch {
+            progress.check_cancelled()?;
+            let before = provided_ids(dir, beside, jars).await?;
+            let names: HashSet<String> =
+                metas_in(dir, jars).await?.into_iter().map(|(name, _)| name).collect();
+            let got = resolve_dependency(
+                client,
+                dir,
+                records,
+                provider,
+                &project_id,
+                kind,
+                game_version,
+                loader,
+                curseforge_key,
+                blocked::Fallback::live(progress),
+            )
+            .await;
+            match got {
+                Ok(Some((file, _))) => {
+                    progress.advance(1, &file).await;
+                    // The very file another platform had already brought.
+                    if names.contains(&file) {
+                        continue;
+                    }
+                    // Another build of something that is already here: a second
+                    // copy, which a loader refuses.
+                    let twice = jars.get(&dir.join(&file)).await.is_some_and(|meta| {
+                        !meta.primary.is_empty()
+                            && meta.primary.iter().all(|id| before.contains(&id_key(id)))
+                    });
+                    if twice {
+                        crate::instance::content::remove_in(dir, records, kind, &file).await?;
+                    } else {
+                        report.installed.push(file);
+                    }
+                }
+                Ok(None) => progress.advance(1, &project_id).await,
+                Err(e @ Error::Cancelled) => return Err(e),
+                Err(e) => {
+                    progress.advance(1, &project_id).await;
+                    report.skipped.push(format!("dependency {project_id}: {e}"));
+                }
+            }
+        }
+    }
+}
+
+/// Every mod id the jars in these folders answer to.
+async fn provided_ids(dir: &Path, beside: Option<&Path>, jars: &MetaCache) -> Result<HashSet<String>> {
+    let mut ids = HashSet::new();
+    for folder in [Some(dir), beside].into_iter().flatten() {
+        for (_, meta) in metas_in(folder, jars).await? {
+            ids.extend(meta.primary.iter().chain(&meta.bundled).map(|id| id_key(id)));
+        }
+    }
+    Ok(ids)
+}
+
+/// What each jar in a folder that is turned on says about itself. A folder that
+/// is not there has none.
+async fn metas_in(dir: &Path, jars: &MetaCache) -> Result<Vec<(String, JarMeta)>> {
+    let mut metas = Vec::new();
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return Ok(metas);
+    };
+    while let Some(entry) = entries.next_entry().await? {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.ends_with(".jar") {
+            if let Some(meta) = jars.get(&entry.path()).await {
+                metas.push((name, meta));
+            }
+        }
+    }
+    Ok(metas)
 }
 
 #[allow(clippy::too_many_arguments)]

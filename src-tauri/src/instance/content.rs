@@ -574,7 +574,7 @@ pub async fn list_in(
 
 /// Mod ids vary in punctuation across loaders — `cloth-config` on Fabric,
 /// `cloth_config` on NeoForge — and the same mod keeps its meaning across both.
-fn id_key(id: &str) -> String {
+pub(crate) fn id_key(id: &str) -> String {
     id.to_ascii_lowercase().replace('-', "_")
 }
 

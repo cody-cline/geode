@@ -124,6 +124,19 @@ pub async fn from_plan(
         }
     }
 
+    // A plan names what somebody wants, and not what those mods need.
+    let jars = crate::instance::jar::MetaCache::new();
+    match super::add_missing(client, paths, &mut server, curseforge_key, &jars, progress).await {
+        Ok(more) => {
+            report.installed.extend(more.installed);
+            report.skipped.extend(more.skipped);
+        }
+        Err(e) => {
+            let _ = server.save_if_present(paths).await;
+            return Err(e);
+        }
+    }
+
     server.save_if_present(paths).await?;
     Ok(report)
 }

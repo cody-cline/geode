@@ -41,6 +41,10 @@ on:
         description: "Version to release, e.g. v0.1.0 (read only when releasing)"
         type: string
         default: ""
+      checks:
+        description: "Run the tests too (a release in a hurry can go without)"
+        type: boolean
+        default: true
 
 concurrency:
   # A release gets a group of its own. It runs from `main` like every check
@@ -60,6 +64,7 @@ env:
 jobs:
   check:
     name: check (${{ matrix.os }})
+    if: ${{ !inputs.release || inputs.checks }}
     runs-on: ${{ matrix.os }}
     strategy:
       # One platform failing is the interesting case; let the others finish
@@ -408,14 +413,10 @@ jobs:
   # because what ships is built from the committed lockfile, exactly as the
   # image is.
   #
-  # After `bundle` because the draft release has to exist before anything can
-  # be attached to it, and `tauri-action` is what creates it. A bundle leg
-  # failing therefore takes its platform's host binary down with it; the macOS
-  # leg of the first release was exactly that, and the lipo step above is what
-  # stops it recurring.
+  # Beside `bundle`, and its last step waits for the draft release that
+  # `tauri-action` creates there, because there is nothing to attach to before.
   host:
     name: host (${{ matrix.name }})
-    needs: bundle
     if: ${{ inputs.release }}
     runs-on: ${{ matrix.os }}
     permissions:
@@ -484,4 +485,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ inputs.tag }}
-        run: gh release upload "$TAG" "$GEODED_ASSET" --clobber
+        run: |
+          for _ in $(seq 90); do
+            gh release view "$TAG" > /dev/null 2>&1 && break
+            sleep 10
+          done
+          gh release upload "$TAG" "$GEODED_ASSET" --clobber

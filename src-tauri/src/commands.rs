@@ -3371,6 +3371,43 @@ pub async fn list_server_client_only_mods(
     crate::server::listed_client_only(&state.paths, &server, &state.jars).await
 }
 
+/// What a server's mods need and it does not have.
+#[tauri::command]
+pub async fn list_server_missing_mods(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<crate::install::content::Missing>> {
+    let server = crate::server::load(&state.paths, &id).await?;
+    crate::server::missing_mods(&state.paths, &server, &state.jars).await
+}
+
+/// Install what a server's mods need and it does not have.
+#[tauri::command]
+pub async fn add_server_missing_mods(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<crate::install::content::InstallReport> {
+    let mut server = crate::server::load(&state.paths, &id).await?;
+    let cf_key = state.cf_key().await;
+    let progress = Progress::new(crate::desktop::sink(app), format!("server-missing:{id}"));
+    state.register_cancel(progress.id(), progress.cancel_flag());
+    let result = crate::server::add_missing(
+        &state.http,
+        &state.paths,
+        &mut server,
+        cf_key.as_deref(),
+        &state.jars,
+        &progress,
+    )
+    .await;
+    // Either way, as `install_server_content` does: what did go in is there.
+    let _ = server.save_if_present(&state.paths).await;
+    state.clear_cancel(progress.id());
+    progress.settle(&result).await;
+    result
+}
+
 /// Keep one of a server's mods off the packs it writes, or stop keeping it.
 ///
 /// The server goes on loading the file; no pack carries it. Allowed while the
