@@ -234,6 +234,7 @@ export default function Library() {
           <button
             className={clsx("btn", instances.length > 0 && "btn-primary")}
             onClick={() => setCreating(true)}
+            data-offer
           >
             New instance
             <kbd className={styles.newKey}>{actionHint("newThing")}</kbd>
@@ -377,6 +378,7 @@ function InstanceCard({
       className={clsx(styles.card, instance.running && styles.cardRunning)}
       role="row"
       data-row={instance.id}
+      data-thing={`instance:${instance.id}`}
       tabIndex={stop ? 0 : -1}
     >
       {/* The art leads. Instances without pack artwork get a generated wash

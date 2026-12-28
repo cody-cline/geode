@@ -747,6 +747,7 @@ export default function ServerContentTab({
           <button
             className="btn btn-primary"
             onClick={() => onBrowse(folder)}
+            data-offer
           >
             Browse
           </button>
@@ -781,7 +782,7 @@ export default function ServerContentTab({
             Only allow what you know.
           </p>
           {heldBack.slice(0, HELD_BACK_AT_ONCE).map((file) => (
-            <div key={file.path + file.sha256} className={styles.offerRow}>
+            <div key={file.path + file.sha256} className={styles.offerRow} data-menu>
               <span className={styles.fileName}>{file.path}</span>
               <button
                 className="btn btn-sm"
@@ -836,7 +837,7 @@ export default function ServerContentTab({
             to players with the pack; this server stops loading them.
           </p>
           {clientOnly.map((mod) => (
-            <div key={mod.file} className={styles.offerRow}>
+            <div key={mod.file} className={styles.offerRow} data-menu>
               <span className={styles.offerName}>{mod.name}</span>
               {!titleIsFileName(mod.file, mod.name) && (
                 <span className={styles.fileName}>{mod.file}</span>

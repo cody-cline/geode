@@ -162,6 +162,8 @@ export default function Servers() {
           <button
             className="btn"
             onClick={() => setBringing(true)}
+            data-offer
+            data-menu-label="Bring a server from another machine"
             title="Move or copy a server off another computer that is running Geode's headless host"
           >
             <Download size={14} />
@@ -170,6 +172,7 @@ export default function Servers() {
           <button
             className={clsx("btn", servers.length > 0 && "btn-primary")}
             onClick={() => setCreating(true)}
+            data-offer
           >
             New server
             <kbd className={styles.newKey}>{actionHint("newThing")}</kbd>
@@ -333,6 +336,7 @@ function ServerCard({
       className={clsx(styles.card, server.running && styles.cardRunning)}
       role="row"
       data-row={server.id}
+      data-thing={`server:${server.id}`}
       tabIndex={stop ? 0 : -1}
     >
       {/* An uploaded banner if there is one, otherwise the generated wash —

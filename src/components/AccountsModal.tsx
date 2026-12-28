@@ -203,8 +203,13 @@ export default function AccountsModal({ onClose }: { onClose: () => void }) {
             <div
               key={account.id}
               className={clsx(styles.account, account.active && styles.active)}
+              data-menu
             >
-              <button className={styles.pick} onClick={() => select(account.id)}>
+              <button
+                className={styles.pick}
+                onClick={() => select(account.id)}
+                data-menu-label={`Play as ${account.username}`}
+              >
                 <AccountAvatar account={account} size={32} />
                 <span className={styles.meta}>
                   <span className={styles.name}>{account.username}</span>

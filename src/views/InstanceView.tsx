@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { CSSProperties } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import clsx from "clsx";
 import {
   ArrowLeft,
@@ -30,9 +30,8 @@ import LogsTab from "./instance/LogsTab";
 import PackTab from "./instance/PackTab";
 import SettingsTab from "./instance/SettingsTab";
 import WorldsTab from "./instance/WorldsTab";
-import { api } from "../lib/api";
 import { useBackHandler } from "../lib/useBackHandler";
-import { launchInstance } from "../lib/actions";
+import { launchInstance, openFolder } from "../lib/actions";
 import { hashHue, relativeTime } from "../lib/format";
 import { HELD_SAYS, instanceHeld } from "../lib/held";
 import { rovingKey } from "../lib/rovingFocus";
@@ -84,7 +83,6 @@ export default function InstanceView({
 }) {
   const instances = useStore((s) => s.instances);
   const navigate = useStore((s) => s.navigate);
-  const reportError = useStore((s) => s.reportError);
   const progress = useStore((s) => s.progress[`launch:${id}`]);
   const held = useStore((s) => instanceHeld(s.progress, id));
   const logs = useStore((s) => s.logs[id]);
@@ -179,15 +177,6 @@ export default function InstanceView({
   const loaderLabel = LOADERS.find((l) => l.id === instance.loader)?.label;
   const preparing = Boolean(progress) && !instance.running;
 
-  async function openFolder() {
-    try {
-      const path = await api.instanceFolder(id);
-      await revealItemInDir(path);
-    } catch (e) {
-      reportError("Could not open the folder", e);
-    }
-  }
-
   if (browsing) {
     return <Browse lockedInstance={instance} onDone={() => setBrowsing(false)} />;
   }
@@ -207,7 +196,10 @@ export default function InstanceView({
 
   return (
     <>
-      <div className={clsx(styles.hero, hero && styles.heroArt)}>
+      <div
+        className={clsx(styles.hero, hero && styles.heroArt)}
+        data-thing={`instance:${id}`}
+      >
         {hero ? (
           <img className={styles.heroImg} src={hero} alt="" />
         ) : (
@@ -282,7 +274,7 @@ export default function InstanceView({
         </div>
 
         <div className={styles.headActions}>
-          <button className="btn" onClick={openFolder}>
+          <button className="btn" onClick={() => void openFolder("instance", id)}>
             <FolderOpen size={15} />
             Folder
           </button>

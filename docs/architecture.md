@@ -528,6 +528,11 @@ React 19 + TypeScript + Vite, zustand for state, CSS modules for styling.
   whitelist, the operators and both ban lists. `Browse` doubles as an embedded
   picker for an instance, a plan or a server, via optional props. Sharing also brings `components/JoinModal`
   (the player's side of a `geode://join` link) and `components/StatusNote`.
+- **Right-click** is one listener in `components/ContextMenu`, for every screen.
+  An instance or a server (`data-thing`) has a menu of its own; any other row
+  offers its own buttons (`lib/rowMenu.ts`), and an empty spot offers the
+  buttons marked `data-offer`. A text field keeps the webview's menu, which is
+  the only one that can paste.
 - **Store**: one zustand store in `lib/store.ts` — no context, no persist
   middleware, no per-view store. It holds routing and history, config,
   instances, servers, accounts, live progress and logs, toasts, and a back-handler

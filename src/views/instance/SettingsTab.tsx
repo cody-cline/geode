@@ -1,13 +1,14 @@
 import { useEffect, useState } from "react";
 import { Copy, Loader2, PackageOpen, Route, Trash2 } from "lucide-react";
 
+import DeleteInstanceModal from "../../components/DeleteInstanceModal";
 import ExportModal from "../../components/ExportModal";
 import ImageField from "../../components/ImageField";
 import GameSandboxSetting from "../../components/GameSandboxSetting";
 import Log4ShellSetting from "../../components/Log4ShellSetting";
-import Modal from "../../components/Modal";
 import ReplanModal from "../../components/ReplanModal";
 import StatusNote from "../../components/StatusNote";
+import { duplicateInstance } from "../../lib/actions";
 import { api, errorMessage } from "../../lib/api";
 import {
   forbiddenPlayerHint,
@@ -95,12 +96,14 @@ function envFromText(text: string): Record<string, string> {
 
 export default function SettingsTab({ instance }: { instance: Instance }) {
   const config = useStore((s) => s.config);
-  const navigate = useStore((s) => s.navigate);
   const toast = useStore((s) => s.toast);
   const reportError = useStore((s) => s.reportError);
   const refreshInstances = useStore((s) => s.refreshInstances);
 
   const [name, setName] = useState(instance.name);
+  // It can be renamed from a right-click with this form open, and the old name
+  // left standing in it would read as a change and be saved back.
+  useEffect(() => setName(instance.name), [instance.name]);
   const [group, setGroup] = useState(instance.group ?? "");
   const [notes, setNotes] = useState(instance.notes);
   const [overrides, setOverrides] = useState<InstanceOverrides>(instance.overrides);
@@ -346,28 +349,8 @@ export default function SettingsTab({ instance }: { instance: Instance }) {
 
   async function duplicate() {
     setDuplicating(true);
-    try {
-      const copy = await api.duplicateInstance(instance.id, `${instance.name} copy`);
-      await refreshInstances();
-      toast({ kind: "success", title: `Created ${copy.name}` });
-      navigate({ view: "instance", id: copy.id });
-    } catch (e) {
-      reportError("Could not duplicate", e);
-    } finally {
-      setDuplicating(false);
-    }
-  }
-
-  async function destroy() {
-    try {
-      await api.deleteInstance(instance.id);
-      await refreshInstances();
-      toast({ kind: "success", title: `Deleted ${instance.name}` });
-      navigate({ view: "library" });
-    } catch (e) {
-      reportError("Could not delete", e);
-      setConfirmDelete(false);
-    }
+    await duplicateInstance(instance);
+    setDuplicating(false);
   }
 
   const set = <K extends keyof InstanceOverrides>(key: K, value: InstanceOverrides[K]) =>
@@ -386,6 +369,32 @@ export default function SettingsTab({ instance }: { instance: Instance }) {
 
         <section className={styles.section}>
           <h2 className={styles.sectionTitle}>Identity</h2>
+
+          <div className={styles.grid2}>
+            <div>
+              <label className="label" htmlFor="inst-name">
+                Name
+              </label>
+              <input
+                id="inst-name"
+                className="input"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="label" htmlFor="inst-group">
+                Group
+              </label>
+              <input
+                id="inst-group"
+                className="input"
+                value={group}
+                placeholder="Ungrouped"
+                onChange={(e) => setGroup(e.target.value)}
+              />
+            </div>
+          </div>
 
           {/* Pictures save the moment they are chosen rather than waiting for
               the Save button: the file is copied on the spot, and showing a
@@ -418,32 +427,6 @@ export default function SettingsTab({ instance }: { instance: Instance }) {
               await refreshInstances();
             }}
           />
-
-          <div className={styles.grid2}>
-            <div>
-              <label className="label" htmlFor="inst-name">
-                Name
-              </label>
-              <input
-                id="inst-name"
-                className="input"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-              />
-            </div>
-            <div>
-              <label className="label" htmlFor="inst-group">
-                Group
-              </label>
-              <input
-                id="inst-group"
-                className="input"
-                value={group}
-                placeholder="Ungrouped"
-                onChange={(e) => setGroup(e.target.value)}
-              />
-            </div>
-          </div>
 
           <div>
             <label className="label" htmlFor="inst-notes">
@@ -973,43 +956,10 @@ export default function SettingsTab({ instance }: { instance: Instance }) {
       )}
 
       {confirmDelete && (
-        <Modal
-          title={`Delete ${instance.name}?`}
-          subtitle="This removes the instance folder, including its worlds, configs and mods. Nothing is backed up first, and it cannot be undone."
+        <DeleteInstanceModal
+          instance={instance}
           onClose={() => setConfirmDelete(false)}
-          // 460 is the width of the world-delete dialog this one now refers to:
-          // the same question asked about more, asked at the same size.
-          width={460}
-          footer={
-            <>
-              <button className="btn" onClick={() => setConfirmDelete(false)}>
-                Cancel
-              </button>
-              <button className="btn btn-danger" onClick={destroy}>
-                Delete permanently
-              </button>
-            </>
-          }
-        >
-          {/* The worlds, said out loud, because this screen's neighbour teaches
-              the opposite rule. Deleting one world on the Worlds tab zips it
-              first and says so, which is a promise a person generalises: they
-              learn that Geode will not let them lose a save. Deleting the whole
-              instance takes no backup of anything, and the world backups that
-              tab made are inside this folder too, so they go as well. "It
-              cannot be undone" does not carry any of that — it is the sentence
-              every delete dialog in every application says. */}
-          <p style={{ fontSize: 13, color: "var(--text-dim)", lineHeight: 1.6 }}>
-            Deleting a single world on the Worlds tab backs it up first. This
-            does not: every world in this instance goes with the folder, and so
-            do the world backups already taken on that tab, which are kept
-            inside it. Copy out anything you want to keep first.
-          </p>
-          <p style={{ fontSize: 13, color: "var(--text-dim)", lineHeight: 1.6 }}>
-            Shared downloads (Minecraft versions, libraries, assets) stay put and
-            will be reused by your other instances.
-          </p>
-        </Modal>
+        />
       )}
     </div>
   );

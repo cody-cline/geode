@@ -38,7 +38,7 @@ cargo test --lib           # unit tests — offline, fast, the ones that gate a 
 cargo clippy --all-targets # expected to be clean; treat a warning as a failure
 ```
 
-`npm test` runs `node --test src/lib/*.test.mjs` — today that is sixteen
+`npm test` runs `node --test src/lib/*.test.mjs` — today that is seventeen
 files, `src/lib/share.test.mjs`, `src/lib/blocked.test.mjs`,
 `src/lib/pack-update.test.mjs`, `src/lib/update.test.mjs`,
 `src/lib/types.test.mjs`, `src/lib/retarget.test.mjs`,
@@ -46,7 +46,8 @@ files, `src/lib/share.test.mjs`, `src/lib/blocked.test.mjs`,
 `src/lib/contrast.test.mjs`, `src/lib/mcversion.test.mjs`,
 `src/lib/serverConsole.test.mjs`, `src/lib/boundary.test.mjs`,
 `src/lib/glossary.test.mjs`, `src/lib/richtext.test.mjs`,
-`src/lib/plan.test.mjs` and `src/lib/held.test.mjs`. Twelve of those are
+`src/lib/plan.test.mjs`, `src/lib/held.test.mjs` and
+`src/lib/row-menu.test.mjs`. Thirteen of those are
 worth knowing apart. `types.test.mjs` is the only check anywhere that
 `types.ts` really mirrors the Rust struct it claims to — it reads the text of
 `types.ts` and `Settings.tsx` and asserts that the `close_to_tray` field
@@ -138,7 +139,9 @@ the CSP that is the actual backstop, because `tauri.conf.json` is parsed with
 runs the rule that keeps the target somebody picked when a plan is ranked
 again. `held.test.mjs` runs the one that turns Play and Start off while Geode
 is copying or restoring the files behind them, and reads the job ids and the
-buttons to check they ask it. The rest check
+buttons to check they ask it. `row-menu.test.mjs` runs what a right-click on a
+row offers, which is that row's own buttons, and fails when a list draws rows
+with neither `data-row` nor `data-menu` on them. The rest check
 their invariants by reading the `.tsx` or `.css` that holds them, because
 there is no DOM or React renderer under `npm test`. Everything else on the frontend is
 gated by `tsc` alone, which is strict (`noUnusedLocals`,

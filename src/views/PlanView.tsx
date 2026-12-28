@@ -604,7 +604,7 @@ export default function PlanView({ id }: { id: string }) {
             )}
             Re-check
           </button>
-          <button className="btn btn-primary" onClick={() => setAdding(true)}>
+          <button className="btn btn-primary" onClick={() => setAdding(true)} data-offer>
             <Plus size={14} />
             Add mods
           </button>
@@ -639,6 +639,7 @@ export default function PlanView({ id }: { id: string }) {
                     fit === "missing" && styles.rowMissing,
                   )}
                   onClick={() => void openMod(mod)}
+                  data-menu
                 >
                   <span className={styles.icon}>
                     {mod.iconUrl ? (
@@ -650,7 +651,9 @@ export default function PlanView({ id }: { id: string }) {
 
                   <span className={styles.rowText}>
                     {/* The click bubbles to the row; the button is for the keyboard. */}
-                    <button className={styles.rowName}>{mod.name}</button>
+                    <button className={styles.rowName} data-menu-label="Open">
+                      {mod.name}
+                    </button>
                     {mod.version && (
                       <span className={styles.rowWhere}>
                         Version {mod.version.number}, picked by you

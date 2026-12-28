@@ -1,6 +1,8 @@
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
+
 import { api, errorMessage } from "./api";
 import { useStore } from "./store";
-import type { Instance } from "./types";
+import type { Instance, Server } from "./types";
 
 /**
  * Launch an instance, doing the account check up front so the failure is a
@@ -76,5 +78,59 @@ export async function stopInstance(instance: Instance) {
     await refreshInstances();
   } catch (e) {
     reportError("Could not stop the game", e);
+  }
+}
+
+export async function duplicateInstance(instance: Instance) {
+  const { reportError, refreshInstances, toast, navigate } = useStore.getState();
+  try {
+    const copy = await api.duplicateInstance(instance.id, `${instance.name} copy`);
+    await refreshInstances();
+    toast({ kind: "success", title: `Created ${copy.name}` });
+    navigate({ view: "instance", id: copy.id });
+  } catch (e) {
+    reportError("Could not duplicate", e);
+  }
+}
+
+export async function openFolder(view: "instance" | "server", id: string) {
+  try {
+    await revealItemInDir(
+      await (view === "instance" ? api.instanceFolder(id) : api.serverFolder(id)),
+    );
+  } catch (e) {
+    useStore.getState().reportError("Could not open the folder", e);
+  }
+}
+
+// Starting takes out of Mods what only players' games run, and the admin may
+// have pressed Start from any screen, not only the console that also says so.
+export function sayMoved(moved: string[]) {
+  if (moved.length === 0) return;
+  useStore.getState().toast({
+    kind: "info",
+    title:
+      moved.length === 1
+        ? `Moved ${moved[0]} to Client mods`
+        : `Moved ${moved.length} mods to Client mods`,
+    body:
+      moved.length === 1
+        ? "It only runs in players' games, so this server keeps it for players and never loads it."
+        : `${moved.join(", ")} only run in players' games, so this server keeps them for players and never loads them.`,
+  });
+}
+
+/** Start or stop a server from outside its own screen. */
+export async function toggleServer(server: Server) {
+  const { navigate, refreshServers, reportError } = useStore.getState();
+  if (!server.running) navigate({ view: "server", id: server.id });
+  // The EULA is a question rather than a step, and its Start button asks it.
+  if (!server.running && server.needsEula && !server.eulaAccepted) return;
+  try {
+    if (server.running) await api.stopServer(server.id);
+    else sayMoved((await api.startServer(server.id)).moved);
+    await refreshServers();
+  } catch (e) {
+    reportError(`Could not ${server.running ? "stop" : "start"} ${server.name}`, e);
   }
 }

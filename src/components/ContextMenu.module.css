@@ -1,0 +1,55 @@
+/* The Share menu's looks, so the app has one kind of menu. */
+.menu {
+  composes: menu from "./ShareMenu.module.css";
+}
+
+/* With the element's name, here and below, so that what differs from the Share
+   menu wins whichever of the two stylesheets comes last. */
+div.menu {
+  /* Over a dialog (100) and over the toasts (200), because both have menus of
+     their own. */
+  z-index: 250;
+  min-width: 190px;
+  max-width: 340px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  outline: none;
+}
+
+.item {
+  composes: item from "./ShareMenu.module.css";
+}
+
+button.item:disabled {
+  color: var(--text-faint);
+  cursor: default;
+}
+
+button.item span {
+  min-width: 0;
+}
+
+button.danger {
+  color: var(--danger);
+}
+
+button.danger svg {
+  color: inherit;
+}
+
+.icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+.icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+.rule {
+  composes: rule from "./ShareMenu.module.css";
+}

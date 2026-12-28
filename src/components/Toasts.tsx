@@ -27,6 +27,8 @@ export default function Toasts() {
           <div
             key={toast.id}
             className={`${styles.toast} ${styles[toast.kind]}`}
+            data-menu
+            data-copy={[toast.title, toast.body].filter(Boolean).join("\n")}
             // A failure interrupts; everything else waits its turn.
             role={toast.kind === "error" ? "alert" : "status"}
           >

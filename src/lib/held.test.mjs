@@ -84,8 +84,11 @@ test("every button that starts the game asks", async () => {
       if (!text.includes("launchInstance(") || name === "OfflinePlayModal.tsx") continue;
       pressed.push(name);
       const button = text.slice(text.indexOf("void launchInstance("));
-      const disabled = button.match(/disabled=\{([^}]*)\}/)?.[1] ?? "";
-      const asked = text.match(/const (\w+) = useStore\(\((?:s|st)\) =>[^;]*instanceHeld\(/)?.[1];
+      // An attribute on a button, or a field of the right-click menu's entry.
+      const disabled = button.match(/disabled(?:=\{|: )([^},]*)/)?.[1] ?? "";
+      const asked = text.match(
+        /const (\w+) = (?:useStore\(\((?:s|st)\) =>[^;]*)?instanceHeld\(/,
+      )?.[1];
       assert.ok(asked, `${name} starts the game without asking whether the instance is held`);
       assert.ok(
         disabled.split("||").some((part) => part.trim() === asked),

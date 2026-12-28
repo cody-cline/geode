@@ -460,7 +460,7 @@ export default function PlanPacks({
                   const added = inPlan.has(modKey(mod));
                   const busy = opening === modKey(mod);
                   return (
-                    <div key={modKey(mod)} className={styles.modRow}>
+                    <div key={modKey(mod)} className={styles.modRow} data-menu>
                       {/* Opening is a press of its own rather than a press on
                           the row, because the row also holds Add — and a
                           `<button>` wrapped round another one is invalid, while
@@ -474,6 +474,7 @@ export default function PlanPacks({
                         className={styles.modOpen}
                         onClick={() => void openMod(mod)}
                         title={`Open ${mod.name}`}
+                        data-menu-label="Open"
                       >
                         <span className={styles.modIcon}>
                           {mod.iconUrl ? (

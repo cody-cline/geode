@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 
+import ContextMenu from "./components/ContextMenu";
 import JoinModal from "./components/JoinModal";
 import OfflinePlayModal from "./components/OfflinePlayModal";
 import PackLinkModal from "./components/PackLinkModal";
@@ -203,6 +204,7 @@ export default function App() {
           onClose={closeOfflinePlay}
         />
       )}
+      <ContextMenu />
       <Toasts />
     </div>
   );

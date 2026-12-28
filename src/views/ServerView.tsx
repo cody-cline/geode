@@ -8,7 +8,7 @@ import {
 } from "react";
 import type { KeyboardEvent } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import clsx from "clsx";
 import type { CSSProperties } from "react";
 import {
@@ -28,6 +28,7 @@ import {
   Upload,
 } from "lucide-react";
 
+import DeleteServerModal from "../components/DeleteServerModal";
 import ImageField from "../components/ImageField";
 import Log4ShellSetting from "../components/Log4ShellSetting";
 import SandboxSetting from "../components/SandboxSetting";
@@ -46,6 +47,7 @@ import ShareTab from "./server/ShareTab";
 import ShareMenu from "../components/ShareMenu";
 import type { ShareItem } from "../components/ShareMenu";
 import StatusNote from "../components/StatusNote";
+import { openFolder, sayMoved } from "../lib/actions";
 import { api, errorMessage } from "../lib/api";
 import {
   parseLine,
@@ -343,23 +345,6 @@ export default function ServerView({ id }: { id: string }) {
     );
   }
 
-  // Starting takes out of Mods what only players' games run, and the admin may
-  // have pressed Start from any tab, not only the console that also says so.
-  function sayMoved(moved: string[]) {
-    if (moved.length === 0) return;
-    toast({
-      kind: "info",
-      title:
-        moved.length === 1
-          ? `Moved ${moved[0]} to Client mods`
-          : `Moved ${moved.length} mods to Client mods`,
-      body:
-        moved.length === 1
-          ? "It only runs in players' games, so this server keeps it for players and never loads it."
-          : `${moved.join(", ")} only run in players' games, so this server keeps them for players and never loads them.`,
-    });
-  }
-
   async function start(server: Server) {
     // Mojang's EULA is the user's to accept, and asking before the first start
     // means the answer is not a failed boot followed by a second one.
@@ -468,14 +453,6 @@ export default function ServerView({ id }: { id: string }) {
     setCommand(next === null ? "" : history[next]);
   }
 
-  async function openFolder() {
-    try {
-      await revealItemInDir(await api.serverFolder(id));
-    } catch (e) {
-      reportError("Could not open the folder", e);
-    }
-  }
-
   /**
    * A server's pack is not a file somebody uploads — it is served by the
    * server itself, over its own address, while it is running. So there is no
@@ -543,7 +520,7 @@ export default function ServerView({ id }: { id: string }) {
 
   return (
     <>
-      <div className={styles.hero}>
+      <div className={styles.hero} data-thing={`server:${id}`}>
         {/* An uploaded banner wins, then the modpack's own artwork if this
             server was built from one, then the generated wash. */}
         {server.bannerPath ? (
@@ -639,7 +616,7 @@ export default function ServerView({ id }: { id: string }) {
         </div>
 
         <div className={styles.actions}>
-          <button className="btn" onClick={openFolder}>
+          <button className="btn" onClick={() => void openFolder("server", id)}>
             <FolderOpen size={15} />
             Folder
           </button>
@@ -739,6 +716,7 @@ export default function ServerView({ id }: { id: string }) {
         <div className={styles.console}>
           <div
             className={styles.scroll}
+            data-lines
             ref={scroller}
             onScroll={(e) => {
               const el = e.currentTarget;
@@ -1066,7 +1044,7 @@ function BackupsPane({
       ) : (
         <div className={styles.rows}>
           {items.map((info) => (
-            <div key={info.name} className={styles.row}>
+            <div key={info.name} className={styles.row} data-menu>
               <span className={styles.rowText}>
                 <span className={styles.rowName}>{info.name}</span>
                 <span className={styles.rowMeta}>
@@ -1273,7 +1251,7 @@ function SchedulesSection({ server }: { server: Server }) {
       ) : (
         <div className={styles.rows}>
           {draft.map((schedule) => (
-            <div key={schedule.id} className={styles.row}>
+            <div key={schedule.id} className={styles.row} data-menu>
               <label className={styles.rowToggle}>
                 <input
                   type="checkbox"
@@ -1378,30 +1356,31 @@ function SettingsTab({ server }: { server: Server }) {
   }, []);
   const refreshServers = useStore((s) => s.refreshServers);
   const reportError = useStore((s) => s.reportError);
-  const navigate = useStore((s) => s.navigate);
+  const [name, setName] = useState(server.name);
+  // It can be renamed from a right-click with this form open, and the old name
+  // left standing in it would read as a change and be saved back.
+  useEffect(() => setName(server.name), [server.name]);
   const [draft, setDraft] = useState<ServerSettings>(server.settings);
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [transferring, setTransferring] = useState(false);
 
   // Images and properties save themselves, so the bar is only ever about the
-  // Java and Running settings above it.
-  const dirty = JSON.stringify(draft) !== JSON.stringify(server.settings);
+  // name and the Java and Running settings above it. Trimmed, because that is
+  // what gets saved, and a space at the end would keep the bar up for good.
+  const dirty =
+    name.trim() !== server.name ||
+    JSON.stringify(draft) !== JSON.stringify(server.settings);
 
-  async function destroy() {
-    try {
-      await api.deleteServer(server.id);
-      await refreshServers();
-      navigate({ view: "servers" });
-    } catch (e) {
-      reportError(`Could not delete ${server.name}`, e);
-    }
+  function discard() {
+    setName(server.name);
+    setDraft(server.settings);
   }
 
   async function save() {
     setSaving(true);
     try {
-      await api.updateServer(server.id, { settings: draft });
+      await api.updateServer(server.id, { name, settings: draft });
       await refreshServers();
     } catch (e) {
       reportError("Could not save settings", e);
@@ -1413,7 +1392,20 @@ function SettingsTab({ server }: { server: Server }) {
   return (
     <div className={styles.settings}>
       <section className={styles.section}>
-        <h2 className={styles.sectionTitle}>Appearance</h2>
+        <h2 className={styles.sectionTitle}>Identity</h2>
+        <div className={styles.grid} style={{ marginBottom: 14 }}>
+          <div>
+            <label className="label" htmlFor="server-rename">
+              Name
+            </label>
+            <input
+              id="server-rename"
+              className="input"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+          </div>
+        </div>
         <ImageField
           label="Icon"
           hint="Shown in the sidebar and on the servers list. Leave it empty for the generated initials tile."
@@ -1678,7 +1670,7 @@ function SettingsTab({ server }: { server: Server }) {
       {dirty && (
         <div className={"save-bar"}>
           <span className="save-hint">You have unsaved changes.</span>
-          <button className="btn" onClick={() => setDraft(server.settings)}>
+          <button className="btn" onClick={discard}>
             Discard
           </button>
           <button className="btn btn-primary" onClick={save} disabled={saving}>
@@ -1689,27 +1681,7 @@ function SettingsTab({ server }: { server: Server }) {
       )}
 
       {confirmDelete && (
-        <Modal
-          title={`Delete ${server.name}?`}
-          subtitle="This removes the whole server folder."
-          onClose={() => setConfirmDelete(false)}
-          width={460}
-          footer={
-            <>
-              <button className="btn" onClick={() => setConfirmDelete(false)}>
-                Cancel
-              </button>
-              <button className="btn btn-danger" onClick={() => void destroy()}>
-                Delete
-              </button>
-            </>
-          }
-        >
-          <p className={styles.eula}>
-            Its world, its configuration, its installed content and every backup
-            taken of it go with it. Nothing here is recoverable afterwards.
-          </p>
-        </Modal>
+        <DeleteServerModal server={server} onClose={() => setConfirmDelete(false)} />
       )}
     </div>
   );

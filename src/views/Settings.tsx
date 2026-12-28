@@ -781,7 +781,7 @@ function AccountsSettings() {
         ) : (
           <div className={styles.accountList}>
             {accounts.map((account) => (
-              <div key={account.id} className={styles.accountRow}>
+              <div key={account.id} className={styles.accountRow} data-menu>
                 <AccountAvatar account={account} size={30} />
                 <span className={styles.accountText}>
                   <strong>{account.username}</strong>
@@ -967,7 +967,7 @@ function HostSettings() {
         ) : (
           <div className={styles.accountList}>
             {hosts.map((host) => (
-              <div key={host.id} className={styles.accountRow}>
+              <div key={host.id} className={styles.accountRow} data-menu>
                 <ServerIcon size={16} />
                 <span className={styles.accountText}>
                   {host.name}

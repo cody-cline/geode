@@ -821,7 +821,7 @@ export default function ContentTab({
               *here*, and the screen it opens is the means. The noun goes at
               the width the pane narrows at — the strip on the left of this
               row has been saying which folder all along. */}
-          <button className="btn btn-primary" onClick={onBrowse}>
+          <button className="btn btn-primary" onClick={onBrowse} data-offer>
             <Plus size={15} />
             {/* One flex item, so the gap between the icon and the word is the
                 button's own and the space before the noun is a space. */}

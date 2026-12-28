@@ -128,6 +128,7 @@ export default function Plans() {
           )}
           onClick={create}
           disabled={creating}
+          data-offer
         >
           {creating ? <Loader2 size={14} className="spin" /> : <Plus size={14} />}
           New plan
@@ -199,6 +200,7 @@ export default function Plans() {
                 <button
                   className={styles.cardBody}
                   onClick={() => navigate({ view: "plan", id: plan.id })}
+                  data-menu-label="Open"
                 >
                   <h3 className={styles.cardName}>{plan.name}</h3>
                   <p className={styles.cardMeta}>

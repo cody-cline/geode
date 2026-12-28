@@ -269,7 +269,7 @@ export default function LogsTab({
         </div>
       </div>
 
-      <div ref={scroller} className={styles.console} onScroll={onScroll}>
+      <div ref={scroller} className={styles.console} onScroll={onScroll} data-lines>
         {entries.length === 0 ? (
           <div className={styles.empty}>
             <Terminal size={30} className={styles.emptyIcon} />

@@ -161,13 +161,14 @@ export default function LogFilesPanel({ source }: { source: LogSource }) {
           </div>
         ) : (
           files.map((file) => (
-            <div key={file.name} className={styles.row}>
+            <div key={file.name} className={styles.row} data-menu>
               <button
                 className={clsx(
                   styles.entry,
                   chosen === file.name && styles.entryActive,
                 )}
                 onClick={() => setChosen(file.name)}
+                data-menu-label="Open"
               >
                 <FileText size={13} />
                 <span className={styles.entryText}>

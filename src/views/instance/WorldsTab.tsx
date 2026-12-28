@@ -440,6 +440,7 @@ export default function WorldsTab({ instance }: { instance: Instance }) {
               <div
                 key={world.folder}
                 className={clsx(styles.row, world.trouble && styles.troubled)}
+                data-menu
               >
                 <div className={styles.worldIcon}>
                   {world.trouble ? <TriangleAlert size={16} /> : <Earth size={16} />}
@@ -630,7 +631,7 @@ export default function WorldsTab({ instance }: { instance: Instance }) {
             the world back where it was.
           </p>
           {orphaned.map(({ folder, list }) => (
-            <div key={folder} className={styles.row}>
+            <div key={folder} className={styles.row} data-menu>
               <div className={styles.worldIcon}>
                 <FileArchive size={16} />
               </div>
@@ -828,7 +829,7 @@ export default function WorldsTab({ instance }: { instance: Instance }) {
         >
           <div className={styles.backups}>
             {backupsFor(asking.world.folder).map((backup) => (
-              <div key={backup.name} className={styles.backupRow}>
+              <div key={backup.name} className={styles.backupRow} data-menu>
                 <div className={styles.itemText}>
                   <span className={styles.backupName}>{backup.name}</span>
                   <div className={styles.itemMeta}>

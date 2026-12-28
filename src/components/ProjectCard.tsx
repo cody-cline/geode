@@ -168,6 +168,7 @@ export default function ProjectCard({
                 <button
                   type="button"
                   className={styles.nameBtn}
+                  data-menu-label="Open"
                   tabIndex={tabStop ? 0 : -1}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -220,6 +221,7 @@ export default function ProjectCard({
                   tabIndex={-1}
                   onClick={() => onChooseFabric?.(false)}
                   title={`Install the ${nativeLoaderLabel} build`}
+                  data-menu-label={`Use the ${nativeLoaderLabel} build`}
                 >
                   {nativeLoaderLabel}
                 </button>
@@ -233,6 +235,7 @@ export default function ProjectCard({
                   tabIndex={-1}
                   onClick={() => onChooseFabric?.(true)}
                   title="Install the Fabric build instead and run it through Sinytra Connector — useful when another mod expects the Fabric one"
+                  data-menu-label="Use the Fabric build"
                 >
                   <Blocks size={10} />
                   Fabric

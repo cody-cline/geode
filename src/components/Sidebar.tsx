@@ -134,6 +134,7 @@ export default function Sidebar() {
           onClick={() => setCreating(true)}
           title="New instance"
           aria-label="New instance"
+          data-offer
         >
           <Plus size={15} />
         </button>
@@ -161,6 +162,7 @@ export default function Sidebar() {
                 isActive({ view: "instance", id: instance.id }) && styles.navActive,
               )}
               onClick={() => navigate({ view: "instance", id: instance.id })}
+              data-thing={`instance:${instance.id}`}
               title={instance.name}
             >
               <InstanceIcon instance={instance} size={22} />
@@ -182,6 +184,7 @@ export default function Sidebar() {
           onClick={() => setCreatingServer(true)}
           title="New server"
           aria-label="New server"
+          data-offer
         >
           <Plus size={15} />
         </button>
@@ -203,6 +206,7 @@ export default function Sidebar() {
                 styles.navActive,
             )}
             onClick={() => navigate({ view: "server", id: server.id })}
+            data-thing={`server:${server.id}`}
             title={server.name}
           >
             {/* The same icon an instance gets. It only needs a name to
