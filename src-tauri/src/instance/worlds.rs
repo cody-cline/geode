@@ -1058,7 +1058,7 @@ fn world_root(zip: &mut zip::ZipArchive<std::fs::File>) -> Result<String> {
         if entry.is_dir() {
             continue;
         }
-        let name = entry.name().replace('\\', "/");
+        let name = entry.name()?.replace('\\', "/");
         let Some(parent) = name.strip_suffix(LEVEL_DAT) else {
             continue;
         };
@@ -1122,7 +1122,7 @@ fn extract(
     let mut unpacked: u64 = 0;
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i)?;
-        let name = entry.name().replace('\\', "/");
+        let name = entry.name()?.replace('\\', "/");
         let Some(rel) = name.strip_prefix(prefix) else {
             continue;
         };
@@ -2404,7 +2404,7 @@ mod tests {
 
         let file = std::fs::File::create(at).unwrap();
         let mut zip = zip::ZipWriter::new(file);
-        let options: zip::write::FileOptions<'_, ()> =
+        let options: zip::write::SimpleFileOptions =
             zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         for (name, body) in entries {
             if let Some(dir) = name.strip_suffix('/') {

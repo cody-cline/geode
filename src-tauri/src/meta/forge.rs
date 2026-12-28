@@ -357,7 +357,7 @@ fn unpack_installer(
         // `maven/` prefix never matches, so the embedded library tree is
         // silently not unpacked and the loader install fails later with a
         // missing jar instead of here with a reason.
-        let name = entry.name().replace('\\', "/");
+        let name = entry.name()?.replace('\\', "/");
 
         match name.as_str() {
             "install_profile.json" => {
@@ -777,7 +777,7 @@ mod tests {
         {
             let file = std::fs::File::create(&installer).unwrap();
             let mut zip = zip::ZipWriter::new(file);
-            let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default()
+            let options: zip::write::SimpleFileOptions = zip::write::FileOptions::default()
                 .compression_method(zip::CompressionMethod::Deflated);
             for (name, body) in [
                 ("install_profile.json", "{}"),
@@ -828,7 +828,7 @@ mod tests {
         let installer = paths.loader_installer("neoforge", loader).unwrap();
         std::fs::create_dir_all(installer.parent().unwrap()).unwrap();
         let mut zip = zip::ZipWriter::new(std::fs::File::create(&installer).unwrap());
-        let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+        let options: zip::write::SimpleFileOptions = zip::write::FileOptions::default();
         for (name, body) in entries {
             zip.start_file(*name, options).unwrap();
             zip.write_all(body).unwrap();
@@ -1042,7 +1042,7 @@ mod tests {
         {
             use std::io::Write;
             let mut zip = zip::ZipWriter::new(&mut tool);
-            let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+            let options: zip::write::SimpleFileOptions = zip::write::FileOptions::default();
             zip.start_file("META-INF/MANIFEST.MF", options).unwrap();
             zip.write_all(b"Main-Class: tool.Main\n").unwrap();
             zip.finish().unwrap();

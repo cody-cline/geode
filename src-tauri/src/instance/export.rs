@@ -859,7 +859,7 @@ mod tests {
 
         let dest = scratch.paths.root.join("planned-Mrpack.pack");
         let mut zip = zip::ZipArchive::new(std::fs::File::open(&dest).unwrap()).unwrap();
-        let mut names: Vec<String> = zip.file_names().map(str::to_string).collect();
+        let mut names: Vec<String> = zip.file_names().map(|n| n.unwrap().into_owned()).collect();
         names.sort();
         assert_eq!(names, ["modrinth.index.json", "overrides/config/x.toml"]);
 

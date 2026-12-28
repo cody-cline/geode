@@ -607,7 +607,7 @@ fn cdn_body(held: &[Held], path: &str) -> Vec<u8> {
 fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for (name, bytes) in entries {
-        let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+        let options: zip::write::SimpleFileOptions = zip::write::FileOptions::default();
         zip.start_file(*name, options).expect("entry");
         zip.write_all(bytes).expect("write");
     }
@@ -756,7 +756,7 @@ fn manifest(files: &[(u32, u32, bool)]) -> String {
 fn pack_with(dir: &Path, manifest: &str) -> PathBuf {
     let path = dir.join("pack.zip");
     let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).expect("create"));
-    let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+    let options: zip::write::SimpleFileOptions = zip::write::FileOptions::default();
     zip.start_file("manifest.json", options).expect("entry");
     zip.write_all(manifest.as_bytes()).expect("write");
     zip.finish().expect("finish");

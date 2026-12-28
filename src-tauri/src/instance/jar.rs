@@ -227,11 +227,12 @@ fn declaration<R: Read + Seek>(zip: &mut zip::ZipArchive<R>) -> Option<JarMeta> 
 
 fn nested_jar_names<R: Read + Seek>(zip: &mut zip::ZipArchive<R>) -> Vec<String> {
     zip.file_names()
+        .flatten()
         .filter(|n| {
             n.ends_with(".jar")
                 && (n.starts_with("META-INF/jars/") || n.starts_with("META-INF/jarjar/"))
         })
-        .map(str::to_string)
+        .map(|n| n.into_owned())
         .collect()
 }
 
@@ -704,7 +705,7 @@ pub(crate) mod tests {
     pub(crate) fn fabric_jar(id: &str, environment: &str) -> Vec<u8> {
         use std::io::Write;
         let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+        let options: zip::write::SimpleFileOptions = zip::write::FileOptions::default();
         zip.start_file("fabric.mod.json", options).unwrap();
         zip.write_all(
             format!(
@@ -998,7 +999,7 @@ dependencies:
     fn write_jar(dest: &Path, entries: &[(&str, &[u8])]) {
         use std::io::Write;
         let mut zip = zip::ZipWriter::new(std::fs::File::create(dest).unwrap());
-        let options: zip::write::FileOptions<'_, ()> =
+        let options: zip::write::SimpleFileOptions =
             zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         for (name, bytes) in entries {
             zip.start_file(*name, options).unwrap();

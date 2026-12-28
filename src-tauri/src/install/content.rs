@@ -2890,7 +2890,7 @@ mod naming_tests {
         .unwrap();
 
         let mut zip = zip::ZipWriter::new(std::fs::File::create(dest).unwrap());
-        let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+        let options: zip::write::SimpleFileOptions = zip::write::FileOptions::default();
         zip.start_file("modrinth.index.json", options).unwrap();
         zip.write_all(&index).unwrap();
         for (name, bytes) in extra {

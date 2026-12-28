@@ -686,7 +686,7 @@ fn zip_names(archive: &Path) -> BTreeSet<String> {
     let mut zip = zip::ZipArchive::new(file).expect("a zip");
     let mut names = BTreeSet::new();
     for i in 0..zip.len() {
-        names.insert(zip.by_index(i).expect("entry").name().to_string());
+        names.insert(zip.by_index(i).expect("entry").name().unwrap().to_string());
     }
     names
 }

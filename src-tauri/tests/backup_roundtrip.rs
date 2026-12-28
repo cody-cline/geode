@@ -221,6 +221,41 @@ async fn a_server_with_no_files_cannot_be_backed_up() {
     let _ = tokio::fs::remove_dir_all(&paths.root).await;
 }
 
+/// A plugin on Linux may call a file something Windows would not. The zip
+/// library has a check of its own that holds every name to Windows' rules, and
+/// a restore that asked it left such a file out and said nothing.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_name_windows_would_refuse_comes_back() {
+    let paths = scratch("names");
+    populate(&paths, "srv").await;
+    let odd = ["plugins/homes/a:b.yml", "plugins/homes/aux.json", "plugins/homes/dot.", "world/dätä/mañana.dat"];
+    for name in odd {
+        write(paths.server_run("srv").join(name), name.as_bytes()).await;
+    }
+
+    let info = backup::create(&paths, &ServerRegistry::default(), "srv", &Progress::silent("test"))
+        .await
+        .expect("backup");
+    tokio::fs::remove_dir_all(paths.server_run("srv")).await.unwrap();
+    backup::restore(
+        &paths,
+        &ServerRegistry::default(),
+        "srv",
+        &info.name,
+        &Progress::silent("test"),
+    )
+    .await
+    .expect("restore");
+
+    for name in odd {
+        let back = tokio::fs::read(paths.server_run("srv").join(name)).await;
+        assert_eq!(back.ok().as_deref(), Some(name.as_bytes()), "{name} was left out");
+    }
+
+    let _ = tokio::fs::remove_dir_all(&paths.root).await;
+}
+
 /// A zip entry has to be told beforehand that it will pass 4 GiB. One that was
 /// not is cut off there and dropped, and a server's backup goes on without a
 /// file it cannot read, so the backup said nothing of what it had left out.

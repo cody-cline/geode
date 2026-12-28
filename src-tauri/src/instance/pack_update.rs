@@ -1412,7 +1412,7 @@ mod tests {
 
         std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
         let mut zip = zip::ZipWriter::new(std::fs::File::create(dest).unwrap());
-        let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+        let options: zip::write::SimpleFileOptions = zip::write::FileOptions::default();
         zip.start_file("modrinth.index.json", options).unwrap();
         zip.write_all(&serde_json::to_vec(&index).unwrap()).unwrap();
         for (name, bytes) in overrides {
@@ -1440,7 +1440,7 @@ mod tests {
         });
         std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
         let mut zip = zip::ZipWriter::new(std::fs::File::create(dest).unwrap());
-        let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+        let options: zip::write::SimpleFileOptions = zip::write::FileOptions::default();
         zip.start_file("manifest.json", options).unwrap();
         zip.write_all(&serde_json::to_vec(&manifest).unwrap())
             .unwrap();

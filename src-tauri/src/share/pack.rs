@@ -3967,7 +3967,7 @@ mod tests {
         let file = std::fs::File::open(archive).unwrap();
         let mut zip = zip::ZipArchive::new(file).unwrap();
         (0..zip.len())
-            .map(|i| zip.by_index(i).unwrap().name().to_string())
+            .map(|i| zip.by_index(i).unwrap().name().unwrap().to_string())
             .collect()
     }
 
@@ -5018,7 +5018,7 @@ mod tests {
         for (spaces, readable) in [(1024, true), (9 * 1024 * 1024, false)] {
             let archive = dir.join(format!("{spaces}.geodepack"));
             let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
-            let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+            let options: zip::write::SimpleFileOptions = zip::write::FileOptions::default();
             zip.start_file(Manifest::PATH, options).unwrap();
             zip.write_all(&json).unwrap();
             zip.write_all(&vec![b' '; spaces]).unwrap();
@@ -5291,7 +5291,7 @@ mod tests {
                 let mut e = zip.by_index(i).unwrap();
                 let mut bytes = Vec::new();
                 e.read_to_end(&mut bytes).unwrap();
-                entries.push((e.name().to_string(), bytes));
+                entries.push((e.name().unwrap().to_string(), bytes));
             }
         }
         let mut manifest: Manifest = entries
@@ -5302,7 +5302,7 @@ mod tests {
         edit(&mut manifest);
 
         let mut zip = zip::ZipWriter::new(std::fs::File::create(archive).unwrap());
-        let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+        let options: zip::write::SimpleFileOptions = zip::write::FileOptions::default();
         for (name, bytes) in entries.iter().filter(|(n, _)| n != Manifest::PATH) {
             zip.start_file(name.as_str(), options).unwrap();
             zip.write_all(bytes).unwrap();
@@ -5320,7 +5320,7 @@ mod tests {
     fn write_pack(dest: &Path, index: &serde_json::Value, manifest: &Manifest, extra: &[(&str, &[u8])]) {
         use std::io::Write;
         let mut zip = zip::ZipWriter::new(std::fs::File::create(dest).unwrap());
-        let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+        let options: zip::write::SimpleFileOptions = zip::write::FileOptions::default();
         zip.start_file("modrinth.index.json", options).unwrap();
         zip.write_all(&serde_json::to_vec(index).unwrap()).unwrap();
         zip.start_file(Manifest::PATH, options).unwrap();
@@ -11005,7 +11005,7 @@ mod tests {
 
         let archive = dir.join("theirs.geodepack");
         let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
-        let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+        let options: zip::write::SimpleFileOptions = zip::write::FileOptions::default();
         zip.start_file("manifest.json", options).unwrap();
         zip.write_all(
             br#"{"manifestType":"minecraftModpack","manifestVersion":1,

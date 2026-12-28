@@ -154,8 +154,8 @@ a normal `cargo test` — `sandbox.rs` (a program inside the sandbox that tries 
 get out, and with `--ignored` real servers in it), `pack_host.rs`,
 `pack_reader.rs` and `host_lock.rs` (the process players talk to, the one that
 opens packs and a locked `geoded`, each started for real and asked through
-`/proc` what it can reach), `backup_roundtrip.rs` (five tests that write and
-restore a real zip, and an ignored sixth that does it with a file over 4 GiB),
+`/proc` what it can reach), `backup_roundtrip.rs` (six tests that write and
+restore a real zip, and an ignored seventh that does it with a file over 4 GiB),
 `header_wire_format.rs` (one that proves a bcrypt CurseForge key reaches the
 socket unmangled) and `curseforge_fingerprints.rs` (24 that pin what a
 fingerprint lookup puts on the wire).

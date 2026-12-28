@@ -74,8 +74,10 @@ tauri-plugin-single-instance = { version = "2", features = ["deep-link"], option
 # the 0.12 here, which is a second client over the same hyper rather than a
 # second HTTP stack. Optional like the rest of Tauri: a host nobody sits at
 # replaces itself the way everything else on it is replaced, by whoever pulls
-# the image.
-tauri-plugin-updater = { version = "2", optional = true }
+# the image. Its defaults without `zip`: that one is for updates packed in a
+# .zip or a .tar.gz, ours are the installers and the AppImage as they are, and
+# it holds an old `zip` with known holes in it.
+tauri-plugin-updater = { version = "2", optional = true, default-features = false, features = ["rustls-tls", "system-proxy"] }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -120,7 +122,7 @@ semver = "1"
 sha1 = "0.10"
 sha2 = "0.10"
 hex = "0.4"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 # `serde` and `std` are what `toml::Table` and `toml::to_string` are behind,
 # and both are used — `instance/jar.rs` reads a mod's `fabric.mod.json`
 # neighbour and `instance/prism.rs` writes Prism's `instance.cfg`. The desktop

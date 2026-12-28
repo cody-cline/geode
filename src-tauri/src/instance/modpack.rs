@@ -424,8 +424,8 @@ pub(crate) fn open_pack(archive: &Path) -> Result<zip::ZipArchive<std::fs::File>
 ///
 /// Opened once through a reader that stops after `budget` bytes, then again
 /// for real. Counting what is read holds however the zip reader settles on a
-/// directory — and it will try every end-of-directory record in the file
-/// before giving up. What it does not cover is the count of files the zip
+/// directory — and it can try more than one end-of-directory record before
+/// giving up. What it does not cover is the count of files the zip
 /// declares: the reader sizes its list from that count before reading any
 /// entry, and the seeks to find the count spend almost none of the budget.
 fn open_pack_within(archive: &Path, budget: u64) -> Result<zip::ZipArchive<std::fs::File>> {
@@ -2423,7 +2423,7 @@ pub(super) fn lay_out(
 
     let file = std::fs::File::create(dest)?;
     let mut zip = zip::ZipWriter::new(file);
-    let options: zip::write::FileOptions<'_, ()> =
+    let options: zip::write::SimpleFileOptions =
         zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
 
     for (name, bytes) in &named {
@@ -2913,7 +2913,7 @@ mod tests {
             .unwrap();
 
             let zip = zip::ZipArchive::new(std::fs::File::open(&dest).unwrap()).unwrap();
-            let mut names: Vec<String> = zip.file_names().map(str::to_string).collect();
+            let mut names: Vec<String> = zip.file_names().map(|n| n.unwrap().into_owned()).collect();
             names.sort();
             let mut expected: Vec<String> = if what == "nothing" {
                 vec!["modrinth.index.json".to_string()]
@@ -2960,7 +2960,7 @@ mod tests {
         .unwrap();
 
         let zip = zip::ZipArchive::new(std::fs::File::open(&dest).unwrap()).unwrap();
-        let mut names: Vec<String> = zip.file_names().map(str::to_string).collect();
+        let mut names: Vec<String> = zip.file_names().map(|n| n.unwrap().into_owned()).collect();
         names.sort();
         assert_eq!(
             names,
@@ -3151,7 +3151,7 @@ mod tests {
         // address the only copy the recipient can get.
         let zip = zip::ZipArchive::new(std::fs::File::open(&dest).unwrap()).unwrap();
         assert!(
-            !zip.file_names().any(|n| n.starts_with("overrides/mods/")),
+            !zip.file_names().any(|n| n.unwrap().starts_with("overrides/mods/")),
             "a mod travelled as bytes, which would make a dead address harmless"
         );
     }
@@ -3227,7 +3227,7 @@ mod tests {
     fn entries(archive: &Path) -> Vec<String> {
         let mut zip = zip::ZipArchive::new(std::fs::File::open(archive).unwrap()).unwrap();
         let mut names: Vec<String> = (0..zip.len())
-            .map(|i| zip.by_index(i).unwrap().name().to_string())
+            .map(|i| zip.by_index(i).unwrap().name().unwrap().to_string())
             .collect();
         names.sort();
         names
@@ -3570,7 +3570,7 @@ mod tests {
     fn write_zip(dest: &Path, entries: &[(&str, &[u8], zip::CompressionMethod)]) {
         let mut zip = zip::ZipWriter::new(std::fs::File::create(dest).unwrap());
         for (name, bytes, method) in entries {
-            let options: zip::write::FileOptions<'_, ()> =
+            let options: zip::write::SimpleFileOptions =
                 zip::write::FileOptions::default().compression_method(*method);
             zip.start_file(*name, options).unwrap();
             zip.write_all(bytes).unwrap();

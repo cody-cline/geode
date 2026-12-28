@@ -135,8 +135,9 @@ pub fn from_zip(
     zip: &mut zip::ZipArchive<std::fs::File>,
     picked: &Path,
 ) -> Result<Option<PrismInstance>> {
-    let Some(prefix) = zip
-        .file_names()
+    let names = zip.file_names().collect::<zip::result::ZipResult<Vec<_>>>()?;
+    let Some(prefix) = names
+        .iter()
         .filter(|name| name.rsplit('/').next() == Some(CFG))
         .min_by_key(|name| (name.matches('/').count(), *name))
         .map(|name| name[..name.len() - CFG.len()].to_string())
@@ -146,7 +147,7 @@ pub fn from_zip(
 
     let holds = |dir: &str| {
         let under = format!("{prefix}{dir}/");
-        zip.file_names().any(|name| name.starts_with(&under))
+        names.iter().any(|name| name.starts_with(&under))
     };
     let game_dir = if !holds(GAME_DIR) && holds(OLD_GAME_DIR) {
         OLD_GAME_DIR
@@ -154,8 +155,8 @@ pub fn from_zip(
         GAME_DIR
     };
     let under = format!("{prefix}{game_dir}/");
-    let file_count = zip
-        .file_names()
+    let file_count = names
+        .iter()
         .filter(|name| name.starts_with(&under) && !name.ends_with('/'))
         .count();
 
@@ -1482,7 +1483,7 @@ project-id = 1649197
     fn write_zip(dest: &Path, entries: &[(&str, &str)]) {
         let mut zip = zip::ZipWriter::new(std::fs::File::create(dest).unwrap());
         for (name, body) in entries {
-            let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+            let options: zip::write::SimpleFileOptions = zip::write::FileOptions::default();
             zip.start_file(*name, options).unwrap();
             zip.write_all(body.as_bytes()).unwrap();
         }
@@ -2364,7 +2365,7 @@ project-id = 1649197
     fn entries(archive: &Path) -> Vec<String> {
         let mut zip = zip::ZipArchive::new(std::fs::File::open(archive).unwrap()).unwrap();
         let mut names: Vec<String> = (0..zip.len())
-            .map(|i| zip.by_index(i).unwrap().name().to_string())
+            .map(|i| zip.by_index(i).unwrap().name().unwrap().to_string())
             .collect();
         names.sort();
         names

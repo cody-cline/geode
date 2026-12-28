@@ -206,7 +206,7 @@ fn jar(id: &str, name: &str, environment: &str) -> Vec<u8> {
         "environment": environment,
     });
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let options: zip::write::FileOptions<'_, ()> =
+    let options: zip::write::SimpleFileOptions =
         zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     zip.start_file("fabric.mod.json", options).unwrap();
     zip.write_all(declaration.to_string().as_bytes()).unwrap();
@@ -347,7 +347,7 @@ fn link_to(port: u16, code: &Code, pin: Pin) -> Link {
 fn entries(pack: &Path) -> Vec<String> {
     let file = std::fs::File::open(pack).expect("the pack was written");
     let zip = zip::ZipArchive::new(file).expect("the pack opens as a zip");
-    let mut names: Vec<String> = zip.file_names().map(str::to_string).collect();
+    let mut names: Vec<String> = zip.file_names().map(|n| n.unwrap().into_owned()).collect();
     names.sort();
     names
 }
@@ -369,12 +369,12 @@ fn payload(pack: &Path) -> BTreeMap<String, u32> {
     for i in 0..zip.len() {
         let entry = zip.by_index(i).expect("the entry reads");
         if entry.is_dir()
-            || entry.name().starts_with("geode/")
-            || entry.name() == "modrinth.index.json"
+            || entry.name().unwrap().starts_with("geode/")
+            || entry.name().unwrap() == "modrinth.index.json"
         {
             continue;
         }
-        out.insert(entry.name().to_string(), entry.crc32());
+        out.insert(entry.name().unwrap().to_string(), entry.crc32());
     }
     out
 }
@@ -1873,9 +1873,9 @@ async fn a_preview_that_promised_no_config_refuses_a_pack_that_brings_some() {
 fn jar_of_length(declaration: &[u8], target: u64) -> Vec<u8> {
     let build = |pad: usize| -> Vec<u8> {
         let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        let deflated: zip::write::FileOptions<'_, ()> =
+        let deflated: zip::write::SimpleFileOptions =
             zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-        let stored: zip::write::FileOptions<'_, ()> =
+        let stored: zip::write::SimpleFileOptions =
             zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Stored);
         zip.start_file("fabric.mod.json", deflated).unwrap();
         zip.write_all(declaration).unwrap();

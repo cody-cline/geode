@@ -175,7 +175,7 @@ fn jar(id: &str, name: &str, environment: &str) -> Vec<u8> {
         "environment": environment,
     });
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let options: zip::write::FileOptions<'_, ()> =
+    let options: zip::write::SimpleFileOptions =
         zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     zip.start_file("fabric.mod.json", options).unwrap();
     zip.write_all(declaration.to_string().as_bytes()).unwrap();
@@ -274,7 +274,7 @@ fn link_to(address: &str, port: u16, code: &Code, pin: Pin) -> Link {
 fn entries(pack: &Path) -> Vec<String> {
     let file = std::fs::File::open(pack).expect("the pack was written");
     let zip = zip::ZipArchive::new(file).expect("the pack opens as a zip");
-    let mut names: Vec<String> = zip.file_names().map(str::to_string).collect();
+    let mut names: Vec<String> = zip.file_names().map(|n| n.unwrap().into_owned()).collect();
     names.sort();
     names
 }

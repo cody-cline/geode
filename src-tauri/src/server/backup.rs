@@ -471,13 +471,15 @@ pub async fn restore(
         let mut zip = zip::ZipArchive::new(file)?;
         for i in 0..zip.len() {
             let mut entry = zip.by_index(i)?;
-            let Some(rel) = entry.enclosed_name() else {
-                continue;
-            };
-            if !crate::paths::is_safe_relative(&rel) {
+            // Not `enclosed_name`, which holds every name to Windows' rules on
+            // every system: a plugin's `a:b.yml` would be left out of a restore
+            // on Linux, and nobody told.
+            let name = entry.name()?.into_owned();
+            let rel = Path::new(&name);
+            if !crate::paths::is_safe_relative(rel) {
                 continue;
             }
-            let dest = run.join(&rel);
+            let dest = run.join(rel);
             if entry.is_dir() {
                 std::fs::create_dir_all(&dest)?;
                 continue;
@@ -1020,7 +1022,7 @@ mod tests {
         {
             let file = std::fs::File::create(&archive).unwrap();
             let mut zip = zip::ZipWriter::new(file);
-            let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default()
+            let options: zip::write::SimpleFileOptions = zip::write::FileOptions::default()
                 .compression_method(zip::CompressionMethod::Deflated);
             zip.start_file("world/region/r.0.0.mca", options).unwrap();
             // Over the floor, which is what a near-empty archive is held to.
@@ -1048,7 +1050,7 @@ mod tests {
         let file = std::fs::File::open(archive).unwrap();
         let mut zip = zip::ZipArchive::new(file).unwrap();
         (0..zip.len())
-            .map(|i| zip.by_index(i).unwrap().name().to_string())
+            .map(|i| zip.by_index(i).unwrap().name().unwrap().to_string())
             .collect()
     }
 

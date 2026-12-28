@@ -446,7 +446,7 @@ pub fn set_aside_beside(run: &Path) -> PathBuf {
 /// writer stops there and drops it. Said from a little under that, because a
 /// file that will not shrink comes out slightly bigger than it went in, and one
 /// in a running server can grow while it is read.
-pub fn zip_entry(file: &Path) -> zip::write::FileOptions<'static, ()> {
+pub fn zip_entry(file: &Path) -> zip::write::SimpleFileOptions {
     let size = std::fs::metadata(file).map_or(0, |meta| meta.len());
     zip::write::FileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated)

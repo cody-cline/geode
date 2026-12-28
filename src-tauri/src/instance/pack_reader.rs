@@ -126,7 +126,7 @@ fn answer(archive: &Path, ask: Ask, to: &mut impl Write) -> Result<()> {
             let contents = Contents {
                 pack: modpack::pack_in(&mut zip, archive).map_err(|e| e.to_string()),
                 manifest: crate::share::pack::manifest_in(&mut zip).map_err(|e| e.to_string()),
-                names: zip.file_names().map(str::to_string).collect(),
+                names: zip.file_names().map(|name| Ok(name?.into_owned())).collect::<Result<_>>()?,
             };
             pass_on(&serde_json::to_vec(&contents)?[..], to)?;
         }
@@ -134,7 +134,8 @@ fn answer(archive: &Path, ask: Ask, to: &mut impl Write) -> Result<()> {
             let mut wanted = wanted.into_iter().peekable();
             for nth in 0..zip.len() {
                 // Each is opened, wanted or not: a pack with something in it
-                // that cannot be is refused.
+                // that cannot be is refused. One in a compression Geode does
+                // not have opens, and is refused when it is wanted and read.
                 let file = zip.by_index(nth)?;
                 if wanted.next_if_eq(&nth).is_some() {
                     pass_on(file, to)?;

@@ -346,7 +346,7 @@ fn extract_native_jar(jar: &Path, dest: &Path, exclude: &[String]) -> Result<()>
         if entry.is_dir() {
             continue;
         }
-        let name = entry.name().to_string();
+        let name = entry.name()?.into_owned();
 
         // Manifests, signatures and the `META-INF` tree are never native code.
         if name.starts_with("META-INF/") || exclude.iter().any(|e| name.starts_with(e)) {
@@ -809,7 +809,7 @@ mod tests {
         {
             let file = std::fs::File::create(&jar).unwrap();
             let mut zip = zip::ZipWriter::new(file);
-            let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default()
+            let options: zip::write::SimpleFileOptions = zip::write::FileOptions::default()
                 .compression_method(zip::CompressionMethod::Deflated);
             zip.start_file("libhonest.so", options).unwrap();
             zip.write_all(b"ELF, more or less").unwrap();
@@ -860,7 +860,7 @@ mod tests {
         std::fs::create_dir_all(&scratch.paths.root).unwrap();
         let jar = scratch.paths.root.join("lwjgl-natives-windows-arm64.jar");
         let mut zip = zip::ZipWriter::new(std::fs::File::create(&jar).unwrap());
-        let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+        let options: zip::write::SimpleFileOptions = zip::write::FileOptions::default();
         zip.start_file("windows/arm64/org/lwjgl/lwjgl.dll", options).unwrap();
         zip.write_all(b"for another processor").unwrap();
         zip.finish().unwrap();
@@ -894,7 +894,7 @@ mod tests {
         let unpack = |body: &[u8]| {
             let jar = scratch.paths.root.join("lwjgl-natives-linux.jar");
             let mut zip = zip::ZipWriter::new(std::fs::File::create(&jar).unwrap());
-            let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+            let options: zip::write::SimpleFileOptions = zip::write::FileOptions::default();
             zip.start_file("linux/x64/org/lwjgl/liblwjgl.so", options).unwrap();
             zip.write_all(body).unwrap();
             zip.finish().unwrap();

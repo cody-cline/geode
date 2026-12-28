@@ -233,7 +233,7 @@ fn write_archive(dest: &Path, entries: &[Entry]) {
     let file = std::fs::File::create(dest).expect("the archive is created");
     let mut zip = zip::ZipWriter::new(std::io::BufWriter::new(file));
     for entry in entries {
-        let mut options: zip::write::FileOptions<'_, ()> =
+        let mut options: zip::write::SimpleFileOptions =
             zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Stored);
         if let Some(mode) = entry.mode {
             options = options.unix_permissions(mode);
@@ -1037,7 +1037,7 @@ async fn duplicate_entries_cannot_smuggle_a_second_manifest() {
         let mut zip = zip::ZipArchive::new(std::fs::File::open(&archive).unwrap())
             .expect("the archive still opens");
         let named: Vec<String> = (0..zip.len())
-            .map(|i| zip.by_index_raw(i).unwrap().name().to_string())
+            .map(|i| zip.by_index_raw(i).unwrap().name().unwrap().to_string())
             .collect();
         assert_eq!(
             named.iter().filter(|name| *name == MANIFEST_PATH).count(),
@@ -1572,7 +1572,7 @@ async fn a_pack_may_list_a_hundred_and_twenty_thousand_files_and_still_be_opened
     {
         let file = std::fs::File::create(&archive).unwrap();
         let mut zip = zip::ZipWriter::new(std::io::BufWriter::new(file));
-        let options: zip::write::FileOptions<'_, ()> =
+        let options: zip::write::SimpleFileOptions =
             zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Stored);
         zip.start_file("modrinth.index.json", options).unwrap();
         zip.write_all(&index(vec![])).unwrap();
@@ -1637,101 +1637,75 @@ async fn a_pack_may_list_a_hundred_and_twenty_thousand_files_and_still_be_opened
     );
 }
 
-/// One entry in a compression this build cannot open fails the whole pack, and
-/// the refusal names no file.
+/// An entry in a compression this build cannot open fails the import when the
+/// entry is one it installs, and is passed over when it is not.
 ///
 /// `zip` is compiled with `deflate` and nothing else, so Stored and Deflate are
-/// the only methods openable here. `instance/pack_reader.rs` does
-/// `zip.by_index(nth)?` for every entry, wanted or not — so an entry that would
-/// never have been written at all takes the import down, with the `zip` crate's
-/// own static string, which names no entry and gives a person nothing to act on.
-/// A repack through an archiver with zstd turned on is enough to cause it.
-///
-/// Three things are asserted, and the second and third are the finding: the
-/// import fails; the message does not name the entry that caused it; and the
-/// honest override that had already been written is rolled back, although
-/// nothing was wrong with it.
+/// the only methods readable here, and a repack through an archiver with zstd
+/// turned on is enough to meet another. Until zip 9 the library refused such an
+/// entry as it was opened, which `instance/pack_reader.rs` does to every entry,
+/// so a note nobody was going to write took the whole import down. Now it
+/// refuses as the entry is read.
 ///
 /// **Scope.** This is an archive a person supplies — a `.mrpack` they
 /// downloaded, a `geode://pack` link, a pack published by a provider. It is
 /// *not* reachable for a joined server's pack: that pack is always built by
 /// `export_server` through Geode's own writer, which hardcodes Deflated, and
-/// this build cannot emit anything else. So the manifest here says `instance`,
-/// and a `bring_up_to_date` loop is not part of the claim.
-///
-/// `a_refused_pack_takes_back_only_what_it_wrote` (instance/modpack.rs) is the
-/// nearest offline test; all three of its entries are Deflated and its failure
-/// arrives from the inflate budget *after* the entry opened, so it never
-/// reaches the `?` that this test is about.
+/// this build cannot emit anything else.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "writes a scratch GEODE_HOME"]
-async fn one_entry_in_a_compression_this_build_cannot_open_fails_the_whole_pack() {
+async fn an_entry_in_a_compression_this_build_cannot_open_matters_only_where_it_is_installed() {
     let scratch = Scratch::new("zstd");
     let paths = &scratch.paths;
     paths.ensure_all().await.unwrap();
 
-    let archive = paths.root.join("zstd.geodepack");
-    write_archive(
-        &archive,
-        &[
-            Entry::at("modrinth.index.json", index(vec![])),
-            Entry::at(MANIFEST_PATH, manifest("instance", serde_json::json!({}))),
-            // Written before the bad entry, so it has already landed when the
-            // run aborts and the rollback is a real rollback.
-            Entry::at("overrides/config/honest.toml", "nothing wrong with me"),
-            // Belongs to no tree an import writes. Named distinctively so the
-            // "names no file" assertion cannot pass by accident.
-            Entry::at("a-note-for-the-reader.txt", "repacked with zstd on"),
-        ],
-    );
-    pretend_an_entry_was_written_with_zstd(&archive, "a-note-for-the-reader.txt");
+    for (odd, installed) in [("a-note-for-the-reader.txt", false), ("overrides/config/odd.toml", true)] {
+        let archive = paths.root.join("zstd.geodepack");
+        write_archive(
+            &archive,
+            &[
+                Entry::at("modrinth.index.json", index(vec![])),
+                Entry::at(MANIFEST_PATH, manifest("instance", serde_json::json!({}))),
+                // Written before the odd entry, so it has already landed when
+                // the run aborts and the rollback is a real rollback.
+                Entry::at("overrides/config/honest.toml", "nothing wrong with me"),
+                Entry::at(odd, "repacked with zstd on"),
+            ],
+        );
+        pretend_an_entry_was_written_with_zstd(&archive, odd);
 
-    // Still a readable zip: the guard under test is in the extraction, so a
-    // test whose archive the reader refused outright would prove nothing.
-    pack::read_manifest(&archive)
-        .expect("the manifest still reads")
-        .expect("the pack still has a Geode half");
+        // Still a readable zip: the guard under test is in the extraction, so a
+        // test whose archive the reader refused outright would prove nothing.
+        pack::read_manifest(&archive)
+            .expect("the manifest still reads")
+            .expect("the pack still has a Geode half");
 
-    let mut inst = fresh(paths, "Zstd").await;
-    let refusal = pack::import(
-        &only_loopback(),
-        paths,
-        &mut inst,
-        &archive,
-        None,
-        &Progress::silent("hostile-zstd"),
-    )
-    .await
-    .expect_err("an entry this build cannot open fails the import");
-
-    let said = refusal.to_string();
-    println!("the whole message a person sees: {said}");
-    // That it is *this* failure. `zip` is depended on as
-    // `default-features = false, features = ["deflate"]` (Cargo.toml), so
-    // method 93 is one this build was not compiled to open and it says so with
-    // `UnsupportedArchive`. Only its words come back from the process that
-    // opened the pack, so they are compared with the words the same entry gets
-    // here: an upstream release that rewords them then does not fail this test
-    // for a reason that has nothing to do with Geode.
-    let mut zip = zip::ZipArchive::new(std::fs::File::open(&archive).unwrap()).unwrap();
-    let why = zip.by_name("a-note-for-the-reader.txt").err().expect("it cannot be opened");
-    assert!(matches!(why, zip::result::ZipError::UnsupportedArchive(_)), "{why}");
-    assert_eq!(said, geode_lib::error::Error::from(why).to_string());
-    // THE FINDING. When the extraction learns to skip an entry outside every
-    // tree before opening it, this import succeeds and both assertions below
-    // should be rewritten — the honest override should land, and an entry
-    // *inside* a tree that cannot be read should be named.
-    assert!(
-        !said.contains("a-note-for-the-reader.txt"),
-        "the refusal has started naming the entry — the finding is fixed, rewrite this test: \
-         {said}"
-    );
-    let game_dir = paths.game_dir(&inst.id);
-    assert!(
-        !game_dir.join("config/honest.toml").exists(),
-        "the honest override survived, so the rollback no longer takes it back: {:?}",
-        files_under(&game_dir)
-    );
+        let mut inst = fresh(paths, "Zstd").await;
+        let done = pack::import(
+            &only_loopback(),
+            paths,
+            &mut inst,
+            &archive,
+            None,
+            &Progress::silent("hostile-zstd"),
+        )
+        .await;
+        let game_dir = paths.game_dir(&inst.id);
+        assert!(!game_dir.join("config/odd.toml").exists(), "half of it was left behind");
+        assert_eq!(
+            game_dir.join("config/honest.toml").exists(),
+            !installed,
+            "{odd}: {:?}",
+            files_under(&game_dir)
+        );
+        if installed {
+            let said = done.expect_err("an entry this build cannot read fails the import").to_string();
+            println!("the whole message a person sees: {said}");
+            assert!(said.to_lowercase().contains("compression"), "{said}");
+        } else {
+            done.expect("an entry nothing installs is passed over");
+        }
+    }
 }
 
 /// A manifest from a newer Geode is refused by name, and a revision far ahead
@@ -1900,7 +1874,7 @@ async fn a_newer_format_is_refused_and_a_revision_far_ahead_is_only_a_string() {
 /// pack does not import. It is here because the *wording* is the problem and
 /// nothing else measures it — `Error::Io`'s `Display` is the `std::io::Error`
 /// and the file name is lost, exactly as in
-/// [`one_entry_in_a_compression_this_build_cannot_open_fails_the_whole_pack`].
+/// [`an_entry_in_a_compression_this_build_cannot_open_matters_only_where_it_is_installed`].
 /// The two share one fix: name the entry.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "writes a scratch GEODE_HOME"]

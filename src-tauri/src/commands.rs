@@ -6197,11 +6197,11 @@ mod tests {
                 let mut entry = zip.by_index(i).unwrap();
                 let mut bytes = Vec::new();
                 entry.read_to_end(&mut bytes).unwrap();
-                entries.push((entry.name().to_string(), bytes));
+                entries.push((entry.name().unwrap().to_string(), bytes));
             }
         }
         let mut zip = zip::ZipWriter::new(std::fs::File::create(archive).unwrap());
-        let options: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+        let options: zip::write::SimpleFileOptions = zip::write::FileOptions::default();
         for (name, mut bytes) in entries {
             if name == entry_name {
                 let mut value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();

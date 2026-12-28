@@ -324,10 +324,13 @@ async fn hashes_in(
 ) -> Result<Vec<(String, String)>> {
     tokio::task::spawn_blocking(move || {
         let mut zip = zip::ZipArchive::new(std::fs::File::open(archive)?)?;
-        let names: Vec<(String, String)> = zip
-            .file_names()
-            .filter_map(|name| Some((name.to_string(), path(name)?)))
-            .collect();
+        let mut names = Vec::new();
+        for name in zip.file_names() {
+            let name = name?;
+            if let Some(path) = path(&name) {
+                names.push((name.into_owned(), path));
+            }
+        }
         let mut out = Vec::new();
         for (name, path) in names {
             out.push((path, sha256(zip.by_name(&name)?)?));
