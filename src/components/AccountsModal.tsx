@@ -278,6 +278,10 @@ export default function AccountsModal({ onClose }: { onClose: () => void }) {
               Open
             </button>
           </div>
+          <p className={styles.deviceNext}>
+            Then sign in there with the Microsoft account that owns Minecraft:
+            Java Edition, and come back here.
+          </p>
           <p className={styles.deviceWait}>
             <Loader2 size={13} className="spin" />
             Waiting for you to finish in the browser…
@@ -296,6 +300,22 @@ export default function AccountsModal({ onClose }: { onClose: () => void }) {
               <AlertTriangle size={15} />
               <span>{signInError}</span>
             </div>
+          )}
+          {/* Before the first account only. The code and the trip through the
+              browser are the part nobody expects, and somebody who has been
+              through it once does not need it explained again. */}
+          {accounts.length === 0 && hasClientId === true && (
+            <ol className={styles.steps}>
+              <li>
+                Press the button below. Your browser opens Microsoft&apos;s
+                page, and Geode shows you a code.
+              </li>
+              <li>
+                Paste the code there, then sign in with the Microsoft account
+                that owns Minecraft: Java Edition.
+              </li>
+              <li>Come back here. Your name appears once you are signed in.</li>
+            </ol>
           )}
           {ownsTheGame || hasClientId !== false ? (
             <button

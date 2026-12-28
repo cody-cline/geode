@@ -1124,6 +1124,26 @@ export function addressChangedLine(
 }
 
 /**
+ * What the join dialog says to somebody who has no account in Geode yet, or
+ * `null` when there is nothing to say.
+ *
+ * A friend's link is how most people meet Geode, so this dialog can be the
+ * first thing they ever see of it. Importing needs no account and playing does,
+ * and without this the first word of that was a button on the finished
+ * instance. An account list that could not be read is not an empty one, so it
+ * gets no line.
+ */
+export function signInLine(accounts: number, unread: boolean): StatusLine | null {
+  if (accounts > 0 || unread) return null;
+  return {
+    tone: "warn",
+    title: "Sign in before you play",
+    detail:
+      "Nobody is signed in to Geode yet. You can import this now, but Minecraft will not start without the Microsoft account that owns it.",
+  };
+}
+
+/**
  * How the connection to a server was checked, for the join confirmation.
  *
  * `typed` is whether the player typed the address rather than opening a link.

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import clsx from "clsx";
-import { AlertTriangle, ArrowRight, Loader2, Package, Search } from "lucide-react";
+import { AlertTriangle, ArrowRight, Loader2, Package, Search, UserRound } from "lucide-react";
 
+import AccountsModal from "./AccountsModal";
 import Modal from "./Modal";
 import StatusNote from "./StatusNote";
 import { api, errorMessage } from "../lib/api";
@@ -14,6 +15,7 @@ import {
   outcomeLine,
   settingsFact,
   settingsLine,
+  signInLine,
   verificationLine,
 } from "../lib/share";
 import type { JoinForm, JoinRequest } from "../lib/share";
@@ -64,6 +66,10 @@ export default function JoinModal({
   const [includeServerSide, setIncludeServerSide] = useState(true);
   /** An import that made its instance but came back with problems. */
   const [outcome, setOutcome] = useState<JoinOutcome | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
+  const accounts = useStore((s) => s.accounts.length);
+  const accountsUnread = useStore((s) => s.accountsError !== null);
+  const signIn = signInLine(accounts, accountsUnread);
 
   // Each lookup's number, so an answer for what the form said before an edit
   // is dropped instead of shown against what it says now.
@@ -200,6 +206,10 @@ export default function JoinModal({
   /** What the server's settings files will do to the player's, if it sends any. */
   const willReplace = info ? settingsLine(info) : null;
 
+  // In place of this dialog and not on top of it: Escape closes every dialog
+  // that is mounted, and what has been typed and looked up here is kept.
+  if (signingIn) return <AccountsModal onClose={() => setSigningIn(false)} />;
+
   if (step === "done") {
     return (
       <Modal
@@ -277,6 +287,20 @@ export default function JoinModal({
         </>
       }
     >
+      {signIn && (
+        <>
+          <StatusNote line={signIn} />
+          <button
+            className={clsx("btn btn-sm", styles.signIn)}
+            onClick={() => setSigningIn(true)}
+            disabled={busy}
+          >
+            <UserRound size={13} />
+            Sign in
+          </button>
+        </>
+      )}
+
       <div className={styles.modes} role="tablist">
         {(
           [

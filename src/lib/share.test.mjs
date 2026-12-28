@@ -54,6 +54,7 @@ import {
   serverSettingsHint,
   settingsFact,
   settingsLine,
+  signInLine,
   stoppedLine,
   verificationLine,
   whenPlayersGetChanges,
@@ -170,6 +171,17 @@ const already = (passwordChanged, certificateChanged) => ({
   name: "Survival",
   passwordChanged,
   certificateChanged,
+});
+
+test("somebody joining without an account is told before they import", () => {
+  const line = signInLine(0, false);
+  assert.equal(line.title, "Sign in before you play");
+  assert.match(line.detail, /can import this now/);
+  assert.match(line.detail, /Microsoft account that owns it/);
+
+  assert.equal(signInLine(1, false), null);
+  // A list that could not be read is not an empty one: the account may be there.
+  assert.equal(signInLine(0, true), null);
 });
 
 test("an instance offered instead of a second import says what opening it does", () => {
