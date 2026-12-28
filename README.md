@@ -10,7 +10,7 @@ Play your instances. Run your server. Hand your friends a link that sets up
 both.
 
 <a href="https://github.com/cody-cline/geode/releases/latest/download/Geode-windows.exe"><img src="docs/images/download-windows.svg" height="48" alt="Download for Windows"></a>
-<a href="https://github.com/cody-cline/geode/releases/latest/download/Geode-macos.dmg"><img src="docs/images/download-macos.svg" height="48" alt="Download for macOS"></a>
+<a href="https://github.com/cody-cline/geode/releases/download/v0.1.0/Geode-macos.dmg"><img src="docs/images/download-macos.svg" height="48" alt="Download for macOS"></a>
 <a href="https://github.com/cody-cline/geode/releases/latest/download/Geode-linux.AppImage"><img src="docs/images/download-linux.svg" height="48" alt="Download for Linux"></a>
 
 Linux packages: [.deb](https://github.com/cody-cline/geode/releases/latest/download/Geode-linux.deb) · [.rpm](https://github.com/cody-cline/geode/releases/latest/download/Geode-linux.rpm)

@@ -77,7 +77,10 @@ jobs:
         # Worth putting back rather than leaving cheap, because these two are
         # the only thing that has ever run this code on a platform nobody here
         # owns, and a check that runs on demand is a check nobody runs.
-        os: [ubuntu-22.04, windows-2022, macos-15]
+        #
+        # A release builds nothing for a Mac for now, so it does not wait for
+        # one either: GitHub can take a quarter of an hour to hand one over.
+        os: ${{ fromJSON(inputs.release && '["ubuntu-22.04","windows-2022"]' || '["ubuntu-22.04","windows-2022","macos-15"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -175,10 +178,15 @@ jobs:
           # second compile of every crate, and macOS minutes are billed at ten
           # times the rate, so this is roughly what two single-arch jobs would
           # have cost anyway.
-          - name: macos
-            os: macos-15
-            args: "--target universal-apple-darwin"
-            rust_targets: aarch64-apple-darwin x86_64-apple-darwin
+          #
+          # Left out since 27 December, by the owner's choice: nobody has asked
+          # for it, and it was most of the hour a release took. To bring it
+          # back, take the marks off here, in `host` below and in the list of
+          # systems `check` runs on, and give the README its button back.
+          # - name: macos
+          #   os: macos-15
+          #   args: "--target universal-apple-darwin"
+          #   rust_targets: aarch64-apple-darwin x86_64-apple-darwin
     env:
       # Here only so the import step below can ask whether the owner has added
       # a certificate. Unset, it is the empty string and that step is skipped.
@@ -425,10 +433,11 @@ jobs:
             suffix: windows-x86_64
             exe: .exe
           # One binary for both kinds of Mac, the same choice the dmg makes.
-          - name: macos
-            os: macos-15
-            suffix: macos-universal
-            rust_targets: aarch64-apple-darwin x86_64-apple-darwin
+          # Left out for now, like the dmg.
+          # - name: macos
+          #   os: macos-15
+          #   suffix: macos-universal
+          #   rust_targets: aarch64-apple-darwin x86_64-apple-darwin
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

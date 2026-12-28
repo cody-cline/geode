@@ -560,7 +560,8 @@ mod tests {
     }
 
     /// A download button is a 404 for any name the release does not carry, and
-    /// nothing but a person pressing it would notice.
+    /// nothing but a person pressing it would notice. The Mac's goes to the last
+    /// release that had one.
     #[test]
     fn every_download_button_names_a_file_a_release_has() {
         let workflow = include_str!("../../.github/workflows/build.yml");
@@ -583,7 +584,6 @@ mod tests {
                 "Geode-linux.AppImage",
                 "Geode-linux.deb",
                 "Geode-linux.rpm",
-                "Geode-macos.dmg",
                 "Geode-windows.exe",
             ]
         );

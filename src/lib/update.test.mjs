@@ -369,6 +369,19 @@ test("signing a draft uploads a manifest naming every platform, and publishes no
   assert.match(signed.calls, /^run list .*--event workflow_dispatch/m);
 });
 
+test("a release with no Mac version is signed without one", linux, async (t) => {
+  const signed = await signRelease(t, { change: ({ releases }) => releases[0].assets.pop() });
+  assert.equal(signed.status, 0, signed.stderr);
+  assert.match(signed.stdout, /no Mac version/);
+  const { platforms } = JSON.parse(await signed.read("latest.json"));
+  assert.deepEqual(Object.keys(platforms).sort(), [
+    "linux-x86_64",
+    "linux-x86_64-deb",
+    "linux-x86_64-rpm",
+    "windows-x86_64",
+  ]);
+});
+
 test("nothing is uploaded when the draft is not what it should be", linux, async (t) => {
   const refused = async (why, options) => {
     const { status, stderr, uploaded } = await signRelease(t, options);
@@ -382,8 +395,8 @@ test("nothing is uploaded when the draft is not what it should be", linux, async
   await refused(/by somebody, not by the release workflow/, {
     change: ({ releases }) => (releases[0].assets[1].uploader.login = "somebody"),
   });
-  await refused(/has no Geode_0\.2\.0_universal\.app\.tar\.gz/, {
-    change: ({ releases }) => releases[0].assets.pop(),
+  await refused(/has no Geode_0\.2\.0_x64-setup\.exe/, {
+    change: ({ releases }) => releases[0].assets.splice(4, 1),
   });
   await refused(/Nothing was signed/, { input: "no\n" });
   await refused(/could not be signed/, { input: "yes\nwrong\n" });

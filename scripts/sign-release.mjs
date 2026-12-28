@@ -147,6 +147,14 @@ if (run.headSha !== sha) {
   );
 }
 
+// The Mac is left out of releases for now. A build of it that failed still stops
+// here, because the run it was part of did not succeed.
+const mac = `${productName}_${version}_universal.app.tar.gz`;
+if (!release.assets.some((asset) => asset.name === mac)) {
+  delete bundles[mac];
+  console.log(`${tag} has no Mac version.`);
+}
+
 for (const name of ["geode.pub", ...Object.keys(bundles)]) {
   const asset = release.assets.find((asset) => asset.name === name);
   if (!asset) {
