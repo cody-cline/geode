@@ -136,13 +136,11 @@ two of which nobody has launched, go out under a version number.
 | Windows | yes | yes | yes | **no** | `Software\Classes\geode`, written by the NSIS installer |
 | macOS | yes | yes | yes | **no** | `CFBundleURLTypes` in the .app's `Info.plist` |
 
-Updating in place is a sixth column nobody can fill in yet: it is wired on all
-three (see [the updater](#the-updater-and-the-keypair-only-you-can-make)) and
-has been performed on none, including Linux, because there is no signed release
-to update from. Being *told* a newer version exists is a separate claim with a
-separate answer: it needs no key and no signature, so it works in any build,
-and it has been seen on none of the three either, because there is as yet no
-release to be told about.
+Updating in place is a sixth column, and Linux is the only one that can be
+filled in: on 27 December an AppImage of v0.1.0 told that v0.1.1 was out, fetched
+it, checked it, replaced itself and came back up as v0.1.1 (see
+[the updater](#the-updater-and-the-keypair-only-you-can-make)). Nobody has done
+it on Windows, or with the `.deb` or the `.rpm`.
 
 Those three "yes" columns are new. CI was added on 21 October and did not
 pass once until 30 October: Windows and macOS failed about a dozen tests each
@@ -446,9 +444,9 @@ pending `invoke` stops nobody opening Instances and pressing Play. What is
 left is the gap between that second ask and the restart, which is local file
 work rather than a transfer.
 
-**What is wired and what is proven are not the same thing.** Nothing here has
-updated a Geode. There is no signed release to update from, and no Windows or
-macOS to try one on. What the offline tests cover
+**What is wired and what is proven are not the same thing.** One AppImage has
+updated itself, from v0.1.0 to v0.1.1, with the owner's own key. No Windows and
+no Mac has. What the offline tests cover
 is most of the decisions — the version comparison, the downgrade and
 unparseable refusals, a skip and its expiry and the patch that clears one, the
 refusal under a running game and under a launch or install still in flight,
@@ -463,21 +461,16 @@ refused another version, another key, a changed byte and a signature with no
 version in it. What none of that reaches is the part that only a real release
 exercises:
 
-- your own key and a real bundle: every signature so far was made with a
-  throwaway key over made-up files;
 - the Mac archive, which `tauri-action` packs with the Mac's own `tar`. The
   updater needs `Geode.app` to be the only thing at its top;
 - the two timeouts actually firing. Both are assignments into plugin fields,
   and proving the behaviour needs a hung endpoint and a live window;
 - the second running-game check, for the same reason: it sits between a
   download and an install that no offline test can reach;
-- `releases/latest/download` resolving to `latest.json`;
 - the releases API answering at all: no test here has made that request, so
   what a keyless build really gets back — the tag, the notes, the rate limit
   an unauthenticated IP is allowed — is pinned against the documented shape
   and nothing more;
-- an AppImage replacing itself on disk and the restart coming back up on the
-  new build;
 - Windows, where the NSIS installer closes Geode and relaunches it, and macOS,
   where the `.app` is swapped — neither of which anybody has run;
 - a Geode installed from the `.deb` or `.rpm`. `latest.json` names those
@@ -532,8 +525,8 @@ floor Geode supports, so say in the release notes that it moved.
    not resolve to it, so no installed Geode can see the update — which also
    means publishing is the moment the manifest goes live to everybody.
 8. If the updater is switched on, update a copy of the *previous* release to
-   this one before saying anywhere that the updater works. It has never been
-   done.
+   this one before saying anywhere that the updater works. It has been
+   done once, with an AppImage.
 
 Step 1 matters more now than it used to: the tag is what goes into
 `latest.json`, and an installed Geode compares that against its own
