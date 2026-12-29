@@ -20,6 +20,8 @@
 .headerTools {
   display: flex;
   align-items: center;
+  /* The Servers screen has five of these, and a window may be narrow. */
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -72,6 +74,22 @@
   align-items: center;
   gap: 7px;
   margin-bottom: 11px;
+}
+
+/* On the Servers screen, what is on another computer. */
+.computer {
+  margin-top: 26px;
+}
+
+.computerHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 11px;
+}
+
+.computerHead .groupTitle {
+  margin: 0 auto 0 0;
 }
 
 .groupCount {

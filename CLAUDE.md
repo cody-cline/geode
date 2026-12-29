@@ -38,8 +38,8 @@ cargo test --lib           # unit tests — offline, fast, the ones that gate a 
 cargo clippy --all-targets # expected to be clean; treat a warning as a failure
 ```
 
-`npm test` runs `node --test src/lib/*.test.mjs` — today that is seventeen
-files, `src/lib/share.test.mjs`, `src/lib/blocked.test.mjs`,
+`npm test` runs `node --test src/lib/*.test.mjs` — today that is eighteen
+files, `src/lib/share.test.mjs`, `src/lib/manage.test.mjs`, `src/lib/blocked.test.mjs`,
 `src/lib/pack-update.test.mjs`, `src/lib/update.test.mjs`,
 `src/lib/types.test.mjs`, `src/lib/retarget.test.mjs`,
 `src/lib/ignore-version.test.mjs`, `src/lib/shortcuts.test.mjs`,
@@ -203,7 +203,7 @@ reads Sinytra Connector's real files for exactly this reason. The same trap in
 reverse: a server kind's mod loader is a fact about that software, not a guess
 (Banner is Fabric-based, not NeoForge — `ServerKind::mod_loader`).
 
-**`commands.rs` stays thin: validate, delegate, return.** 173 of the 174
+**`commands.rs` stays thin: validate, delegate, return.** 185 of the 186
 `#[tauri::command]` functions live there (the odd one out is
 `deeplink::take_pending_join`), and logic belongs in the module that owns it so
 the headless path can reach it too. A new command must be added in **two**
@@ -235,7 +235,10 @@ either: an error is written down where it is handed to a person, once. A crash i
 **Secrets never cross the IPC boundary.** `Config::redacted()` replaces the
 CurseForge key with booleans before the frontend sees it (there is a test named
 `redacted_never_leaks_the_key`), and `AccountView` never includes tokens. Keep
-it that way when adding fields.
+it that way when adding fields. `ManageStatus` says that there is a password and
+which devices there are, and never a fingerprint. The link a device is paired
+with does cross, because showing it is what that screen is for: it is good for
+one device and ten minutes, and not without the password.
 
 **Somebody else's code starts in the sandbox, and is given a path only when a
 real start needs it.** A server, an installer, BuildTools and a Forge processor
@@ -418,6 +421,20 @@ by the same strict parser as a link off the internet. The sharing traps in
 [docs/architecture.md](docs/architecture.md) are worth reading before you touch
 any of it.
 
+**So does the port the owner's other devices use, and there a key is the only
+way in.** `manage/` answers with `geoded`'s routes in the app's own process, so
+what it lets in can do nearly all the window can. A device shows a certificate
+of its own in the handshake, and `door.rs` looks for its fingerprint on the
+list: in the handshake, at every request, and for as long as a connection or a
+console is open. All three are load-bearing, and so are checking the signature
+and never resuming a session. Nothing is read from somebody unknown but
+`POST /v1/pair`, and that only while somebody at the computer has the window
+open; every miss there is the same 401 after the same wait, and the fifth closes
+it. A route added to `daemon/api.rs` is a route on this port too. What
+`needs_a_yes` asks a person at the computer about, no device can turn on, and a
+route that could do such a thing has to refuse it as `patch` there does.
+`geoded` has a token and no list, and neither opens the other.
+
 **The keys ship, and the fork notice is what makes that legitimate.**
 `DEFAULT_CURSEFORGE_KEY` in `config.rs` and `DEFAULT_CLIENT_ID` in
 `auth/mod.rs` are both committed, the way Prism Launcher and PolyMC commit
@@ -500,6 +517,8 @@ plans/<id>.json         versionless mod lists
 versions/<id>/          merged (mc + loader) manifest and jar
 transfers/<id>/         a server arriving from another machine, not yet whole
 share/  host/           two certificates: for sharing packs, and for geoded
+manage/                 a third, and manage.json: the devices that manage this computer
+computers/              this one as such a device: its key, and the computers it manages
 libraries/  assets/  natives/<id>/  java/  cache/icons/  logs/
 tools/                  geode-probe.jar, and a portable git for BuildTools
 ```
@@ -517,6 +536,14 @@ the one certificate that host may show, unless a public authority vouches for
 it (a proxy's, which gets renewed). Both are settled when the host is added,
 and the token goes out only after the certificate has been checked. `http://`
 is refused for any address but this same computer.
+`manage/manage.json` is written the same way. It holds whether this computer can
+be managed from other devices, the port, the password as a salted hash, and the
+fingerprint of each device let in. The certificate beside it is the one those
+devices hold this computer to, so losing it means pairing each of them again.
+`computers/` is the other end, on the device: its own key, and for each computer
+the one certificate it may show and every address it has been reached at
+(`manage/client.rs`). Neither file crosses the IPC boundary, only a name and
+whether this device was removed there.
 `transfers/<id>/` is deliberately *not* under `servers/`: `server::list` reads
 every directory there, so a half-arrived server in it would show in the app as
 a real one the moment its `server.json` landed. A folder in `transfers/` is a
@@ -554,6 +581,18 @@ to ship `ops.json`.
   and `python3`. The Rust side is `server/probe.rs`. See
   [agent/README.md](agent/README.md); it is dense with hard-won constraints
   (ASM must stay shaded, `-javaagent:` must precede `@argfile`).
+- **`mobile/`** — the phone app, for looking after servers from away. A Tauri app
+  of its own, Android only so far, over `geode_lib` without the `desktop` feature,
+  and it starts nothing itself. Its screens are the desktop's, in `src/manage/`, so
+  what is only so on a phone belongs in `mobile/src/`: how tall a button is, the
+  camera, Android's back button. `npm run dev` in there and `?pretend` shows them
+  in a browser with made-up computers behind them. `npm install` is run one folder
+  up, and `npm run tauri android build -- --debug --apk` in `mobile/` makes the
+  app. `mobile/src-tauri/gen/android` is committed and edited by hand; the filter
+  for `geode://manage` in its manifest is the exception, which the build writes
+  from `tauri.conf.json`. It asks for the internet and the camera and nothing more,
+  and is in no backup, because its data is the key a computer knows it by. Its
+  version is the desktop's: `manage.test.mjs` holds all three.
 - **`container/`** — a Dockerfile and compose file for headless hosting. Both
   build and run the `geoded` binary (`src-tauri/src/bin/geoded.rs`, with
   `src-tauri/src/daemon/`), which reads `GEODE_TOKEN`, `GEODE_LISTEN`,

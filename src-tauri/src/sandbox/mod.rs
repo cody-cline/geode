@@ -414,3 +414,20 @@ pub use system::temporary;
 mod system;
 #[cfg(windows)]
 pub use system::{listens, who};
+
+/// A phone, where Geode looks after servers on other computers and starts
+/// nothing of its own.
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+mod system {
+    use super::{Command, Path, Reach};
+
+    pub async fn unavailable() -> Option<&'static str> {
+        Some("Geode has no sandbox for this system.")
+    }
+
+    /// Nobody gets here who asked first, and one who did not is not given a
+    /// program with nothing around it.
+    pub fn command(program: &Path, _: &Reach) -> Command {
+        panic!("there is no sandbox here to start {} in", program.display())
+    }
+}

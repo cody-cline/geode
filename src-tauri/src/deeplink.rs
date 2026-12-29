@@ -1,4 +1,4 @@
-//! Opening Geode from a `geode://join` link.
+//! Opening Geode from a `geode://` link.
 //!
 //! A link reaches the app one of three ways, and all of them end in [`open`]:
 //!

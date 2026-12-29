@@ -587,7 +587,10 @@ mod tests {
             &pin=9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
         const PACK: &str = "geode://pack?url=https://files.example.com/s.geodepack\
             &h=9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
-        for real in [JOIN, PACK] {
+        const MANAGE: &str = "geode://manage?addr=192.168.6.12:25591\
+            &pin=9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\
+            &code=4f1b2b0b822cd15d6c15b0f00a087c7d";
+        for real in [JOIN, PACK, MANAGE] {
             assert!(Opened::parse(real).is_ok(), "{real} is not a real link");
         }
 
@@ -596,6 +599,9 @@ mod tests {
         for link in [
             JOIN.to_string(),
             PACK.to_string(),
+            MANAGE.to_string(),
+            MANAGE.replace("manage?", "manage/"),
+            MANAGE.replace("geode://manage?", ""),
             JOIN.replace("geode://", "GEODE://"),
             JOIN.replace("&code", " &code"),
             JOIN.replace("join?", "join/"),
@@ -613,7 +619,7 @@ mod tests {
             log(&scratch).failed(None, &format!("ignored {link}"), Instant::now());
             let written = written(&scratch);
             assert!(written.contains("ignored"), "nothing was written: {written}");
-            for secret in ["7K2QF9XWMP", "7k2qf9xwmp", "s.geodepack"] {
+            for secret in ["7K2QF9XWMP", "7k2qf9xwmp", "s.geodepack", "4f1b2b0b822cd15d"] {
                 assert!(
                     !written.contains(secret),
                     "{secret} got out of {link}:\n{written}"

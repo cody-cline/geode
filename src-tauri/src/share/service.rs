@@ -184,10 +184,10 @@ pub struct Detected {
 
 /// What asking the router for its public address has come to so far.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Detection {
+pub(crate) struct Detection {
     /// Whether an ask has finished, answered or not.
     asked: bool,
-    found: Option<Detected>,
+    pub(crate) found: Option<Detected>,
     /// Where the router answered from. Manual setup holds no mapping, so this
     /// ask is the only thing that ever finds the router, and
     /// [`portmap::local_address`] has nothing else to measure this machine's
@@ -906,7 +906,7 @@ async fn stop(mut running: Running) {
 /// The [`Rouse`] beside the answers brings this ask round now, for the admin
 /// who has just changed something on their router and would otherwise wait
 /// half an hour to see whether it worked.
-fn detect() -> (watch::Receiver<Detection>, Rouse) {
+pub(crate) fn detect() -> (watch::Receiver<Detection>, Rouse) {
     let (publish, detected) = watch::channel(Detection::default());
     let rouse = Rouse::new();
     let mut roused = rouse.roused();

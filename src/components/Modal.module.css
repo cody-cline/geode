@@ -3,6 +3,8 @@
   inset: 0;
   z-index: 100;
   display: grid;
+  /* No wider than the window, or a dialog in a narrow one goes past its edge. */
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
   padding: 24px;
   background: rgb(0 0 0 / 0.55);

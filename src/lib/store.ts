@@ -4,6 +4,8 @@ import { listen } from "@tauri-apps/api/event";
 import { api, errorMessage } from "./api";
 import { linkKind, nextJoin, nextPack, sentence } from "./share";
 import type { JoinRequest, PackRequest } from "./share";
+import { computers as otherComputers, serversOn } from "../manage/api";
+import type { Computer, RemoteServer } from "../manage/types";
 import type {
   Account,
   Config,
@@ -29,6 +31,8 @@ export type Route =
   | { view: "plan"; id: string }
   | { view: "servers" }
   | { view: "server"; id: string; tab?: string }
+  // A server on another computer, whose id is only its own there.
+  | { view: "remoteServer"; computer: string; id: string }
   | { view: "settings"; tab?: string }
   // `sub` names a half of the tab, for the one tab that has halves: Logs is
   // a console and a list of files, and the crash report lives above the
@@ -171,9 +175,23 @@ function sameRoute(a: Route, b: Route): boolean {
   if (a.view === "server" && b.view === "server") {
     return a.id === b.id && a.tab === b.tab;
   }
+  if (a.view === "remoteServer" && b.view === "remoteServer") {
+    return a.id === b.id && a.computer === b.computer;
+  }
   if (a.view === "settings" && b.view === "settings") return a.tab === b.tab;
   return true;
 }
+
+/** A computer whose servers this one manages, as it last answered. */
+export interface OtherComputer extends Computer {
+  /** Null until it has answered once. */
+  servers: RemoteServer[] | null;
+  /** Why it did not answer the last time, in words for a person. */
+  problem: string | null;
+}
+
+/** The round of asking under way, which whoever asks again meanwhile shares. */
+let askingComputers: Promise<void> | null = null;
 
 /** A session's worth of screens, not a lifetime's. */
 const MAX_HISTORY = 50;
@@ -231,6 +249,15 @@ interface State {
   serversLoaded: boolean;
   serversError: string | null;
   refreshServers: () => Promise<void>;
+
+  /** Empty until this computer has been paired with another. */
+  computers: OtherComputer[];
+  /** Ask each of them for its servers. Rejects only when the list of them cannot be read. */
+  refreshComputers: () => Promise<void>;
+  /** The dialog that adds one, with the link it was opened with, if any. */
+  addComputer: { seq: number; link: string | null } | null;
+  openAddComputer: (link?: string | null) => void;
+  closeAddComputer: () => void;
   /** Console output per server, newest last. */
   serverLogs: Record<string, ServerLine[]>;
   clearServerLog: (serverId: string) => void;
@@ -315,6 +342,7 @@ interface State {
 let toastSeq = 0;
 let joinSeq = 0;
 let packSeq = 0;
+let addComputerSeq = 0;
 let offlinePlaySeq = 0;
 
 /**
@@ -411,6 +439,22 @@ export const useStore = create<State>((set, get) => ({
       set({ serversLoaded: true, serversError: errorMessage(e) });
     }
   },
+
+  computers: [],
+  refreshComputers: () => {
+    askingComputers ??= askComputers(set).finally(() => {
+      askingComputers = null;
+    });
+    return askingComputers;
+  },
+  addComputer: null,
+  openAddComputer: (link = null) => {
+    // The same link again is the parked copy and the event both bringing it.
+    const current = get().addComputer;
+    if (current && (link === null || link === current.link)) return;
+    set({ addComputer: { seq: ++addComputerSeq, link }, join: null, pack: null });
+  },
+  closeAddComputer: () => set({ addComputer: null }),
   serverLogs: {},
   clearServerLog: (serverId) =>
     set((s) => ({ serverLogs: { ...s.serverLogs, [serverId]: [] } })),
@@ -488,7 +532,12 @@ export const useStore = create<State>((set, get) => ({
   // the real parsing is strict and happens in Rust, on the way in and again
   // on anything that comes back out of the window.
   openLink: (raw) => {
+    if (linkKind(raw) === "manage") {
+      get().openAddComputer(raw);
+      return;
+    }
     if (linkKind(raw) !== "pack") {
+      set({ addComputer: null });
       get().openJoin(raw);
       return;
     }
@@ -498,7 +547,7 @@ export const useStore = create<State>((set, get) => ({
     packSeq = pack.seq;
     // A pack link replaces a join dialog rather than stacking over it: the
     // user clicked one link, so one thing should be asking them about it.
-    set({ pack, join: null });
+    set({ pack, join: null, addComputer: null });
   },
 
   offlinePlay: null,
@@ -529,6 +578,11 @@ export const useStore = create<State>((set, get) => ({
       // tab asks again and has somewhere to say so.
       get().loadShareStatus().catch(() => {}),
     ]);
+
+    // Not waited for: one that is off takes seconds to give up on.
+    get()
+      .refreshComputers()
+      .catch((e) => get().reportError("Could not read your list of computers", e));
 
     // Once, at start, and quietly. A check that cannot reach GitHub says
     // nothing — nobody asked for it, and a launcher that complains about its
@@ -760,6 +814,36 @@ export const useStore = create<State>((set, get) => ({
     });
   },
 }));
+
+async function askComputers(set: (change: (s: State) => Partial<State>) => void) {
+  const listed = (known: Computer[]) =>
+    set((s) => ({
+      computers: known.map((computer) => ({
+        servers: null,
+        problem: null,
+        ...s.computers.find((c) => c.id === computer.id),
+        ...computer,
+      })),
+    }));
+  const known = await otherComputers.list();
+  listed(known);
+  if (known.length === 0) return;
+  await Promise.all(
+    known.map(async ({ id }) => {
+      const answer = await serversOn(id)
+        .list()
+        .then(
+          (servers) => ({ servers, problem: null }),
+          (e) => ({ problem: errorMessage(e) }),
+        );
+      set((s) => ({
+        computers: s.computers.map((c) => (c.id === id ? { ...c, ...answer } : c)),
+      }));
+    }),
+  );
+  // Asking is how a new name is learnt, and that this one was removed there.
+  listed(await otherComputers.list());
+}
 
 export function applyTheme(config: Config) {
   const root = document.documentElement;

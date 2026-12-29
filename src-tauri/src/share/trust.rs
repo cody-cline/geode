@@ -22,13 +22,14 @@ use std::time::Duration;
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, WebPkiSupportedAlgorithms};
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{CertificateError, DigitallySignedStruct, SignatureScheme};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
+use rustls::{CertificateError, DigitallySignedStruct, SignatureScheme, ALL_VERSIONS};
 use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
 use crate::net::USER_AGENT;
 
+use super::identity::Identity;
 use super::link::Pin;
 
 /// An admin's machine either answers within this or is not reachable at that
@@ -100,8 +101,12 @@ impl TrustedClient {
         // where no certificate is checked at all.
         let builder = builder.https_only(true);
         let builder = match trust {
-            Trust::Pinned(pin) => builder.use_preconfigured_tls(machine_tls(Some(pin), &seen)?),
-            Trust::FirstUse => builder.use_preconfigured_tls(machine_tls(None, &seen)?),
+            Trust::Pinned(pin) => builder.use_preconfigured_tls(
+                machine_tls(Some(pin), &seen, ALL_VERSIONS)?.with_no_client_auth(),
+            ),
+            Trust::FirstUse => builder.use_preconfigured_tls(
+                machine_tls(None, &seen, ALL_VERSIONS)?.with_no_client_auth(),
+            ),
             Trust::Domain => builder,
         };
         Ok(Self {
@@ -117,12 +122,29 @@ impl TrustedClient {
     }
 }
 
+/// TLS for a device talking to a computer that knows it by a certificate of
+/// its own ([`crate::manage`]): `pin` and nothing else is accepted, and
+/// `device` is shown back. Only TLS 1.3, where that goes out encrypted and
+/// after the computer has proved who it is.
+pub(crate) fn device_tls(pin: Pin, device: &Identity) -> Result<rustls::ClientConfig> {
+    let mut tls = machine_tls(Some(pin), &Default::default(), &[&rustls::version::TLS13])?
+        .with_client_auth_cert(
+            vec![CertificateDer::from(device.cert_der.clone())],
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(device.key_der.clone())),
+        )
+        .map_err(|e| Error::msg(format!("this device's certificate cannot be used: {e}")))?;
+    // Both sides show who they are every time, and not only the first.
+    tls.resumption = rustls::client::Resumption::disabled();
+    Ok(tls)
+}
+
 /// TLS for talking straight to an admin's machine: its certificate is judged
-/// by [`MachineCert`] alone.
+/// by [`MachineCert`] alone. What is left to say is whether this end shows one.
 fn machine_tls(
     expect: Option<Pin>,
     seen: &Arc<Mutex<Option<Pin>>>,
-) -> Result<rustls::ClientConfig> {
+    versions: &[&'static rustls::SupportedProtocolVersion],
+) -> Result<rustls::ConfigBuilder<rustls::ClientConfig, rustls::client::WantsClientCert>> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let verifier = MachineCert {
         expect,
@@ -130,11 +152,10 @@ fn machine_tls(
         algs: provider.signature_verification_algorithms,
     };
     Ok(rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(versions)
         .map_err(|e| Error::msg(format!("could not set up TLS: {e}")))?
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier))
-        .with_no_client_auth())
+        .with_custom_certificate_verifier(Arc::new(verifier)))
 }
 
 /// Trusts a sharing machine's certificate by its fingerprint — the one a link
@@ -222,14 +243,12 @@ mod tests {
     use hyper::service::service_fn;
     use hyper::Response;
     use hyper_util::rt::TokioIo;
-    use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
     use rustls::sign::{CertifiedKey, SingleCertAndKey};
     use rustls::version::{TLS12, TLS13};
     use rustls::SupportedProtocolVersion;
     use tokio::net::TcpListener;
     use tokio_rustls::TlsAcceptor;
 
-    use super::super::identity::Identity;
     use super::*;
 
     const BODY: &str = "the pack";

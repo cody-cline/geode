@@ -12,6 +12,7 @@ import {
   Search,
   Info,
   Loader2,
+  MonitorSmartphone,
   Palette,
   Pipette,
   RefreshCw,
@@ -25,6 +26,7 @@ import {
 
 import AccountAvatar from "../components/AccountAvatar";
 import AccountsModal from "../components/AccountsModal";
+import DevicesSettings from "../components/DevicesSettings";
 import Modal from "../components/Modal";
 import { api, errorMessage } from "../lib/api";
 import { rovingKey } from "../lib/rovingFocus";
@@ -51,6 +53,7 @@ const TABS = [
   { id: "accounts", label: "Accounts", icon: UserRound },
   { id: "sharing", label: "Server sharing", icon: Share2 },
   { id: "hosts", label: "Server hosts", icon: ServerIcon },
+  { id: "devices", label: "Devices", icon: MonitorSmartphone },
   // Last but one, above About, because it is the only pane here that is not a
   // setting: every explanation this app gives lives on the screen that needed
   // it, which is good help while you are there and none at all afterwards.
@@ -195,6 +198,7 @@ export default function Settings() {
           {tab === "accounts" && <AccountsSettings />}
           {tab === "sharing" && <SharingSettings />}
           {tab === "hosts" && <HostSettings />}
+          {tab === "devices" && <DevicesSettings />}
           {tab === "help" && <Glossary />}
           {tab === "about" && <About />}
         </div>

@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 
+import AddComputerModal from "./components/AddComputerModal";
 import ContextMenu from "./components/ContextMenu";
+import { ManagedServer } from "./manage/ManagedServer";
 import JoinModal from "./components/JoinModal";
 import OfflinePlayModal from "./components/OfflinePlayModal";
 import PackLinkModal from "./components/PackLinkModal";
@@ -75,6 +77,7 @@ function focusScreen() {
  * picked. Same reason `InstanceView` is keyed by id a few lines below.
  */
 function routeKey(route: Route): string {
+  if (route.view === "remoteServer") return `${route.view}:${route.computer}:${route.id}`;
   return "id" in route ? `${route.view}:${route.id}` : route.view;
 }
 
@@ -89,6 +92,11 @@ export default function App() {
   const closeOfflinePlay = useStore((s) => s.closeOfflinePlay);
   const update = useStore((s) => s.update);
   const closeUpdate = useStore((s) => s.closeUpdate);
+  const addComputer = useStore((s) => s.addComputer);
+  const closeAddComputer = useStore((s) => s.closeAddComputer);
+  const navigate = useStore((s) => s.navigate);
+  const refreshComputers = useStore((s) => s.refreshComputers);
+  const others = useStore((s) => s.computers.length > 0);
 
   // Bumped by a route shortcut and read by the effect below, which runs once
   // the screen it asked for has rendered. A counter rather than a flag on the
@@ -106,6 +114,22 @@ export default function App() {
   useEffect(() => {
     if (pressed > 0) focusScreen();
   }, [pressed]);
+
+  // Nothing tells this computer when a server on another one starts or stops,
+  // so they are asked: on arriving at a screen, and every so often on it.
+  useEffect(() => {
+    if (!others) return;
+    const ask = () => {
+      if (!document.hidden) refreshComputers().catch(() => {});
+    };
+    ask();
+    const timer = setInterval(ask, 15_000);
+    document.addEventListener("visibilitychange", ask);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", ask);
+    };
+  }, [others, route, refreshComputers]);
 
   // The mouse's back button, and Alt+Left for the same gesture without one.
   // Bound once at the window rather than per view, so it reaches every screen
@@ -185,6 +209,14 @@ export default function App() {
         {route.view === "plan" && <PlanView key={route.id} id={route.id} />}
         {route.view === "servers" && <Servers />}
         {route.view === "server" && <ServerView key={route.id} id={route.id} />}
+        {route.view === "remoteServer" && (
+          <ManagedServer
+            key={routeKey(route)}
+            computerId={route.computer}
+            serverId={route.id}
+            onBack={() => navigate({ view: "servers" })}
+          />
+        )}
         {route.view === "settings" && <Settings />}
         {route.view === "instance" && (
           // Remounting per instance keeps tab state from leaking between them.
@@ -198,6 +230,20 @@ export default function App() {
           instead of stacking a second one or inheriting the first's state. */}
       {join && <JoinModal key={join.seq} request={join} onClose={closeJoin} />}
       {pack && <PackLinkModal key={pack.seq} request={pack} onClose={closePack} />}
+      {addComputer && (
+        <AddComputerModal
+          key={addComputer.seq}
+          link={addComputer.link ?? undefined}
+          onAdded={() => {
+            closeAddComputer();
+            navigate({ view: "servers" });
+            // Twice, because a round already under way started without it.
+            const ask = () => refreshComputers().catch(() => {});
+            void ask().then(ask);
+          }}
+          onClose={closeAddComputer}
+        />
+      )}
       {/* Play is on four screens; the offer a failed sign-in raises is here, so
           it reaches the player wherever they pressed it. */}
       {offlinePlay && (
@@ -208,7 +254,7 @@ export default function App() {
         />
       )}
       {/* After whatever Geode was opened for, which can be a friend's link. */}
-      {update && !join && !pack && !offlinePlay && (
+      {update && !join && !pack && !addComputer && !offlinePlay && (
         <UpdateModal status={update} onClose={closeUpdate} />
       )}
       <ContextMenu />

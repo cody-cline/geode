@@ -101,6 +101,7 @@ pub async fn command(
         reach = reach.told("GEODE_PADS", &pads.start);
         beside.spawn(super::pads::hand_in(pads));
     }
+    #[cfg(any(target_os = "macos", windows))]
     if let Ok(discord) = discord {
         #[cfg(windows)]
         {
@@ -246,6 +247,11 @@ fn open(what: OsString) {
         unsafe { ShellExecuteW(nobody, none, what.as_ptr(), none, none, SW_SHOWNORMAL) };
     });
 }
+
+/// Nothing asks on any other system, because no game starts there: see
+/// [`crate::sandbox::unavailable`].
+#[cfg(not(any(target_os = "macos", windows)))]
+fn open(_: OsString) {}
 
 #[cfg(test)]
 mod tests {

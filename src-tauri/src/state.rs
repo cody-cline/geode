@@ -184,7 +184,7 @@ pub struct AppState {
     pub http: reqwest::Client,
     pub manifests: ManifestCache,
     pub connector: crate::connector::SupportCache,
-    pub jars: crate::instance::jar::MetaCache,
+    pub jars: Arc<crate::instance::jar::MetaCache>,
     /// Per-project file coverage, so re-resolving a plan after one edit does
     /// not re-read every mod in it.
     pub plan_support: crate::plan::resolve::SupportCache,
@@ -194,6 +194,8 @@ pub struct AppState {
     pub games: GameRegistry,
     /// Which servers have a process attached, and the pipe to each console.
     pub servers: crate::server::run::ServerRegistry,
+    /// Installs of a server's software, one at a time for each.
+    pub jobs: Arc<crate::daemon::Jobs>,
     /// Cached so every command does not re-read config.json from disk.
     config: tokio::sync::RwLock<Config>,
     /// Cancellation flags for in-flight installs, keyed by progress id.
@@ -224,6 +226,9 @@ pub struct AppState {
     /// Shared so a listener that could not start can keep trying on a task of
     /// its own.
     pub share: std::sync::Arc<crate::share::service::ShareService>,
+    /// This computer being managed from the owner's other devices. Idle in
+    /// `geoded`, which is managed with its token.
+    pub manage: Arc<crate::manage::service::ManageService>,
 }
 
 impl AppState {
@@ -233,16 +238,18 @@ impl AppState {
             http: crate::net::client(),
             manifests: ManifestCache::new(),
             connector: crate::connector::SupportCache::new(),
-            jars: crate::instance::jar::MetaCache::new(),
+            jars: Default::default(),
             plan_support: crate::plan::resolve::SupportCache::new(),
             plan_twins: crate::plan::prefer::TwinCache::new(),
             games: GameRegistry::default(),
             servers: crate::server::run::ServerRegistry::default(),
+            jobs: Default::default(),
             config: tokio::sync::RwLock::new(config),
             cancels: Mutex::new(HashMap::new()),
             offline_offer: Mutex::new(None),
             pending_join: Mutex::new(None),
             share: Default::default(),
+            manage: Default::default(),
         }
     }
 
@@ -293,10 +300,15 @@ impl AppState {
     }
 
     /// How many installs are in flight, counted by the cancellation flags they
-    /// registered. The same question as [`GameRegistry::launching_count`], for
+    /// registered, and by the place each takes that a device managing this
+    /// computer asked for. The same question as [`GameRegistry::launching_count`], for
     /// the other kind of half-written instance a restart can leave behind.
     pub fn installs_in_flight(&self) -> usize {
-        self.cancels.lock().map(|map| map.len()).unwrap_or(0)
+        let mut jobs = self.jobs.installs();
+        if let Ok(map) = self.cancels.lock() {
+            jobs.extend(map.keys().cloned());
+        }
+        jobs.len()
     }
 
     /// Everything that would be interrupted if this process went away now,
@@ -546,6 +558,22 @@ mod tests {
         );
         drop((home, _nether, _other));
         assert!(state.what_is_running().is_empty());
+    }
+
+    /// One the window started has a flag to cancel it by, and one a device asked
+    /// for has none. One with both is still one.
+    #[test]
+    fn an_install_somebody_asked_for_from_another_device_is_something_to_interrupt() {
+        let scratch = crate::paths::Scratch::new("state-remote-install");
+        let state = AppState::new(scratch.paths.clone(), crate::config::Config::default());
+        let job = state.jobs.claim("server:survival");
+        let _backup = state.jobs.claim("server-backup:survival");
+        assert_eq!(state.installs_in_flight(), 1);
+        state.register_cancel("server:survival", Default::default());
+        assert_eq!(state.installs_in_flight(), 1);
+        drop(job);
+        state.clear_cancel("server:survival");
+        assert_eq!(state.installs_in_flight(), 0);
     }
 
     /// A start that has not spawned yet was invisible here, and that is the

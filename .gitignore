@@ -5,9 +5,11 @@ dist
 
 # Rust
 src-tauri/target
+mobile/src-tauri/target
 
 # Tauri regenerates these from tauri.conf.json and capabilities/ on every build.
 src-tauri/gen/schemas
+mobile/src-tauri/gen/schemas
 
 # Local secrets / dev scratch
 .env

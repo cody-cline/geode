@@ -10,6 +10,9 @@
 // A line printed straight to stderr goes nowhere in an app that was started
 // from a desktop entry. `ownlog::say` puts it on stderr and in the log.
 #![warn(clippy::print_stderr)]
+// The phone app in `mobile/` starts nothing, so much of what starts things has
+// no caller in it.
+#![cfg_attr(not(any(target_os = "linux", target_os = "macos", windows)), allow(dead_code))]
 
 pub mod auth;
 pub mod childenv;
@@ -33,6 +36,8 @@ pub mod instance;
 pub mod java;
 pub mod launch;
 pub mod logs;
+/// This computer's servers, run from the owner's laptop or phone.
+pub mod manage;
 pub mod meta;
 pub mod net;
 pub mod ownlog;
@@ -165,6 +170,10 @@ pub fn run() {
             // every pass.
             let servers = state.servers.clone();
             app.manage(state);
+            app.manage(manage::client::Computers::new(
+                paths.clone(),
+                Some(crate::desktop::sink(app.handle().clone())),
+            ));
             // Tauri's own spawn, because `setup` runs before any Tokio
             // runtime context exists and `tokio::spawn` would panic here.
             tauri::async_runtime::spawn(crate::server::schedule::ticker(
@@ -193,6 +202,14 @@ pub fn run() {
             // window forward. A tray that cannot be created leaves closing the
             // window meaning exactly what it meant before — see `tray::start`.
             tray::start(app);
+            // Managed from the owner's other devices again, if it was when Geode
+            // last closed.
+            let state = app.state::<AppState>();
+            state.manage.begin(
+                crate::daemon::Shared::of(&state),
+                state.share.clone(),
+                crate::desktop::sink(app.handle().clone()),
+            );
             // A server shared when Geode last closed is shared again now,
             // without anyone having to reopen it — its players' links point
             // here and should keep working.
@@ -389,6 +406,18 @@ pub fn run() {
             commands::build_pack_link,
             commands::fetch_pack_link,
             commands::import_pack_stage,
+            commands::list_computers,
+            commands::add_computer,
+            commands::forget_computer,
+            commands::ask_computer,
+            commands::open_computer_console,
+            commands::close_computer_console,
+            commands::device_name,
+            commands::manage_status,
+            commands::set_manage,
+            commands::start_pairing,
+            commands::stop_pairing,
+            commands::remove_paired_device,
             deeplink::take_pending_join,
         ])
         .build(context)
@@ -437,6 +466,7 @@ mod tests {
                 paths.hosts_file(),
                 paths.config_file(),
                 paths.share_dir().join("key.pem"),
+                paths.manage_file(),
                 paths.instance("survival").join("instance.json"),
                 paths.server("smp").join("share.json"),
                 paths.server("smp").join("run").join("server.properties"),

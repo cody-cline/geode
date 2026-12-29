@@ -2,14 +2,15 @@
 //! may not answer.
 //!
 //! One adapter, in the only part of the crate that is allowed to know a window
-//! exists. Everything else takes an `EventSink` and does not care whether the
+//! exists. It is also where everything is passed on to the owner's other devices
+//! ([`crate::manage`]), because every event in the app comes through here. Everything else takes an `EventSink` and does not care whether the
 //! other end is a webview, a WebSocket, or nothing at all.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 #[cfg(not(target_os = "macos"))]
 use tauri_plugin_dialog::{DialogExt, FilePath};
 use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogKind};
@@ -17,6 +18,7 @@ use tokio::sync::oneshot;
 
 use crate::error::{Error, Result};
 use crate::events::{EventSink, Events, FileWindow};
+use crate::state::AppState;
 use crate::tray;
 
 /// Whether a window is up that a game asked for, of which there is never a second.
@@ -27,7 +29,11 @@ static PICKING: AtomicBool = AtomicBool::new(false);
 pub struct Desktop(AppHandle);
 
 impl Events for Desktop {
+    /// To the window, and to whichever of the owner's devices are watching.
     fn emit(&self, topic: &str, payload: serde_json::Value) {
+        if let Some(state) = self.0.try_state::<AppState>() {
+            state.manage.console.pass_on(topic, &payload);
+        }
         // A failed emit means the window has gone. Nothing upstream can act on
         // that, and a job in flight should finish rather than unwind.
         let _ = self.0.emit(topic, payload);

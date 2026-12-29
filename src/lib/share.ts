@@ -1192,17 +1192,18 @@ export function verificationLine(verified: JoinPreview["verified"], typed: boole
 // ---------------------------------------------------------------------------
 
 /**
- * Which kind of `geode://` link this is, or null for neither.
+ * Which kind of `geode://` link this is, or null for none.
  *
- * One handler, one parked slot and one event carry both kinds, so this is the
+ * One handler, one parked slot and one event carry every kind, so this is the
  * one place that chooses which dialog opens. Only the host is read: the real
  * parsing is strict and happens in Rust, and a link the webview thinks is a
  * pack link is still refused there if it is not one.
  */
-export function linkKind(raw: string): "join" | "pack" | null {
+export function linkKind(raw: string): "join" | "pack" | "manage" | null {
   const front = raw.trim().split("?")[0].replace(/\/$/, "").toLowerCase();
   if (front === "geode://join") return "join";
   if (front === "geode://pack") return "pack";
+  if (front === "geode://manage") return "manage";
   return null;
 }
 

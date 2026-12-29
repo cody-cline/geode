@@ -1,7 +1,9 @@
 //! Where the host's events go, and the socket an admin watches them on.
 //!
 //! The host's end of [`crate::events`], and the counterpart to
-//! [`crate::desktop`]. Everything the library reports goes two places at once:
+//! `desktop.rs`, which hands everything to one of these as well, for the devices
+//! that manage the app ([`crate::manage`]). On a host, everything the library
+//! reports goes two places at once:
 //! standard output, one JSON object per line, which is where a container's
 //! logs come from; and a fan-out that every open console socket reads.
 //!
@@ -20,6 +22,10 @@
 //! same events the app's webview receives, filtered to the one server
 //! ([`concerns`]) so watching one server is not watching all of them.
 //!
+//! What was said before the socket opened is the other half of a console, and a
+//! route of its own: `GET …/console/recent` answers with the last [`RECENT`]
+//! lines, out of memory.
+//!
 //! Its ceilings, in the spirit of `share/host.rs`: only so many sockets at
 //! once, a bounded backlog for a reader that falls behind — told, rather than
 //! quietly missing lines — and a cap on how much one incoming message may be,
@@ -32,9 +38,12 @@
 //! a place out of [`MAX_SOCKETS`] for a while. Left alone because opening one
 //! of these takes the host's token, so this is the admin's own connection
 //! rather than a stranger's, and a ping every few seconds to every console is
-//! a cost paid always against a nuisance paid rarely.
+//! a cost paid always against a nuisance paid rarely. A phone loses its
+//! connection all day, so for a paired device the system asks instead: see
+//! `noticed_when_gone` in [`super::serve`].
 
-use std::sync::Arc;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use futures::{SinkExt, StreamExt};
 use hyper::header::{
@@ -49,7 +58,8 @@ use tokio_tungstenite::tungstenite::protocol::{Message, Role, WebSocketConfig};
 use crate::events::Events;
 
 use super::api::{self, Body};
-use super::Host;
+use super::{Guard, Host};
+use crate::share::link::Pin;
 
 /// Events kept for a socket that has fallen behind.
 ///
@@ -58,6 +68,10 @@ use super::Host;
 /// is told how many lines it missed rather than silently shown a console with
 /// holes in it.
 const BACKLOG: usize = 1024;
+
+/// Lines kept for each server, for a console that opens later. As many as fill a
+/// phone's screen some twenty times.
+const RECENT: usize = 500;
 
 /// Console sockets open at once, over every server together.
 ///
@@ -72,6 +86,9 @@ pub const MAX_SOCKETS: usize = 16;
 /// choose how much this process allocates.
 const MAX_MESSAGE: usize = 8 * 1024;
 
+/// What a server's line is sent as.
+const LOG: &str = "geode://server-log";
+
 /// The magic string RFC 6455 mixes into the key, so a reply proves the server
 /// understood the handshake rather than merely echoing.
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -83,15 +100,18 @@ pub struct Event {
     pub payload: serde_json::Value,
 }
 
-/// The host's event sink: standard output, and every open socket.
+/// Every open socket, and the last lines of every server. As an event sink, which
+/// is what it is on a host, standard output too.
 pub struct Console {
     lines: broadcast::Sender<Arc<Event>>,
+    recent: Mutex<HashMap<String, VecDeque<serde_json::Value>>>,
 }
 
 impl Default for Console {
     fn default() -> Self {
         Self {
             lines: broadcast::channel(BACKLOG).0,
+            recent: Default::default(),
         }
     }
 }
@@ -100,20 +120,46 @@ impl Console {
     pub fn subscribe(&self) -> broadcast::Receiver<Arc<Event>> {
         self.lines.subscribe()
     }
+
+    /// Pass something on to every open socket, and keep it if a server said it.
+    pub fn pass_on(&self, topic: &str, payload: &serde_json::Value) {
+        if let (LOG, Some(id)) = (topic, payload.get("serverId").and_then(|id| id.as_str())) {
+            let mut recent = self.recent();
+            let lines = recent.entry(id.to_string()).or_default();
+            if lines.len() == RECENT {
+                lines.pop_front();
+            }
+            lines.push_back(payload.clone());
+        }
+        // Nobody watching is the ordinary case, not a failure.
+        if self.lines.receiver_count() > 0 {
+            let _ = self.lines.send(Arc::new(Event {
+                topic: topic.to_string(),
+                payload: payload.clone(),
+            }));
+        }
+    }
+
+    /// The last lines a server said, oldest first.
+    pub fn lines_of(&self, id: &str) -> Vec<serde_json::Value> {
+        self.recent().get(id).into_iter().flatten().cloned().collect()
+    }
+
+    /// Forget a server that is no more, or the next one of its name would open
+    /// on what it said.
+    pub fn forget(&self, id: &str) {
+        self.recent().remove(id);
+    }
+
+    fn recent(&self) -> MutexGuard<'_, HashMap<String, VecDeque<serde_json::Value>>> {
+        self.recent.lock().unwrap_or_else(|p| p.into_inner())
+    }
 }
 
 impl Events for Console {
     fn emit(&self, topic: &str, payload: serde_json::Value) {
-        let event = Arc::new(Event {
-            topic: topic.to_string(),
-            payload,
-        });
-        println!(
-            "{}",
-            serde_json::json!({ "topic": event.topic, "payload": event.payload })
-        );
-        // Nobody watching is the ordinary case, not a failure.
-        let _ = self.lines.send(event);
+        println!("{}", serde_json::json!({ "topic": topic, "payload": payload }));
+        self.pass_on(topic, &payload);
     }
 }
 
@@ -155,10 +201,12 @@ pub fn concerns(id: &str, event: &Event) -> bool {
 /// the same refusal as any other route.
 ///
 /// The upgrade itself is awaited on a task of its own, because hyper only
-/// completes it after this response has gone out.
+/// completes it after this response has gone out. `shown` is whose device asked,
+/// where devices are what is let in.
 pub fn open(
     host: &Arc<Host>,
     id: String,
+    shown: Option<Pin>,
     request: &mut Request<hyper::body::Incoming>,
 ) -> Response<Body> {
     // A browser that asked for a plain GET of this path gets told what is
@@ -198,7 +246,20 @@ pub fn open(
             Some(config),
         )
         .await;
-        pump(host, id, socket).await;
+        match (&host.guard, shown) {
+            // Round all of it, so that a device taken off the list is cut even
+            // while a line is on its way to it. The connection's own wait
+            // ended with the upgrade.
+            (Guard::Devices(door), Some(shown)) => {
+                let _here = door.here(shown).await;
+                tokio::select! {
+                    biased;
+                    () = door.gone(shown) => {}
+                    () = pump(host.clone(), id, socket) => {}
+                }
+            }
+            _ => pump(host, id, socket).await,
+        }
     });
 
     Response::builder()

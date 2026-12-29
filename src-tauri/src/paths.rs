@@ -45,6 +45,16 @@ impl Paths {
     pub fn host_dir(&self) -> PathBuf {
         self.root.join("host")
     }
+    /// The certificate this computer shows the owner's other devices, a third
+    /// one, and [`Self::manage_file`]. See [`crate::manage`].
+    pub fn manage_dir(&self) -> PathBuf {
+        self.root.join("manage")
+    }
+    /// The switch, the port, the password's hash and the devices let in.
+    /// Written the way `accounts.json` is.
+    pub fn manage_file(&self) -> PathBuf {
+        self.manage_dir().join("manage.json")
+    }
     pub fn accounts_file(&self) -> PathBuf {
         self.root.join("accounts.json")
     }
@@ -154,6 +164,14 @@ impl Paths {
     /// the same kind of thing.
     pub fn hosts_file(&self) -> PathBuf {
         self.root.join("hosts.json")
+    }
+    /// This device's own key, and the computers whose servers it manages with
+    /// it: see [`crate::manage::client`].
+    pub fn computers_dir(&self) -> PathBuf {
+        self.root.join("computers")
+    }
+    pub fn computers_file(&self) -> PathBuf {
+        self.computers_dir().join("computers.json")
     }
     /// The home folder a sandboxed game has in place of the player's, for what
     /// Java and the graphics driver keep in one. See [`crate::launch`].

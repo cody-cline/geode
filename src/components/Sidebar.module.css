@@ -102,6 +102,22 @@
   color: var(--text);
 }
 
+.addBtns {
+  display: flex;
+  gap: 2px;
+}
+
+/* Whose servers the ones under it are. */
+.computer {
+  padding: 6px 10px 3px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Instances and servers share the sidebar's spare height and scroll together,
    so neither section can squeeze the other out of view. */
 .sections {

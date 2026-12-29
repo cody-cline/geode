@@ -539,9 +539,10 @@ pub fn teardown(app: &AppHandle) {
     // anything to stop, so nothing it stops is read as a crash worth
     // restarting.
     state.servers.stop_all();
-    // Give the router its port back. Bounded inside, so a router that has
+    // Give the router its ports back, the one for packs and the one for the
+    // owner's other devices. Bounded inside, so a router that has
     // stopped answering cannot hold the exit up; if this never runs — a crash —
-    // the mapping's lease runs out instead.
+    // the leases run out instead.
     //
     // And wait for the servers to be gone, because what each left in its mods
     // folders is written down as it goes, and a mod added by hand once Geode
@@ -553,7 +554,7 @@ pub fn teardown(app: &AppHandle) {
         }
     };
     tauri::async_runtime::block_on(async {
-        tokio::join!(state.share.shutdown(), async {
+        tokio::join!(state.share.shutdown(), state.manage.shutdown(), async {
             let _ = tokio::time::timeout(Duration::from_secs(5), gone).await;
         })
     });

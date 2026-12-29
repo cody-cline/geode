@@ -891,4 +891,7 @@ export const api = {
   relinkJoinedInstance: (id: string, link: JoinLink) =>
     invoke<Instance>("relink_joined_instance", { id, link }),
   takePendingJoin: () => invoke<string | null>("take_pending_join"),
+
+  /** What to suggest this computer is called in another one's list. */
+  deviceName: () => invoke<string>("device_name"),
 };

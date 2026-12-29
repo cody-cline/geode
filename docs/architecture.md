@@ -20,6 +20,7 @@ Rust core                        src-tauri/src/
     ├── servers ───────► server/ (+ agent/ for the command probe)
     ├── plans ─────────► plan/
     ├── shares ────────► share/ + deeplink.rs (geode:// links)
+    ├── being managed ─► manage/ + daemon/ (from the owner's other devices)
     └── content ───────► providers/  (Modrinth · CurseForge · Spiget)
 ```
 
@@ -54,7 +55,7 @@ Everything else is built on these, so read them before anything else.
 | `sandbox/` | Running somebody else's program where it reaches only what a `Reach` names. On Linux that is bubblewrap, with Landlock and a seccomp filter for the two things it cannot do: shut out the unix sockets that are in no folder, and forbid making symbolic links. On Windows it is a container like the ones apps from the store run in, made without an administrator by Geode started a second time; on macOS it is `sandbox-exec`. The comment at the top of each file says what it can and cannot keep in. A `Reach` can also say that something in a folder a program may change is only to be read (`fixed`, `fixed_jars`), so what is running cannot change what it is made of. `java` is the way in for a server and for every tool that makes one (BuildTools on Linux only). It also cuts the environment down (`childenv.rs`), and on Windows has the probe tell Java what it may not look up in there. The network is not limited, so whatever listens on this computer's localhost can still be reached, except on Windows, where only a game is let at it (`way_out`), and a program that a server's plugin starts does not even reach that server by the usual address (`Nearby` in `agent/`). On Linux one thing is taken out of it for a running server: a TCP connection to another device at home, until `allow_home_network` is on (`sandbox/home.rs`). UDP is not, because to Linux a packet to such a device looks like an answer to somebody playing there. |
 | `firewall.rs` | Windows only. Windows asks nobody about a program in a container that wants to be reached from other computers, and lets nobody in. So this has the same program listen outside one for a moment, which it does ask about, and reads in the firewall's rules whether players may come in, for the line in the server's console and on the Share tab. It never changes a rule. A host has nobody to ask, so there it is only the line, and one in its log. About a game it only asks, once its Multiplayer screen is open, which is when Windows asks about one without a sandbox. Without a yes no world on the local network shows up in there, and nobody joins one that is open to LAN. |
 | `events.rs` | The `Events` trait and `EventSink`. The library is meant to emit here rather than to a Tauri handle, "so the same events go to a WebSocket instead" when running headless — see the caveat below. Includes a `Recorder` sink for tests. |
-| `desktop.rs` | The desktop app's `EventSink`: one adapter, and the only part of the crate allowed to know a window exists. Also `ask`, the system dialog a save waits for when it would set a launch command or take a sandbox away. |
+| `desktop.rs` | The desktop app's `EventSink`: one adapter, and the only part of the crate allowed to know a window exists. Every event in the app goes through it, so it is also where each is passed on to the owner's other devices (`Console::pass_on`). Also `ask`, the system dialog a save waits for when it would set a launch command or take a sandbox away. |
 | `deeplink.rs` | Getting a `geode://join` link into the app, whichever of three ways the OS delivers it. Holds the one `#[tauri::command]` that lives outside `commands.rs`, `take_pending_join`. |
 | `tray.rs` | Geode in the system tray: the icon and its menu, what closing the window means, the two dialogs that stand between a close and a dead server, and `teardown` — the single place games, servers and the pack host are stopped, reached only from `RunEvent::Exit`. App shell, like `deeplink.rs`, and allowed to know a window exists for the same reason. |
 | `state.rs` | `AppState`: `Paths`, the HTTP client, the running-game and running-server registries, and the caches (version manifests, Connector support, jar metadata, plan support tables, plan twins). |
@@ -81,15 +82,18 @@ this list to stay complete.
 - **Cancellation** rides the same id: `Progress::cancel_flag()` is registered in
   `AppState` (`register_cancel`), the `cancel_task` command flips it, and long
   loops call `check_cancelled()`, which returns `Error::Cancelled`.
-- Eleven topics are in use: `geode://progress`, `geode://log`, `geode://exit`,
+- Thirteen topics are in use: `geode://progress`, `geode://log`, `geode://exit`,
   `geode://server-log`, `geode://server-started`, `geode://server-exit`,
   `geode://share-status`, `geode://share-listen`, `geode://share-pack-failed`,
-  `geode://notice`, and `geode://join-link`. The last is only a nudge — the
+  `geode://notice`, `geode://manage-status`, `geode://computer-console`, and
+  `geode://join-link`. The last is only a nudge — the
   link itself is parked in `AppState`, because a link that starts the app
   arrives before any webview
-  exists to hear an event. Every one of them has a subscriber in
-  `src/lib/store.ts`: a topic nothing listens for is a payload the webview
-  drops.
+  exists to hear an event. Every one of them has a subscriber, in
+  `src/lib/store.ts` but for two: `DevicesSettings.tsx` hears
+  `geode://manage-status` and `src/manage/useServer.ts` hears
+  `geode://computer-console`. A topic nothing listens for is a payload the
+  webview drops.
 
 The `EventSink` migration is finished, and the headless host is what finished
 it: `launch/mod.rs` was the last holdout and now takes an `EventSink` like
@@ -509,6 +513,69 @@ build lean on.
 This is all done and tested end to end over real TLS; what has *not* been tried
 is two different networks. The reasoning, the per-piece status, and the options
 already evaluated and rejected: [sharing-and-hosting.md](sharing-and-hosting.md).
+
+## Being managed: `manage/`
+
+The app's own servers, run from a laptop or a phone the owner paired with this
+computer. It is off until somebody turns it on, and then it is `geoded`'s
+listener and `geoded`'s routes (`daemon/serve.rs`, `daemon/api.rs`) inside the
+app's process, on a port of its own, 25591 unless changed, open to the internet.
+
+What differs is who gets in, which is `daemon::Guard`: `geoded` has a token, the
+app has a list of devices. Neither opens the other.
+
+- `door.rs` is the list, and everything asked of it. A device is known by the
+  fingerprint of a certificate it made itself and shows in the TLS handshake, and
+  one that is on no list is hung up on there. Its signature is checked, because a
+  certificate is no secret. TLS 1.3 only, and no session is ever resumed: a
+  resumed one skips the certificate, so a removed device could come back on it.
+  The list is asked again at every request, and whatever a device has open,
+  a console included, waits on `Door::gone` and is cut as it comes off.
+- **Pairing** is `POST /v1/pair`, the one route for a certificate that is not on
+  the list, on a connection that gets one answer. It needs a window somebody at
+  the computer opened less than ten minutes ago, the 128-bit code out of the link
+  (`link.rs`) or its picture, and the owner's password, which is kept as a PBKDF2
+  hash and asked for at no other time. Tries are checked one after the other, or
+  a hundred at once would all be checked before the first was counted. The fifth
+  miss closes the window.
+- `service.rs` keeps what runs in step with what is written down: the listener,
+  the port on the router (`share/portmap.rs`, the same as for packs), the
+  addresses, and `geode://manage-status`. One loop, which also tries a taken port
+  again. Its tests set `quiet` and never reach a router.
+- `daemon::Shared` is why a device and the window cannot get in each other's way.
+  A route works with the registry of running servers that the app's own commands
+  use, so a start, a restore, a delete and a transfer refuse each other whichever
+  side each came from. A server deleted from a device makes sharing look again,
+  as the window's Delete button does.
+- One thing a device cannot do is turn on what the window has to ask a person at
+  the computer about (`ServerSettings::needs_a_yes`): a server without its
+  sandbox, or with the home network.
+
+Known limits: a router with UPnP off never says what the public address is, and
+then only an address typed for sharing is given to devices. A provider's or a
+second router's NAT is reported as a port to forward by hand, which on a
+provider's does not help. Nobody has used this between two networks.
+
+### The device's end: `manage/client.rs`
+
+What the window and the phone app (`mobile/`) ask another computer with. It is a
+plain API with no Tauri in it, and the commands over it are one line each.
+
+- **Who it talks to.** `share::trust::device_tls` holds a computer to the
+  certificate its link named, and shows this device's own only after that one has
+  proved itself. An address that belongs to somebody else by now is told nothing.
+- **Where it is.** Every address is kept, and all are tried a moment apart, home
+  first (`race`). Finding a computer asks it for its addresses again, so a new one
+  outside is learnt while the device is at home. A computer whose *port* changed
+  is the case this cannot follow, and has to be paired again.
+- **What is asked twice.** A read, and anything that never left this device.
+  Anything else that was cut off is reported as unknown, because the other
+  computer may have done it.
+- **A console** is found again by itself, and says so with one topic of its own,
+  `geode://console-state`. Lines said in between are not sent again, so that is
+  when the screen reads the recent ones.
+- The window asks each computer for its servers on every change of screen and
+  every fifteen seconds, since nothing announces a change on another machine.
 
 ## Frontend: `src/`
 

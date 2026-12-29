@@ -13,6 +13,7 @@ use crate::auth::store::{Account, AccountView, AccountsFile};
 use crate::error::{Context, Error, Result};
 use crate::instance::content::{ContentItem, ContentKind};
 use crate::instance::{self, Instance};
+use crate::manage::client::{ComputerView, Computers};
 use crate::meta::Loader;
 use crate::net::Progress;
 use crate::providers::{self, Project, Provider, SearchQuery, SearchResults, Version};
@@ -2673,6 +2674,9 @@ pub async fn create_server(
     let mut server = crate::server::create(&state.paths, name, kind, version).await?;
 
     let progress = Progress::new(crate::desktop::sink(app), format!("server:{}", server.id));
+    // So that a device managing this computer cannot start the same install
+    // beside this one.
+    let _job = state.jobs.claim(progress.id());
     state.register_cancel(progress.id(), progress.cancel_flag());
     let result =
         crate::server::install::install_jar(&state.http, &state.paths, &mut server, &progress).await;
@@ -2698,6 +2702,7 @@ pub async fn delete_server(app: AppHandle, state: State<'_, AppState>, id: Strin
     let hold = state.servers.hold(&id, "stop the server before deleting it")?;
     let deleted = crate::server::delete(&state.paths, &id).await;
     drop(hold);
+    state.manage.console.forget(&id);
     // Whichever way the delete went. If that was the last one shared, the pack
     // server and the router's port go too, rather than staying open for a
     // server that no longer exists.
@@ -5783,6 +5788,50 @@ async fn install_joined(
     Ok((inst, problems))
 }
 
+// ---------------------------------------------------------------------------
+// Managing this computer from the owner's other devices
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn manage_status(
+    state: State<'_, AppState>,
+) -> Result<crate::manage::service::ManageStatus> {
+    state.manage.status().await
+}
+
+/// Turn it on or off, or change the password or the port. What is left out of
+/// `change` stays as it is.
+#[tauri::command]
+pub async fn set_manage(
+    state: State<'_, AppState>,
+    change: crate::manage::door::Change,
+) -> Result<crate::manage::service::ManageStatus> {
+    state.manage.set(change).await
+}
+
+/// Let one more device be added, for ten minutes, and answer with the link and
+/// the picture that do it.
+#[tauri::command]
+pub async fn start_pairing(
+    state: State<'_, AppState>,
+) -> Result<crate::manage::service::Pairing> {
+    state.manage.pair().await
+}
+
+#[tauri::command]
+pub async fn stop_pairing(state: State<'_, AppState>) -> Result<()> {
+    state.manage.stop_pairing().await
+}
+
+/// Take a device off the list, and cut whatever it has open.
+#[tauri::command]
+pub async fn remove_paired_device(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<crate::manage::service::ManageStatus> {
+    state.manage.remove(&id).await
+}
+
 #[cfg(test)]
 mod tests {
     //! The command-layer rules around sharing that no module owns on its own:
@@ -8244,4 +8293,61 @@ async fn refuse_java_args(archive: &std::path::Path) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Other computers' servers, run from this one: `src/manage/api.ts`
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn list_computers(computers: State<'_, Computers>) -> Result<Vec<ComputerView>> {
+    computers.list().await
+}
+
+#[tauri::command]
+pub async fn add_computer(
+    computers: State<'_, Computers>,
+    link: String,
+    password: String,
+    name: String,
+) -> Result<ComputerView> {
+    computers.add(&link, &password, &name).await
+}
+
+#[tauri::command]
+pub async fn forget_computer(computers: State<'_, Computers>, id: String) -> Result<()> {
+    computers.forget(&id).await
+}
+
+#[tauri::command]
+pub async fn ask_computer(
+    computers: State<'_, Computers>,
+    id: String,
+    method: String,
+    path: String,
+    body: Option<serde_json::Value>,
+) -> Result<serde_json::Value> {
+    computers.ask(&id, &method, &path, body).await
+}
+
+/// This and the next are not `async`, so that a screen that opens one and
+/// closes it straight away has that done in the order it asked.
+#[tauri::command]
+pub fn open_computer_console(
+    computers: State<'_, Computers>,
+    id: String,
+    server_id: String,
+) -> Result<()> {
+    computers.open_console(&id, &server_id)
+}
+
+#[tauri::command]
+pub fn close_computer_console(computers: State<'_, Computers>, id: String, server_id: String) {
+    computers.close_console(&id, &server_id);
+}
+
+/// What to suggest this computer is called on another one.
+#[tauri::command]
+pub fn device_name() -> String {
+    sysinfo::System::host_name().unwrap_or_default()
 }

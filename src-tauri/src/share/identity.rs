@@ -66,8 +66,20 @@ const HOST: Whose = Whose {
     lost: "make every Geode that uses this host refuse it until it is added again",
 };
 
+const DEVICE: Whose = Whose {
+    name: "device",
+    lost: "make every computer this one manages refuse it until the two are paired again",
+};
+
+const MANAGING: Whose = Whose {
+    name: "remote management",
+    lost: "make every device paired with this computer refuse it until it is paired again",
+};
+
 /// A certificate and its private key, loaded from or written to
-/// [`Paths::share_dir`], or [`Paths::host_dir`] for a host's.
+/// [`Paths::share_dir`], [`Paths::host_dir`] for a host's,
+/// [`Paths::manage_dir`] for the port the owner's devices use, or
+/// [`Paths::computers_dir`] for this one as such a device.
 pub struct Identity {
     /// DER-encoded, self-signed.
     pub cert_der: Vec<u8>,
@@ -88,9 +100,20 @@ impl Identity {
         Self::kept_in(paths.share_dir(), SHARING).await
     }
 
+    /// The same for the port the owner's other devices use, in `manage/`.
+    pub async fn for_managing(paths: &Paths) -> Result<Self> {
+        Self::kept_in(paths.manage_dir(), MANAGING).await
+    }
+
     /// The same for `geoded`'s management port, in `host/`.
     pub async fn for_host(paths: &Paths) -> Result<Self> {
         Self::kept_in(paths.host_dir(), HOST).await
+    }
+
+    /// And for this device, which the computers it manages know it by
+    /// ([`crate::manage::client`]). In `computers/`.
+    pub async fn for_device(paths: &Paths) -> Result<Self> {
+        Self::kept_in(paths.computers_dir(), DEVICE).await
     }
 
     async fn kept_in(dir: PathBuf, whose: Whose) -> Result<Self> {

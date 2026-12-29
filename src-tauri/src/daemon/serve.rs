@@ -9,6 +9,13 @@
 //! [`DEFAULT_LISTEN`](super::settings::DEFAULT_LISTEN) is loopback either way:
 //! reaching the network is asked for, never assumed.
 //!
+//! The app listens with this too, for its owner's other devices
+//! ([`crate::manage`]), and there it faces the internet. Nobody has a token
+//! there: a device shows a certificate of its own in the handshake, and one that
+//! is on no list is hung up on before a request of its has been read. Such a
+//! connection is the owner's from the handshake on, and is cut the moment the
+//! device is taken off the list.
+//!
 //! What it serves is [`super::api`]'s. This file is the part below that: the
 //! accept loop, and the ceilings on anything a stranger can make it allocate.
 //! Those are three of `share/host.rs`'s: a cap on connections being served,
@@ -22,19 +29,22 @@
 
 use std::cmp::Reverse;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use hyper_util::rt::{TokioIo, TokioTimer};
-use socket2::{Domain, Protocol, Socket, Type};
-use tokio::net::TcpListener;
+use socket2::{Domain, Protocol, SockRef, Socket, TcpKeepalive, Type};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, Notify};
 use tokio_rustls::TlsAcceptor;
 
 use crate::error::{Error, Result};
+use crate::manage::door::{self, Here};
 use crate::share::host::source_of;
+use crate::share::link::Pin;
 
-use super::{api, Host};
+use super::{api, Guard, Host};
 
 /// How many connections are served at once.
 ///
@@ -52,6 +62,16 @@ const MAX_CONNECTIONS: usize = 64;
 /// apply, so watching a quiet server is not idling.
 const HEADER_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// How long somebody turned away in the handshake is still listened to. What they
+/// had already sent has to be read, or closing the connection loses them the
+/// alert that says why.
+const TURNED_AWAY: Duration = Duration::from_secs(1);
+
+/// How long a device may say nothing at all before the system asks whether it is
+/// still there, and how often it asks again.
+const STILL_THERE: Duration = Duration::from_secs(30);
+const ASK_AGAIN: Duration = Duration::from_secs(10);
+
 /// The connections being served, oldest first. At most [`MAX_CONNECTIONS`], so
 /// a scan of them is cheap.
 #[derive(Default)]
@@ -61,8 +81,9 @@ struct Gate {
 
 struct Place {
     source: IpAddr,
-    /// Whether a request on this connection carried the host's token. One that
-    /// did is the admin's, and is never closed to make room for anybody.
+    /// Whether a request on this connection carried the host's token, or it is a
+    /// paired device's. One that did is the admin's, and is never closed to make
+    /// room for anybody.
     proven: bool,
     /// Told when the place is given to a newcomer. Also what tells one place
     /// from another.
@@ -114,6 +135,8 @@ impl Gate {
         Some(Admitted {
             gate: self.clone(),
             cut,
+            shown: OnceLock::new(),
+            here: OnceLock::new(),
         })
     }
 }
@@ -122,10 +145,27 @@ impl Gate {
 pub(super) struct Admitted {
     gate: Arc<Gate>,
     cut: Arc<Notify>,
+    /// The certificate shown in the handshake, where one is asked for.
+    shown: OnceLock<Pin>,
+    /// Kept from a device's first request on, so that one which only looked
+    /// whether this computer answers does not count as here.
+    here: OnceLock<Here>,
 }
 
 impl Admitted {
-    /// A request on this connection carried the host's token.
+    pub(super) fn shown(&self) -> Option<Pin> {
+        self.shown.get().copied()
+    }
+
+    /// Count this connection as a device being here.
+    pub(super) async fn is_here(&self, door: &Arc<door::Door>, shown: Pin) {
+        if self.here.get().is_none() {
+            let _ = self.here.set(door.here(shown).await);
+        }
+    }
+
+    /// A request on this connection carried the host's token, or it is a paired
+    /// device's.
     ///
     /// False when its place has already gone to a newcomer, and then the
     /// request must not be acted on: this connection is about to be cut, which
@@ -160,11 +200,21 @@ impl Listener {
         host: Arc<Host>,
         tls: Option<Arc<rustls::ServerConfig>>,
     ) -> Result<Self> {
-        let listener = bind(addr).and_then(TcpListener::from_std).map_err(|e| {
+        let listener = bind(addr).map_err(|e| {
             Error::msg(format!(
                 "could not listen on {addr}: {e} — another program may be using that port"
             ))
         })?;
+        Self::over(listener, host, tls)
+    }
+
+    /// The same on a socket that is listening already, and does not block.
+    pub fn over(
+        listener: std::net::TcpListener,
+        host: Arc<Host>,
+        tls: Option<Arc<rustls::ServerConfig>>,
+    ) -> Result<Self> {
+        let listener = TcpListener::from_std(listener)?;
         let local_addr = listener.local_addr()?;
         let tls = tls.map(TlsAcceptor::from);
 
@@ -199,8 +249,9 @@ impl Listener {
                 let tls = tls.clone();
                 tokio::spawn(async move {
                     let place = admitted.clone();
+                    let answering = host.clone();
                     let service = hyper::service::service_fn(move |request| {
-                        let (host, place) = (host.clone(), place.clone());
+                        let (host, place) = (answering.clone(), place.clone());
                         async move {
                             Ok::<_, std::convert::Infallible>(
                                 api::respond(&host, &place, request).await,
@@ -220,12 +271,41 @@ impl Listener {
                                 .await;
                             return;
                         };
-                        let shaken = tokio::time::timeout(HEADER_TIMEOUT, tls.accept(tcp)).await;
-                        if let Ok(Ok(tls)) = shaken {
-                            let _ = http
-                                .serve_connection(TokioIo::new(tls), service)
-                                .with_upgrades()
-                                .await;
+                        let door = match &host.guard {
+                            Guard::Token(_) => None,
+                            Guard::Devices(door) => Some(door),
+                        };
+                        if door.is_some() {
+                            noticed_when_gone(&tcp);
+                        }
+                        let shaking = tls.accept(tcp).into_fallible();
+                        let tls = match tokio::time::timeout(HEADER_TIMEOUT, shaking).await {
+                            Ok(Ok(tls)) => tls,
+                            Ok(Err((_, tcp))) if door.is_some() => return hear_out(tcp).await,
+                            _ => return,
+                        };
+                        let shown = tls.get_ref().1.peer_certificates().and_then(<[_]>::first);
+                        let shown = shown.map(door::fingerprint);
+                        if let Some(shown) = shown {
+                            let _ = admitted.shown.set(shown);
+                        }
+                        let http = http.serve_connection(TokioIo::new(tls), service).with_upgrades();
+                        match door.zip(shown) {
+                            // Somebody new, there to be paired and nothing else,
+                            // is not one of these. They get one answer.
+                            Some((door, shown)) if door.knows(shown) => {
+                                if !admitted.prove() {
+                                    return;
+                                }
+                                tokio::select! {
+                                    biased;
+                                    () = door.gone(shown) => {}
+                                    _ = http => {}
+                                }
+                            }
+                            _ => {
+                                let _ = http.await;
+                            }
                         }
                     };
                     // Cut when the host is stopping. Not for the port's sake —
@@ -268,6 +348,24 @@ impl Listener {
         let _ = self.stop.send(true);
         let _ = self.task.await;
     }
+}
+
+/// Have the system notice a device that went without saying so, as a phone does
+/// each time it changes networks. What it had open would go on taking a console's
+/// place, and be shown as connected, for hours.
+fn noticed_when_gone(tcp: &TcpStream) {
+    let asked = TcpKeepalive::new().with_time(STILL_THERE).with_interval(ASK_AGAIN);
+    let _ = SockRef::from(tcp).set_tcp_keepalive(&asked);
+}
+
+/// Let somebody turned away in the handshake hear it: see [`TURNED_AWAY`].
+async fn hear_out(mut tcp: TcpStream) {
+    let _ = tcp.shutdown().await;
+    let _ = tokio::time::timeout(TURNED_AWAY, async {
+        let mut said = [0u8; 1024];
+        while matches!(tcp.read(&mut said).await, Ok(read) if read > 0) {}
+    })
+    .await;
 }
 
 /// The listening socket, reachable over IPv4 when the address is an IPv6 one.
@@ -314,7 +412,7 @@ fn bind(addr: SocketAddr) -> std::io::Result<std::net::TcpListener> {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     //! Against a listener on a port the OS chose, spoken to over a real
     //! socket, with its data in a scratch directory. Nothing here reaches the
     //! network or starts a Minecraft server: every listener is on loopback,

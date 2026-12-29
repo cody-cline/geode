@@ -6,6 +6,7 @@ import {
   ClipboardList,
   Compass,
   Loader2,
+  MonitorUp,
   Play,
   Plus,
   Server as ServerIcon,
@@ -24,6 +25,9 @@ import type { Route } from "../lib/store";
 
 import styles from "./Sidebar.module.css";
 
+/** The screens the Servers row leads to. */
+const SERVER_VIEWS = new Set<Route["view"]>(["servers", "server", "remoteServer"]);
+
 export default function Sidebar() {
   const route = useStore((s) => s.route);
   const navigate = useStore((s) => s.navigate);
@@ -31,6 +35,8 @@ export default function Sidebar() {
   const instancesError = useStore((s) => s.instancesError);
   const servers = useStore((s) => s.servers);
   const serversError = useStore((s) => s.serversError);
+  const computers = useStore((s) => s.computers);
+  const openAddComputer = useStore((s) => s.openAddComputer);
   const accounts = useStore((s) => s.accounts);
   const progress = useStore((s) => s.progress);
   const shareStatus = useStore((s) => s.shareStatus);
@@ -113,12 +119,9 @@ export default function Sidebar() {
         <button
           className={clsx(
             styles.navItem,
-            (route.view === "servers" || route.view === "server") &&
-              styles.navActive,
+            SERVER_VIEWS.has(route.view) && styles.navActive,
           )}
-          aria-current={
-            route.view === "servers" || route.view === "server" ? "page" : undefined
-          }
+          aria-current={SERVER_VIEWS.has(route.view) ? "page" : undefined}
           onClick={() => navigate({ view: "servers" })}
         >
           <ServerIcon size={17} />
@@ -179,18 +182,31 @@ export default function Sidebar() {
 
       <div className={styles.sectionHead}>
         <span>Servers</span>
-        <button
-          className={styles.addBtn}
-          onClick={() => setCreatingServer(true)}
-          title="New server"
-          aria-label="New server"
-          data-offer
-        >
-          <Plus size={15} />
-        </button>
+        <span className={styles.addBtns}>
+          <button
+            className={styles.addBtn}
+            onClick={() => openAddComputer()}
+            title="Add a computer whose servers you want here too"
+            aria-label="Add a computer"
+            data-offer
+          >
+            <MonitorUp size={14} />
+          </button>
+          <button
+            className={styles.addBtn}
+            onClick={() => setCreatingServer(true)}
+            title="New server"
+            aria-label="New server"
+            data-offer
+          >
+            <Plus size={15} />
+          </button>
+        </span>
       </div>
 
       <div className={styles.instanceList}>
+        {/* Named only once there is another to tell it from. */}
+        {computers.length > 0 && <p className={styles.computer}>This computer</p>}
         {servers.length === 0 && (
           <p className={styles.emptyHint}>
             {serversError ? "Could not read your servers." : "No servers yet."}
@@ -243,6 +259,51 @@ export default function Sidebar() {
           </button>
         ))}
       </div>
+
+      {computers.map((computer) => (
+        <div key={computer.id} className={styles.instanceList}>
+          <p className={styles.computer} title={computer.name}>
+            {computer.name}
+          </p>
+          {computer.problem !== null || computer.servers === null ? (
+            <p className={styles.emptyHint} title={computer.problem ?? undefined}>
+              {computer.removed
+                ? "This device was removed there."
+                : computer.problem !== null
+                  ? "Did not answer."
+                  : "Looking for it…"}
+            </p>
+          ) : computer.servers.length === 0 ? (
+            <p className={styles.emptyHint}>No servers there yet.</p>
+          ) : (
+            computer.servers.slice(0, 8).map((server) => (
+              <button
+                key={server.id}
+                className={clsx(
+                  styles.instanceItem,
+                  route.view === "remoteServer" &&
+                    route.computer === computer.id &&
+                    route.id === server.id &&
+                    styles.navActive,
+                )}
+                onClick={() =>
+                  navigate({ view: "remoteServer", computer: computer.id, id: server.id })
+                }
+                title={server.name}
+              >
+                <InstanceIcon
+                  instance={{ id: server.id, name: server.name, iconPath: null }}
+                  size={22}
+                />
+                <span className={styles.instanceName}>{server.name}</span>
+                {server.running && (
+                  <Play size={12} className={styles.runningDot} fill="currentColor" />
+                )}
+              </button>
+            ))
+          )}
+        </div>
+      ))}
       </div>
 
       <div className={styles.footer}>

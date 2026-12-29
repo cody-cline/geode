@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   Cpu,
   Loader2,
+  MonitorUp,
   Play,
   Server as ServerIcon,
   Search,
@@ -13,6 +14,7 @@ import {
 } from "lucide-react";
 
 import InstanceIcon from "../components/InstanceIcon";
+import Modal from "../components/Modal";
 import NewServerModal from "../components/NewServerModal";
 import { actionHint } from "../lib/shortcuts";
 import { useActionShortcut } from "../lib/useActionShortcut";
@@ -23,7 +25,10 @@ import { RESTORING_SAYS, serverRestoring } from "../lib/held";
 import { OLD_ADDRESS_LABEL, linksPointAtOldAddress } from "../lib/share";
 import { term } from "../lib/glossary";
 import { useStore } from "../lib/store";
+import type { OtherComputer } from "../lib/store";
 import type { Server } from "../lib/types";
+import { computers as otherComputers } from "../manage/api";
+import type { RemoteServer } from "../manage/types";
 
 import { cardKeys, pressLaunch } from "./Library";
 // The Library's stylesheet, deliberately. A server is a profile with a console
@@ -40,6 +45,8 @@ export default function Servers() {
   const loadError = useStore((s) => s.serversError);
   const refreshServers = useStore((s) => s.refreshServers);
   const navigate = useStore((s) => s.navigate);
+  const computers = useStore((s) => s.computers);
+  const openAddComputer = useStore((s) => s.openAddComputer);
 
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<Sort>("recent");
@@ -170,6 +177,15 @@ export default function Servers() {
             From another machine
           </button>
           <button
+            className="btn"
+            onClick={() => openAddComputer()}
+            data-offer
+            title="See and run the servers on another computer of yours from here"
+          >
+            <MonitorUp size={14} />
+            Add a computer
+          </button>
+          <button
             className={clsx("btn", servers.length > 0 && "btn-primary")}
             onClick={() => setCreating(true)}
             data-offer
@@ -181,6 +197,8 @@ export default function Servers() {
       </header>
 
       <div className={styles.scroll}>
+        {/* Named only once there is another to tell it from. */}
+        {computers.length > 0 && <h2 className={styles.groupTitle}>This computer</h2>}
         {!loaded ? (
           <div className={styles.grid}>
             {Array.from({ length: 6 }, (_, i) => (
@@ -202,6 +220,8 @@ export default function Servers() {
               Try again
             </button>
           </div>
+        ) : servers.length === 0 && computers.length > 0 ? (
+          <p className="hint">No servers on this computer yet.</p>
         ) : servers.length === 0 ? (
           <div className={styles.empty}>
             <ServerIcon size={40} className={styles.emptyIcon} />
@@ -259,6 +279,10 @@ export default function Servers() {
             ))}
           </div>
         )}
+
+        {computers.map((computer) => (
+          <ComputerServers key={computer.id} computer={computer} search={search} />
+        ))}
       </div>
 
       {creating && (
@@ -481,5 +505,176 @@ function ServerCard({
         )}
       </div>
     </article>
+  );
+}
+
+/** The servers on another computer, under its name. */
+function ComputerServers({ computer, search }: { computer: OtherComputer; search: string }) {
+  const navigate = useStore((s) => s.navigate);
+  const openAddComputer = useStore((s) => s.openAddComputer);
+  const [keyed, setKeyed] = useState<string | null>(null);
+  const [forgetting, setForgetting] = useState(false);
+  /** What each kind of server is called, by the id a computer sends. */
+  const [kinds, setKinds] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    api.serverKinds().then(
+      (all) => setKinds(Object.fromEntries(all.map((kind) => [kind.id, kind.name]))),
+      () => {},
+    );
+  }, []);
+
+  const q = search.trim().toLowerCase();
+  const kindName = (server: RemoteServer) => kinds[server.kind] ?? server.kind;
+  const shown = (computer.servers ?? []).filter((server) =>
+    [server.name, kindName(server), server.mcVersion].some((s) => s.toLowerCase().includes(q)),
+  );
+  const stop = shown.some((s) => s.id === keyed) ? keyed : shown[0]?.id;
+  const open = (id: string) => navigate({ view: "remoteServer", computer: computer.id, id });
+
+  return (
+    <section className={styles.computer}>
+      <div className={styles.computerHead} data-menu>
+        <h2 className={styles.groupTitle}>{computer.name}</h2>
+        {computer.removed && (
+          <button className="btn btn-sm" onClick={() => openAddComputer()}>
+            Pair it again
+          </button>
+        )}
+        <button className="btn btn-sm btn-ghost" onClick={() => setForgetting(true)}>
+          Forget
+        </button>
+      </div>
+
+      {computer.problem !== null ? (
+        <p className="hint">{computer.problem}</p>
+      ) : computer.servers === null ? (
+        <div className={styles.grid}>
+          <div className="skeleton" style={{ height: 148 }} />
+        </div>
+      ) : computer.servers.length === 0 ? (
+        <p className="hint">No servers on this computer yet.</p>
+      ) : shown.length === 0 ? (
+        <p className="hint">Nothing here matches “{search}”.</p>
+      ) : (
+        <div
+          className={styles.grid}
+          role="grid"
+          aria-label={`Servers on ${computer.name}`}
+          onKeyDown={(e) => cardKeys(e, open)}
+          onFocus={(e) => {
+            const card = (e.target as HTMLElement).closest<HTMLElement>("[data-row]");
+            if (card?.dataset.row) setKeyed(card.dataset.row);
+          }}
+        >
+          {shown.map((server) => (
+            <RemoteCard
+              key={server.id}
+              server={server}
+              kindName={kindName(server)}
+              stop={server.id === stop}
+              onOpen={() => open(server.id)}
+            />
+          ))}
+        </div>
+      )}
+
+      {forgetting && <ForgetComputer computer={computer} onClose={() => setForgetting(false)} />}
+    </section>
+  );
+}
+
+/** A server's card with what another computer says of it. The rest is a press away. */
+function RemoteCard({
+  server,
+  kindName,
+  stop,
+  onOpen,
+}: {
+  server: RemoteServer;
+  kindName: string;
+  stop: boolean;
+  onOpen: () => void;
+}) {
+  const hue = hashHue(server.id);
+  return (
+    <article
+      className={clsx(styles.card, server.running && styles.cardRunning)}
+      role="row"
+      data-row={server.id}
+      tabIndex={stop ? 0 : -1}
+    >
+      <span className={styles.art} onClick={onOpen} aria-hidden="true">
+        <span
+          className={styles.artFallback}
+          style={{
+            background: `linear-gradient(135deg, hsl(${hue} 46% 34%), hsl(${(hue + 55) % 360} 44% 20%))`,
+          }}
+        />
+        <span className={styles.artScrim} />
+      </span>
+      <div className={styles.bodyCell} role="gridcell">
+        <button
+          className={styles.cardBody}
+          onClick={onOpen}
+          tabIndex={-1}
+          data-menu-label="Open"
+        >
+          <span className={styles.iconRing}>
+            <InstanceIcon
+              instance={{ id: server.id, name: server.name, iconPath: null }}
+              size={46}
+            />
+          </span>
+          <span className={styles.cardText}>
+            <span className={styles.cardName}>{server.name}</span>
+            <span className={styles.cardMeta}>
+              {server.mcVersion} · {kindName}
+            </span>
+          </span>
+        </button>
+      </div>
+      <div className={styles.cardFoot} role="gridcell">
+        <span className={styles.lastPlayed}>
+          {server.running ? "Running" : server.installed ? "Stopped" : "Not installed"}
+        </span>
+      </div>
+    </article>
+  );
+}
+
+function ForgetComputer({ computer, onClose }: { computer: OtherComputer; onClose: () => void }) {
+  async function forget() {
+    const { refreshComputers, reportError } = useStore.getState();
+    try {
+      await otherComputers.forget(computer.id);
+      await refreshComputers();
+    } catch (e) {
+      reportError(`Could not forget ${computer.name}`, e);
+    }
+    onClose();
+  }
+
+  return (
+    <Modal
+      title={`Forget ${computer.name}?`}
+      onClose={onClose}
+      width={420}
+      footer={
+        <>
+          <button className="btn" onClick={onClose}>
+            Cancel
+          </button>
+          <button className="btn btn-danger" onClick={() => void forget()}>
+            Forget
+          </button>
+        </>
+      }
+    >
+      <p>
+        Nothing changes on it, and its servers keep running. To see them here again, pair the two
+        again.
+      </p>
+    </Modal>
   );
 }

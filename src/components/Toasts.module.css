@@ -91,3 +91,13 @@
 .close:hover {
   color: var(--text);
 }
+
+/* A phone's width: across it, and above the box or the bar at its foot. */
+@media (max-width: 700px) {
+  .stack {
+    left: 12px;
+    right: 12px;
+    bottom: 76px;
+    max-width: none;
+  }
+}

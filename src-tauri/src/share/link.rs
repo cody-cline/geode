@@ -26,6 +26,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
+use crate::manage::link::PairLink;
 
 use super::code::Code;
 use super::packlink::PackLink;
@@ -62,7 +63,7 @@ pub const GAME_PORT: u16 = 25565;
 ///
 /// A link Geode writes is a few hundred bytes. The cap is there so that a
 /// pasted or forwarded megabyte is refused before any of it is looked at.
-pub(super) const MAX_LEN: usize = 2048;
+pub(crate) const MAX_LEN: usize = 2048;
 
 /// Where a server's pack is served from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -364,10 +365,11 @@ impl Link {
     }
 }
 
-/// A `geode://` link of either kind, as it arrives from outside.
+/// A `geode://` link of any kind, as it arrives from outside.
 ///
-/// There are two: a [`Link`] to a server that is up now, and a
-/// [`PackLink`] to a pack sitting somewhere. They arrive through the same
+/// There are three: a [`Link`] to a server that is up now, a
+/// [`PackLink`] to a pack sitting somewhere, and a [`PairLink`] to a computer
+/// whose servers this one is to manage. They arrive through the same
 /// handler, the same parked slot and the same event, so the thing that tells
 /// them apart is one function with tests on both sides — rather than a check
 /// spread across the deep-link handler and the webview.
@@ -375,6 +377,7 @@ impl Link {
 pub enum Opened {
     Join(Link),
     Pack(PackLink),
+    Manage(PairLink),
 }
 
 impl Opened {
@@ -389,6 +392,9 @@ impl Opened {
         if front.eq_ignore_ascii_case(&format!("{SCHEME}://pack")) {
             return PackLink::parse(input).map(Opened::Pack);
         }
+        if crate::manage::link::is_one(input) {
+            return PairLink::parse(input).map(Opened::Manage);
+        }
         // Anything else goes to the join parser, which refuses it by name:
         // "this is not a Geode join link" is what a mistyped link should say,
         // and a link that is neither kind is likeliest to be a mistyped join.
@@ -400,12 +406,13 @@ impl Opened {
         match self {
             Opened::Join(link) => link.to_url(),
             Opened::Pack(link) => link.to_url(),
+            Opened::Manage(link) => link.to_url(),
         }
     }
 }
 
 /// [`Address::parse`], where `default_port: None` means the port is required.
-fn parse_address(input: &str, default_port: Option<u16>) -> Result<Address> {
+pub(crate) fn parse_address(input: &str, default_port: Option<u16>) -> Result<Address> {
     if input.is_empty() {
         return Err(Error::msg("the address is empty"));
     }
@@ -533,7 +540,7 @@ fn bad_port() -> Error {
 /// argument becomes two on the way into a process; `|`, which the Windows
 /// single-instance plugin splits forwarded arguments on; and everything past
 /// ASCII, which nothing Geode writes contains.
-pub(super) fn is_plain(text: &str) -> bool {
+pub(crate) fn is_plain(text: &str) -> bool {
     text.bytes().all(|b| b.is_ascii_graphic() && b != b'|')
 }
 
@@ -543,7 +550,7 @@ pub(super) fn is_plain(text: &str) -> bool {
 /// `addr=https://pack.example.com` stay readable, and a `&`, `=`, `+`, `%` or
 /// `#` in a URL's path cannot end the value early or turn into something else
 /// on the way back.
-pub(super) fn encode_value(value: &str) -> String {
+pub(crate) fn encode_value(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for b in value.bytes() {
         if b.is_ascii_alphanumeric() || b"-._~:/".contains(&b) {
@@ -1163,6 +1170,11 @@ mod tests {
         // And each normalises through its own writer.
         assert_eq!(Opened::parse(&join).unwrap().to_url(), join);
         assert_eq!(Opened::parse(&pack).unwrap().to_url(), pack);
+
+        let manage = format!("geode://manage?addr=192.168.6.12%3A25591&pin={}&code={}", "07".repeat(32), "09".repeat(16));
+        let read = Opened::parse(&manage).unwrap();
+        assert!(matches!(read, Opened::Manage(_)));
+        assert_eq!(Opened::parse(&read.to_url()).unwrap(), read);
 
         // A pack link is not a join link, and neither is anything else.
         assert!(Link::parse(&pack).is_err(), "a pack link is not a join link");

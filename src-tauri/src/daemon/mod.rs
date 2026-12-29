@@ -6,7 +6,9 @@
 //! files under `container/` are what it was written for.
 //!
 //! This is the shell only — the equivalent of `lib.rs` and `desktop.rs` for the
-//! app. Every bit of work it does belongs to the module that owns it:
+//! app. The app itself answers with the same listener and the same routes when its
+//! owner manages it from another device ([`crate::manage`]), and what differs is
+//! [`Guard`]. Every bit of work it does belongs to the module that owns it:
 //! `server::` installs and starts servers, `paths::` knows where things live,
 //! `events::` is where anything that happens goes. Nothing here reimplements a
 //! command.
@@ -70,27 +72,62 @@ use tokio::sync::Semaphore;
 
 use crate::error::{Context, Result};
 use crate::events::EventSink;
+use crate::instance::jar::MetaCache;
+use crate::manage::door::Door;
 use crate::paths::Paths;
+use crate::server::run::ServerRegistry;
 use crate::share::identity::Identity;
+use crate::share::service::ShareService;
 use crate::state::AppState;
 
 pub use console::Console;
 pub use settings::Settings;
 pub use token::Token;
 
-/// Everything a request needs, and the only thing passed to a route.
+/// The part of [`AppState`] that a route needs.
 ///
-/// [`AppState`] is the app's own state, used unchanged: it holds the paths, the
-/// HTTP client, the jar metadata cache and the registry of running servers, and
-/// it knows nothing about Tauri. Sharing it is what lets a route call exactly
-/// the function the matching Tauri command calls, with exactly the same
-/// arguments.
+/// Not a copy of it: the registry of running servers and the jobs are the very
+/// ones the app's own window works with, when it is the app that is answering
+/// ([`crate::manage`]). That is what lets a route call exactly the function the
+/// matching Tauri command calls, with exactly the same arguments, and have each
+/// of the two refuse what the other is in the middle of.
+#[derive(Clone)]
+pub struct Shared {
+    pub paths: Paths,
+    pub http: reqwest::Client,
+    pub servers: ServerRegistry,
+    pub jars: Arc<MetaCache>,
+    pub jobs: Arc<Jobs>,
+}
+
+impl Shared {
+    pub fn of(state: &AppState) -> Self {
+        Self {
+            paths: state.paths.clone(),
+            http: state.http.clone(),
+            servers: state.servers.clone(),
+            jars: state.jars.clone(),
+            jobs: state.jobs.clone(),
+        }
+    }
+}
+
+/// Who may ask for anything.
+pub enum Guard {
+    /// `geoded`: whoever has the token.
+    Token(Token),
+    /// The app: the devices paired with it, by the certificate each shows.
+    Devices(Arc<Door>),
+}
+
+/// Everything a request needs, and the only thing passed to a route.
 pub struct Host {
-    pub state: Arc<AppState>,
-    /// Where the library's events go: standard output, and every open console.
+    pub state: Shared,
+    /// Where the library's events go: standard output or the app's window, and
+    /// every open console.
     pub sink: EventSink,
     pub console: Arc<Console>,
-    pub token: Token,
+    pub guard: Guard,
     /// The ceiling on one server's heap, if the admin set one.
     pub max_heap_mb: Option<u32>,
     /// Console sockets left, of [`console::MAX_SOCKETS`].
@@ -101,8 +138,9 @@ pub struct Host {
     /// make this host allocate, so the ceiling on one arriving server is only
     /// a ceiling if there is one of them: see [`api`]'s header.
     pub transfers: Arc<Semaphore>,
-    /// The installs and backups requests have started and not waited for.
-    pub jobs: Arc<Jobs>,
+    /// The app's sharing, which has to hear of a server that was deleted.
+    /// `geoded` shares nothing.
+    pub share: Option<Arc<ShareService>>,
     /// Why this host has no sandbox of its own, or `None` when it is in one:
     /// see [`lock`].
     pub unlocked: Option<String>,
@@ -120,7 +158,8 @@ pub struct Host {
 /// backup, and the software a start puts back when it is missing, take no
 /// place here and can run beside one that did. Neither can pile up: the ticker
 /// waits for the backup it took, and a server already starting refuses a
-/// second start.
+/// second start. Neither does a backup taken in the app's window while a device
+/// takes one: each has a name of its own.
 #[derive(Default)]
 pub struct Jobs {
     under_way: Mutex<HashSet<String>>,
@@ -138,6 +177,12 @@ impl Jobs {
             jobs: self.clone(),
             name: name.to_string(),
         })
+    }
+
+    /// The installs of a server's software among them. A backup is asked about
+    /// at [`ServerRegistry::archiving_count`].
+    pub fn installs(&self) -> HashSet<String> {
+        self.lock().iter().filter(|name| name.starts_with("server:")).cloned().collect()
     }
 }
 
@@ -157,14 +202,22 @@ impl Host {
     pub fn new(state: Arc<AppState>, token: Token, max_heap_mb: Option<u32>) -> Self {
         let console = Arc::new(Console::default());
         Self {
-            state,
-            sink: console.clone(),
-            console,
-            token,
             max_heap_mb,
+            ..Self::over(Shared::of(&state), Guard::Token(token), console.clone(), console)
+        }
+    }
+
+    /// A host that reports to `sink`, which passes on to `console` what happens.
+    pub fn over(state: Shared, guard: Guard, sink: EventSink, console: Arc<Console>) -> Self {
+        Self {
+            state,
+            sink,
+            console,
+            guard,
+            max_heap_mb: None,
             sockets: Arc::new(Semaphore::new(console::MAX_SOCKETS)),
             transfers: Arc::new(Semaphore::new(1)),
-            jobs: Arc::default(),
+            share: None,
             unlocked: None,
         }
     }

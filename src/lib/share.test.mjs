@@ -932,9 +932,10 @@ function report(over = {}) {
   };
 }
 
-test("linkKind tells the two kinds of link apart and refuses anything else", () => {
+test("linkKind tells the kinds of link apart and refuses anything else", () => {
   assert.equal(linkKind("geode://join?addr=203.0.113.7:25590&code=7K2QF9XWMP"), "join");
   assert.equal(linkKind("geode://pack?url=https://files.example.com/a.geodepack&h=" + "ab".repeat(32)), "pack");
+  assert.equal(linkKind("geode://manage?addr=192.168.6.12:25591&pin=07&code=09"), "manage");
   // Case and one trailing slash are the only forgiveness, the same as the
   // parser in Rust.
   assert.equal(linkKind("GEODE://PACK?url=https://files.example.com/a.geodepack"), "pack");

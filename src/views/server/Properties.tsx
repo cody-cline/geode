@@ -21,6 +21,22 @@ import styles from "./Properties.module.css";
 /** Where keys the table does not recognise go. */
 const OTHER = "Other";
 
+/** Where the file is, and the console of the server it belongs to. */
+export interface PropertiesAt {
+  read: () => Promise<ServerProperty[]>;
+  write: (changes: ServerProperty[]) => Promise<unknown>;
+  command: (command: string) => Promise<unknown>;
+  /** Which other servers are set to a port, or nothing where that is not told. */
+  clashes?: (port: number | undefined) => Promise<string[]>;
+}
+
+const onThisComputer = (id: string): PropertiesAt => ({
+  read: () => api.readServerProperties(id),
+  write: (changes) => api.writeServerProperties(id, changes),
+  command: (command) => api.sendServerCommand(id, command),
+  clashes: (port) => api.gamePortClashes(id, port),
+});
+
 /** The one key whose value another server can be holding. */
 const PORT_KEY = "server-port";
 
@@ -185,7 +201,18 @@ function groupNote(n: number, one: string, many: string) {
  * lets a new Minecraft version, a fork or a mod's own key appear and save
  * without anyone updating a list.
  */
-export default function Properties({ server }: { server: Server }) {
+export default function Properties({
+  server,
+  at: elsewhere,
+}: {
+  server: Pick<Server, "id" | "running">;
+  /** For a server on another computer. The same object on every render. */
+  at?: PropertiesAt;
+}) {
+  const at = useMemo(
+    () => elsewhere ?? onThisComputer(server.id),
+    [elsewhere, server.id],
+  );
   const reportError = useStore((s) => s.reportError);
   const toast = useStore((s) => s.toast);
 
@@ -237,8 +264,7 @@ export default function Properties({ server }: { server: Server }) {
   const [failed, setFailed] = useState<string | null>(null);
 
   const load = useCallback(() => {
-    api
-      .readServerProperties(server.id)
+    at.read()
       .then((found) => {
         setProps(found);
         setFailed(null);
@@ -250,7 +276,7 @@ export default function Properties({ server }: { server: Server }) {
         setProps([]);
         setFailed(errorMessage(e));
       });
-  }, [server.id, reportError]);
+  }, [at, reportError]);
 
   useEffect(() => {
     load();
@@ -268,7 +294,7 @@ export default function Properties({ server }: { server: Server }) {
   // did, and nobody set it. With no port to pass, the backend answers about
   // whatever port this server has — including the one it has not written yet.
   useEffect(() => {
-    if (props === null) return;
+    if (props === null || !at.clashes) return;
     const typed = port === undefined ? undefined : Number(port);
     if (
       typed !== undefined &&
@@ -282,8 +308,7 @@ export default function Properties({ server }: { server: Server }) {
       return;
     }
     let cancelled = false;
-    api
-      .gamePortClashes(server.id, typed)
+    at.clashes(typed)
       .then((names) => {
         if (cancelled) return;
         setPortClash(names);
@@ -301,7 +326,7 @@ export default function Properties({ server }: { server: Server }) {
     return () => {
       cancelled = true;
     };
-  }, [server.id, props, port, askClash]);
+  }, [at, props, port, askClash]);
   /**
    * Record an edit, and forget it again when it comes back to where it started.
    *
@@ -390,11 +415,10 @@ export default function Properties({ server }: { server: Server }) {
   async function save() {
     setSaving(true);
     try {
-      await api.writeServerProperties(
-        server.id,
+      await at.write(
         Object.entries(edited).map(([key, value]) => ({ key, value })),
       );
-      setProps(await api.readServerProperties(server.id));
+      setProps(await at.read());
       setEdited({});
     } catch (e) {
       reportError("Could not save server.properties", e);
@@ -405,7 +429,7 @@ export default function Properties({ server }: { server: Server }) {
 
   async function applyNow(key: string, command: string) {
     try {
-      await api.sendServerCommand(server.id, command);
+      await at.command(command);
       toast({
         kind: "success",
         title: `Applied ${key} now`,

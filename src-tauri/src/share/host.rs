@@ -571,7 +571,7 @@ impl Signer for KeyInGeode {
 /// rather than no sharing. Any other failure — the port being taken, above
 /// all — is reported as it is, not taken as a reason to fall back to IPv4 and
 /// quietly refuse the players who arrive over IPv6.
-pub(super) fn listen(port: u16) -> std::io::Result<std::net::TcpListener> {
+pub(crate) fn listen(port: u16) -> std::io::Result<std::net::TcpListener> {
     let v4 = SocketAddr::from((Ipv4Addr::UNSPECIFIED, port));
     let dual = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP))
         .and_then(|socket| socket.set_only_v6(false).map(|()| socket));

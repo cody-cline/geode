@@ -40,9 +40,10 @@ use super::join::one_line_of;
 pub const LEASE: Duration = Duration::from_secs(60 * 60);
 
 /// What the mapping is called in the router's table, which is where an admin
-/// wondering what opened a port will look. Plain ASCII, and nothing XML would
+/// wondering what opened a port will look: the one packs are shared on, or the
+/// one the owner's other devices use. Plain ASCII, and nothing XML would
 /// take for markup: igd-next pastes it into the request unescaped.
-const DESCRIPTION: &str = "Geode server packs";
+const DESCRIPTION: &str = "Geode";
 
 type Gateway = igd_next::aio::Gateway<Tokio>;
 
@@ -1358,7 +1359,7 @@ pub(super) mod tests {
         // loopback: the source address, not whichever interface comes first.
         assert_eq!(add.internal_client, "127.0.0.1");
         assert_eq!(add.lease_duration, 3600);
-        assert_eq!(add.description, "Geode server packs");
+        assert_eq!(add.description, "Geode");
         assert!(add.enabled);
 
         mapper.stop().await;

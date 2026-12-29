@@ -1,9 +1,13 @@
 //! The management API: what the app does to a server, over HTTP.
 //!
 //! ```text
-//! GET    /health                                   no token; the healthcheck
+//! GET    /health                                   no token; the healthcheck.
+//!                                                  Only `geoded` has it
+//! POST   /v1/pair                                  {code, password, name, kind}
+//!                                                  Only the app has it: below
 //!
-//! GET    /v1/host                                  whether it is in a sandbox
+//! GET    /v1/host                                  {name, version, addresses} and
+//!                                                  whether it is in a sandbox
 //! GET    /v1/servers                               every server here
 //! POST   /v1/servers                               {name, kind, mcVersion} → 202
 //! GET    /v1/servers/{id}
@@ -26,11 +30,35 @@
 //! DELETE /v1/servers/{id}/backups/{name}
 //! POST   /v1/servers/{id}/backups/{name}/restore
 //! GET    /v1/servers/{id}/console                  the WebSocket; see `console`
+//! GET    /v1/servers/{id}/console/recent           {lines}: what it said last
+//!
+//! GET    /v1/servers/{id}/players                  {lists, online}; online is null
+//!                                                  when it cannot be asked
+//! PUT    /v1/servers/{id}/players/whitelist-on     {on}
+//! POST   /v1/servers/{id}/players/kick             {name, reason?}
+//! POST   /v1/servers/{id}/players/{list}           {target, reason?, level?}
+//! POST   /v1/servers/{id}/players/{list}/remove    {target, uuid?}
+//!                                                  list: whitelist, ops, bans or
+//!                                                  ip-bans. All four of these
+//!                                                  answer {via, said, lists}
 //!
 //! GET    /v1/servers/{id}/transfer/size            how big a transfer would be
 //! GET    /v1/servers/{id}/transfer[?mode=move]     stream the whole server out
 //! POST   /v1/servers/{id}/transfer                 a whole server arrives here
 //! ```
+//!
+//! # Two ways in
+//!
+//! `geoded` is asked with its token. The app, which answers with these same routes
+//! when its owner manages it from another device, is asked by a device it was
+//! paired with, known by the certificate it showed in the handshake: see
+//! [`super::Guard`] and [`crate::manage`]. Each way in opens nothing at the other,
+//! and past it the routes are the same, but for one thing. What the app's window
+//! has to ask somebody at the computer about first, a device cannot turn on.
+//!
+//! A device on no list has one route, `POST /v1/pair`, and gets one answer on a
+//! connection. It is only ever connected while somebody at the computer is adding
+//! a device. Every way of missing is the same 401, after the same delay.
 //!
 //! # Nothing here reimplements a command
 //!
@@ -109,16 +137,19 @@ use std::time::Duration;
 use futures::{Stream, StreamExt, TryStreamExt};
 use http_body_util::{combinators::BoxBody, BodyDataStream, BodyExt, Full, Limited, StreamBody};
 use hyper::body::{Bytes, Frame, Incoming};
-use hyper::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE};
+use hyper::header::{HeaderValue, AUTHORIZATION, CACHE_CONTROL, CONNECTION, CONTENT_TYPE};
 use hyper::{Method, Request, Response, StatusCode};
 use serde::{Deserialize, Serialize};
 
 use crate::instance::content::ContentKind;
+use crate::manage::door::{Asked, Door};
 use crate::net::Progress;
+use crate::server::players::{Manager, PlayerList};
 use crate::server::transfer::{self, Mode};
 use crate::server::{self, ServerKind};
 
-use super::{console, serve, Host};
+use super::token::Token;
+use super::{console, serve, Guard, Host};
 
 /// Boxed rather than [`Full`], because one route streams a whole server out and
 /// cannot hold it in memory to do so. Everything else here is still one buffer
@@ -206,6 +237,38 @@ struct ConsoleCommand {
     command: String,
 }
 
+#[derive(Deserialize)]
+struct OntoList {
+    target: String,
+    reason: Option<String>,
+    level: Option<u8>,
+}
+
+#[derive(Deserialize)]
+struct OffList {
+    target: String,
+    uuid: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Kick {
+    name: String,
+    reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct WhitelistOn {
+    on: bool,
+}
+
+/// A change to who may play.
+enum PlayerChange {
+    Add(PlayerList, OntoList),
+    Remove(PlayerList, OffList),
+    Kick(Kick),
+    Whitelist(WhitelistOn),
+}
+
 /// Answer one request, on the connection that holds `place`.
 pub(super) async fn respond(
     host: &Arc<Host>,
@@ -219,19 +282,39 @@ pub(super) async fn respond(
         q.split('&').any(|pair| pair == "mode=move")
     });
 
-    // The one route with no token, because `docker-compose.yml`'s healthcheck
-    // calls it with no credentials. Safe to leave open because it reads
-    // nothing — not a file, not a server, not the configuration — and says
-    // nothing but that the process is answering. A stopped server is still a
-    // healthy host, which is why counting processes would be wrong here.
-    if method == Method::GET && path == "/health" {
-        return json(StatusCode::OK, &serde_json::json!({ "ok": true }));
-    }
-
-    // Before the path is looked at and before a body is read.
-    if !authorised(host, &request) {
-        tokio::time::sleep(REFUSAL_DELAY).await;
-        return message(StatusCode::UNAUTHORIZED, "unauthorised");
+    match &host.guard {
+        Guard::Token(token) => {
+            // The one route with no token, because `docker-compose.yml`'s
+            // healthcheck calls it with no credentials. Safe to leave open
+            // because it reads nothing — not a file, not a server, not the
+            // configuration — and says nothing but that the process is
+            // answering. A stopped server is still a healthy host, which is why
+            // counting processes would be wrong here.
+            if method == Method::GET && path == "/health" {
+                return json(StatusCode::OK, &serde_json::json!({ "ok": true }));
+            }
+            // Before the path is looked at and before a body is read.
+            if !authorised(token, &request) {
+                tokio::time::sleep(REFUSAL_DELAY).await;
+                return unauthorised();
+            }
+        }
+        Guard::Devices(door) => {
+            // Always there: the handshake does not end without one.
+            let Some(shown) = place.shown() else {
+                return last(unauthorised());
+            };
+            if method == Method::POST && path == "/v1/pair" {
+                return last(pair(door, shown, request).await);
+            }
+            // At every request, whatever the handshake said: the list may have
+            // changed since.
+            if !door.knows(shown) {
+                tokio::time::sleep(REFUSAL_DELAY).await;
+                return last(unauthorised());
+            }
+            place.is_here(door, shown).await;
+        }
     }
     // From here on this connection is the admin's, and is not closed to make
     // room for anybody. If it already was, nothing may be started on it: it is
@@ -270,7 +353,7 @@ pub(super) async fn respond(
         if let Err(e) = server::load(&host.state.paths, &id).await {
             return refused(e);
         }
-        return console::open(host, id, &mut request);
+        return console::open(host, id, place.shown(), &mut request);
     }
 
     // Also before the body is taken, and for the opposite reason: a whole
@@ -292,6 +375,12 @@ pub(super) async fn respond(
         (&Method::GET, ["v1", "host"]) => json(
             StatusCode::OK,
             &serde_json::json!({
+                "name": our_name(),
+                "version": env!("CARGO_PKG_VERSION"),
+                "addresses": match &host.guard {
+                    Guard::Token(_) => Vec::new(),
+                    Guard::Devices(door) => door.addresses(),
+                },
                 "unsandboxed": host.unlocked,
                 "serversUnsandboxed": crate::sandbox::unavailable().await,
             }),
@@ -316,6 +405,32 @@ pub(super) async fn respond(
         }
 
         (&Method::GET, ["v1", "servers", _, "content", kind]) => content(host, &id, kind).await,
+
+        (&Method::GET, ["v1", "servers", _, "console", "recent"]) => recent(host, &id).await,
+
+        (&Method::GET, ["v1", "servers", _, "players"]) => players(host, &id).await,
+        (&Method::PUT, ["v1", "servers", _, "players", "whitelist-on"]) => {
+            change_players(host, &id, parsed(&body).map(PlayerChange::Whitelist)).await
+        }
+        (&Method::POST, ["v1", "servers", _, "players", "kick"]) => {
+            change_players(host, &id, parsed(&body).map(PlayerChange::Kick)).await
+        }
+        (&Method::POST, ["v1", "servers", _, "players", list]) => match PlayerList::parse(list) {
+            Some(list) => {
+                let change = parsed(&body).map(|named| PlayerChange::Add(list, named));
+                change_players(host, &id, change).await
+            }
+            None => not_found(),
+        },
+        (&Method::POST, ["v1", "servers", _, "players", list, "remove"]) => {
+            match PlayerList::parse(list) {
+                Some(list) => {
+                    let change = parsed(&body).map(|named| PlayerChange::Remove(list, named));
+                    change_players(host, &id, change).await
+                }
+                None => not_found(),
+            }
+        }
 
         (&Method::GET, ["v1", "servers", _, "tasks"]) => tasks(host, &id).await,
         (&Method::PUT, ["v1", "servers", _, "tasks"]) => write_tasks(host, &id, &body).await,
@@ -361,7 +476,7 @@ pub(super) async fn respond(
 /// differing in case, or pasted with a space around it, is not this host's
 /// token. Case here is not a secret and needs no constant time; the token is,
 /// and still gets it.
-fn authorised(host: &Host, request: &Request<Incoming>) -> bool {
+fn authorised(token: &Token, request: &Request<Incoming>) -> bool {
     let presented = request
         .headers()
         .get(AUTHORIZATION)
@@ -371,7 +486,43 @@ fn authorised(host: &Host, request: &Request<Incoming>) -> bool {
             scheme.eq_ignore_ascii_case("Bearer").then_some(token)
         })
         .unwrap_or_default();
-    host.token.matches(presented)
+    token.matches(presented)
+}
+
+/// Add the device that showed this certificate, for somebody who knows the code
+/// and the password while a device can be added.
+async fn pair(
+    door: &Arc<Door>,
+    shown: crate::share::link::Pin,
+    request: Request<Incoming>,
+) -> Response<Body> {
+    let began = tokio::time::Instant::now();
+    // What cannot be read is a miss like any other.
+    let asked = match body_of(request).await {
+        Ok(body) => parsed::<Asked>(&body).ok(),
+        Err(()) => None,
+    };
+    match door.pair(shown, asked).await {
+        Ok(Some(id)) => json(StatusCode::OK, &serde_json::json!({ "id": id, "name": our_name() })),
+        Ok(None) => {
+            // From when it began, because a password takes a while to check and a
+            // wrong code does not.
+            tokio::time::sleep_until(began + REFUSAL_DELAY).await;
+            unauthorised()
+        }
+        Err(e) => refused(e),
+    }
+}
+
+/// What this computer calls itself.
+fn our_name() -> String {
+    sysinfo::System::host_name().unwrap_or_else(|| "Computer".into())
+}
+
+/// The last answer on this connection.
+fn last(mut answer: Response<Body>) -> Response<Body> {
+    answer.headers_mut().insert(CONNECTION, HeaderValue::from_static("close"));
+    answer
 }
 
 /// A server id, or nothing.
@@ -534,7 +685,7 @@ async fn install(host: &Arc<Host>, id: &str) -> Response<Body> {
 /// [`super::Jobs`].
 fn installing(host: &Arc<Host>, id: String) -> bool {
     let name = format!("server:{id}");
-    let Some(job) = host.jobs.claim(&name) else {
+    let Some(job) = host.state.jobs.claim(&name) else {
         return false;
     };
     let host = host.clone();
@@ -592,6 +743,20 @@ async fn patch(host: &Arc<Host>, id: &str, body: &Bytes) -> Response<Body> {
     }
     if let Some(named) = patch.settings {
         match merged_settings(&server.settings, named) {
+            // The app asks about these in a dialog of the system's own, which
+            // not even its own window can answer. So nor can a device, or
+            // whoever has the phone.
+            Ok(settings)
+                if matches!(host.guard, Guard::Devices(_))
+                    && server.settings.needs_a_yes(&settings).is_some() =>
+            {
+                return message(
+                    StatusCode::BAD_REQUEST,
+                    "Change this one on the computer the server is on. It lets the server reach \
+                     more of that computer or of the network it is in, so somebody there has to \
+                     say yes.",
+                );
+            }
             Ok(settings) => server.settings = settings,
             Err(why) => return message(StatusCode::BAD_REQUEST, &why),
         }
@@ -670,8 +835,22 @@ async fn delete(host: &Arc<Host>, id: &str) -> Response<Body> {
     let (host, id) = (host.clone(), id.to_string());
     answer(
         to_the_end(async move {
-            let _hold = host.state.servers.hold(&id, "stop the server before deleting it")?;
-            server::delete(&host.state.paths, &id).await
+            let hold = host.state.servers.hold(&id, "stop the server before deleting it")?;
+            let deleted = server::delete(&host.state.paths, &id).await;
+            drop(hold);
+            host.console.forget(&id);
+            // As the app's own Delete button does: if that was the last server
+            // shared, what players reach is to stop and the router's port to go.
+            // Not waited for, because the router can take seconds.
+            if let Some(share) = host.share.clone() {
+                tokio::spawn(async move {
+                    if let Ok(config) = crate::config::Config::load(&host.state.paths).await {
+                        let sink = Some(host.sink.clone());
+                        share.reconcile_with(&host.state.paths, &config.share, sink).await;
+                    }
+                });
+            }
+            deleted
         })
         .await,
     )
@@ -772,6 +951,75 @@ async fn content(host: &Arc<Host>, id: &str, kind: &str) -> Response<Body> {
     }
 }
 
+/// What the server said last, for a console that has just been opened.
+async fn recent(host: &Arc<Host>, id: &str) -> Response<Body> {
+    match server::load(&host.state.paths, id).await {
+        Ok(_) => json(StatusCode::OK, &serde_json::json!({ "lines": host.console.lines_of(id) })),
+        Err(e) => refused(e),
+    }
+}
+
+fn manager(host: &Host) -> Manager<'_> {
+    Manager {
+        paths: &host.state.paths,
+        servers: &host.state.servers,
+        http: &host.state.http,
+    }
+}
+
+/// The four lists, and who is on. A server that cannot say who is on still has
+/// lists, so why it could not is left out: the lists say what it can be asked.
+async fn players(host: &Arc<Host>, id: &str) -> Response<Body> {
+    // Looked up first, as `write_properties` does: an id for no server reads as
+    // one with nobody on any list.
+    if let Err(e) = server::load(&host.state.paths, id).await {
+        return refused(e);
+    }
+    let lists = match manager(host).lists(id).await {
+        Ok(lists) => lists,
+        Err(e) => return refused(e),
+    };
+    let online = match lists.running {
+        true => manager(host).online(id).await.ok(),
+        false => None,
+    };
+    json(StatusCode::OK, &serde_json::json!({ "lists": lists, "online": online }))
+}
+
+/// Change who may play, and answer with how that went and the lists after it.
+/// To the end, because turning the whitelist on is a command and then a file.
+async fn change_players(
+    host: &Arc<Host>,
+    id: &str,
+    change: std::result::Result<PlayerChange, String>,
+) -> Response<Body> {
+    let change = match change {
+        Ok(change) => change,
+        Err(why) => return message(StatusCode::BAD_REQUEST, &why),
+    };
+    let (host, id) = (host.clone(), id.to_string());
+    let work = async move {
+        server::load(&host.state.paths, &id).await?;
+        let players = manager(&host);
+        match change {
+            PlayerChange::Add(list, OntoList { target, reason, level }) => {
+                players.add(&id, list, &target, reason.as_deref(), level).await
+            }
+            PlayerChange::Remove(list, OffList { target, uuid }) => {
+                players.remove(&id, list, &target, uuid.as_deref()).await
+            }
+            PlayerChange::Kick(Kick { name, reason }) => {
+                players.kick(&id, &name, reason.as_deref()).await
+            }
+            PlayerChange::Whitelist(WhitelistOn { on }) => players.set_whitelist(&id, on).await,
+        }
+    };
+    match to_the_end(work).await {
+        Ok(changed) => json(StatusCode::OK, &changed),
+        Err(e) => refused(e),
+    }
+}
+
 async fn tasks(host: &Arc<Host>, id: &str) -> Response<Body> {
     match server::load(&host.state.paths, id).await {
         Ok(server) => json(StatusCode::OK, &server.schedules),
@@ -826,7 +1074,7 @@ async fn back_up(host: &Arc<Host>, id: &str) -> Response<Body> {
         Err(e) => return refused(e),
     };
     let name = format!("server-backup:{}", server.id);
-    let Some(job) = host.jobs.claim(&name) else {
+    let Some(job) = host.state.jobs.claim(&name) else {
         return message(
             StatusCode::CONFLICT,
             "this server is already being backed up — wait for that to finish",
@@ -971,7 +1219,7 @@ async fn arriving(
     };
     // The place an install of this id takes, and for the reason `create` takes
     // it: one still going for a server since deleted writes to the folder by id.
-    let Some(_job) = host.jobs.claim(&format!("server:{id}")) else {
+    let Some(_job) = host.state.jobs.claim(&format!("server:{id}")) else {
         return message(
             StatusCode::CONFLICT,
             &format!("software for a server called '{id}' is still being installed here — wait for that to finish"),
@@ -1073,6 +1321,10 @@ fn answer(result: crate::error::Result<()>) -> Response<Body> {
 
 fn accepted() -> Response<Body> {
     json(StatusCode::ACCEPTED, &serde_json::json!({ "started": true }))
+}
+
+fn unauthorised() -> Response<Body> {
+    message(StatusCode::UNAUTHORIZED, "unauthorised")
 }
 
 fn not_found() -> Response<Body> {
@@ -2379,7 +2631,7 @@ mod tests {
     async fn a_name_still_being_installed_under_makes_no_server_at_all() {
         let scratch = Scratch::new("daemon-create-taken");
         let host = host(&scratch);
-        let _install = host.jobs.claim("server:survival").expect("nothing is under way");
+        let _install = host.state.jobs.claim("server:survival").expect("nothing is under way");
         let listening = started(host).await;
 
         let refused = signed(
@@ -2406,7 +2658,7 @@ mod tests {
         let there = Scratch::new("daemon-arrive-taken");
         let id = with_a_server(&here).await.id;
         let host = host(&there);
-        let install = host.jobs.claim("server:survival").expect("nothing is under way");
+        let install = host.state.jobs.claim("server:survival").expect("nothing is under way");
         let listening = started(host.clone()).await;
         let cupboard = a_host(listening.local_addr);
         let quiet = Progress::silent("t");
@@ -2418,7 +2670,7 @@ mod tests {
 
         drop(install);
         push().await.expect("nothing is in the way now");
-        assert!(host.jobs.claim("server:survival").is_some(), "the transfer kept its place");
+        assert!(host.state.jobs.claim("server:survival").is_some(), "the transfer kept its place");
         listening.stop().await;
     }
 
@@ -2429,7 +2681,7 @@ mod tests {
         use std::io::{Read, Write};
         let scratch = Scratch::new("daemon-arrive-unread");
         let host = host(&scratch);
-        let _install = host.jobs.claim("server:survival").expect("nothing is under way");
+        let _install = host.state.jobs.claim("server:survival").expect("nothing is under way");
         let listening = started(host).await;
         let addr = listening.local_addr;
 
@@ -2577,5 +2829,136 @@ mod tests {
         assert_eq!(listed[0].id, server.id);
 
         listening.stop().await;
+    }
+
+    /// Who may play, on a server that is stopped, so that what is asserted is in
+    /// Minecraft's own files. One with authentication off, whose players nobody
+    /// has to be asked about.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn who_may_play_is_read_and_changed_through_the_api() {
+        let scratch = Scratch::new("daemon-players");
+        let server = with_a_server(&scratch).await;
+        let run = scratch.paths.server_run(&server.id);
+        tokio::fs::create_dir_all(&run).await.unwrap();
+        tokio::fs::write(run.join("server.properties"), "online-mode=false\n").await.unwrap();
+        let listening = started(host(&scratch)).await;
+        let ask = |method: &str, rest: &str, body: Option<serde_json::Value>| {
+            let body = body.map(|body| body.to_string());
+            let path = format!("/v1/servers/survival/players{rest}");
+            signed(listening.local_addr, method, &path, body.as_deref())
+        };
+        let read = |answer: &str| -> serde_json::Value {
+            assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+            serde_json::from_str(body_of(answer)).unwrap()
+        };
+
+        let before = read(&ask("GET", "", None));
+        assert!(before["online"].is_null() && before["lists"]["running"] == false, "{before}");
+        assert_eq!(before["lists"]["whitelist"], serde_json::json!([]));
+
+        let said = serde_json::json!({ "target": "Steve", "reason": "griefing" });
+        let banned = read(&ask("POST", "/bans", Some(said)));
+        assert_eq!(banned["via"], "file");
+        assert_eq!(banned["lists"]["bans"][0]["name"], "Steve");
+        assert_eq!(banned["lists"]["bans"][0]["reason"], "griefing");
+        assert!(run.join("banned-players.json").exists());
+        // An address, which is why taking somebody off is not a DELETE.
+        let address = serde_json::json!({ "target": "203.0.113.7" });
+        let banned = read(&ask("POST", "/ip-bans", Some(address.clone())));
+        assert_eq!(banned["lists"]["ipBans"][0]["ip"], "203.0.113.7");
+        let pardoned = read(&ask("POST", "/ip-bans/remove", Some(address)));
+        assert_eq!(pardoned["lists"]["ipBans"], serde_json::json!([]));
+        let on = read(&ask("PUT", "/whitelist-on", Some(serde_json::json!({ "on": true }))));
+        assert_eq!(on["lists"]["whitelistOn"], true);
+        assert_eq!(read(&ask("GET", "", None))["lists"], on["lists"]);
+
+        let kick = ask("POST", "/kick", Some(serde_json::json!({ "name": "Steve" })));
+        assert!(kick.starts_with("HTTP/1.1 400 ") && kick.contains("not running"), "{kick}");
+        let nameless = ask("POST", "/ops", Some(serde_json::json!({})));
+        assert!(nameless.starts_with("HTTP/1.1 400 "), "{nameless}");
+        let unknown = ask("POST", "/friends", Some(serde_json::json!({ "target": "Steve" })));
+        assert!(unknown.starts_with("HTTP/1.1 404 "), "{unknown}");
+        for (method, path) in [("GET", "/v1/servers/gone/players"), ("PUT", "/v1/servers/gone/players/whitelist-on")] {
+            let gone = signed(listening.local_addr, method, path, Some(r#"{"on":true}"#));
+            assert!(gone.starts_with("HTTP/1.1 400 "), "{gone}");
+        }
+        assert!(!scratch.paths.server("gone").exists());
+        listening.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_console_opened_late_is_told_what_was_said_before() {
+        let scratch = Scratch::new("daemon-recent");
+        with_a_server(&scratch).await;
+        let host = host(&scratch);
+        let listening = started(host.clone()).await;
+        let say = |id: &str, line: String| {
+            let line = serde_json::json!({ "serverId": id, "line": line, "stream": "out" });
+            host.sink.emit("geode://server-log", line);
+        };
+        for n in 0..501 {
+            say("survival", format!("line {n}"));
+        }
+        say("creative", "somebody else's".into());
+
+        let recent = || {
+            let answer = signed(listening.local_addr, "GET", "/v1/servers/survival/console/recent", None);
+            assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+            serde_json::from_str::<serde_json::Value>(body_of(&answer)).unwrap()["lines"].clone()
+        };
+        let lines = recent();
+        let lines = lines.as_array().unwrap();
+        assert_eq!((lines.len(), &lines[0]["line"], &lines[499]["line"]), (500, &"line 1".into(), &"line 500".into()));
+        assert_eq!(lines[0]["serverId"], "survival");
+        assert_eq!(lines[0]["stream"], "out");
+
+        // The next server of that name does not open on what this one said.
+        assert!(signed(listening.local_addr, "DELETE", "/v1/servers/survival", None).starts_with("HTTP/1.1 200 "));
+        with_a_server(&scratch).await;
+        assert_eq!(recent(), serde_json::json!([]));
+        listening.stop().await;
+    }
+
+    /// What the app answers a paired device otherwise than `geoded` answers its
+    /// token, past the door itself.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_device_does_what_the_window_can_and_not_what_only_a_person_there_can() {
+        let mut computer = crate::manage::door::tests::managed("daemon-device").await;
+        let window = Arc::new(crate::events::Recorder::default());
+        let door = match &computer.host.guard {
+            Guard::Devices(door) => door.clone(),
+            Guard::Token(_) => unreachable!(),
+        };
+        let console = computer.host.console.clone();
+        let mut host = Host::over(computer.host.state.clone(), Guard::Devices(door), window.clone(), console);
+        host.share = Some(Default::default());
+        let identity = crate::share::identity::Identity::for_managing(&computer.scratch.paths).await.unwrap();
+        let tls = computer.door.server_config(&identity).unwrap();
+        computer.listener = serve::tests::started_over(Arc::new(host), Some(tls)).await;
+        with_a_server(&computer.scratch).await;
+        let (at, device) = (computer.at(), crate::manage::door::tests::paired(&computer));
+        let patch = |settings: serde_json::Value| {
+            let body = serde_json::json!({ "settings": settings }).to_string();
+            device.ask(at, "PATCH", "/v1/servers/survival", &body).unwrap()
+        };
+
+        assert!(patch(serde_json::json!({ "memoryMb": 2048 })).starts_with("HTTP/1.1 200 "));
+        for only_there in ["allowUnsandboxed", "allowHomeNetwork"] {
+            let answer = patch(serde_json::json!({ "memoryMb": 1024, only_there: true }));
+            assert!(answer.starts_with("HTTP/1.1 400 ") && answer.contains("say yes"), "{answer}");
+        }
+        let kept = crate::server::load(&computer.scratch.paths, "survival").await.unwrap().settings;
+        assert_eq!((kept.memory_mb, kept.allow_unsandboxed, kept.allow_home_network), (2048, false, false));
+
+        // Sharing has to hear of a server that is gone.
+        let gone = device.ask(at, "DELETE", "/v1/servers/survival", "").unwrap();
+        assert!(gone.starts_with("HTTP/1.1 200 "), "{gone}");
+        for _ in 0..100 {
+            if window.topics().iter().any(|topic| topic == crate::share::service::STATUS_EVENT) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("sharing was not looked at again: {:?}", window.topics());
     }
 }
