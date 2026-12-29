@@ -80,6 +80,11 @@ it is done, published or not. It leaves out what an installed Geode updates itse
 with, so a Mac that has Geode is not offered the new version and has to download
 it. The README's button names the last release that has a dmg, so move it by hand.
 
+Do not push a change to `build.yml` while a release is building. The run for v0.1.4
+built everything and was then refused its draft ("Resource not accessible by
+integration"), most likely because the workflow on `main` was no longer the one in
+the commit it was releasing.
+
 Each of them is attached a second time as `Geode-windows.exe`,
 `Geode-macos.dmg` or `Geode-linux.AppImage`, `.deb` and `.rpm`. The README's
 download buttons go to `releases/latest/download/<name>`, which only works for a
