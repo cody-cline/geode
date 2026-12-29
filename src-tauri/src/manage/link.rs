@@ -125,7 +125,7 @@ mod tests {
 
     fn link() -> PairLink {
         PairLink {
-            addresses: vec!["192.168.6.12:25591".into(), "[2001:db8::1]:25591".into()],
+            addresses: vec!["192.168.1.20:25591".into(), "[2001:db8::1]:25591".into()],
             pin: Pin([7; 32]),
             code: PairCode([9; 16]),
         }
@@ -148,9 +148,9 @@ mod tests {
             good.replace("&pin=", "&pin=00&pin="),
             good.replace(&"07".repeat(32), "07"),
             good.replace(&"09".repeat(16), "09"),
-            good.replace("192.168.6.12:25591", "192.168.6.12"),
-            good.replace("192.168.6.12:25591", "https://example.com"),
-            good.replace("192.168.6.12:25591", "a%20b:1"),
+            good.replace("192.168.1.20:25591", "192.168.1.20"),
+            good.replace("192.168.1.20:25591", "https://example.com"),
+            good.replace("192.168.1.20:25591", "a%20b:1"),
             good.replace("manage?", &format!("manage?{}", "addr=10.0.0.1:1&".repeat(6))),
             format!("{good}&extra=1"),
             "geode://manage".into(),

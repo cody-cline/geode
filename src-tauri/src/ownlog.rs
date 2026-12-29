@@ -587,7 +587,7 @@ mod tests {
             &pin=9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
         const PACK: &str = "geode://pack?url=https://files.example.com/s.geodepack\
             &h=9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
-        const MANAGE: &str = "geode://manage?addr=192.168.6.12:25591\
+        const MANAGE: &str = "geode://manage?addr=192.168.1.20:25591\
             &pin=9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\
             &code=4f1b2b0b822cd15d6c15b0f00a087c7d";
         for real in [JOIN, PACK, MANAGE] {

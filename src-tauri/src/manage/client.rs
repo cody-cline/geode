@@ -926,7 +926,7 @@ mod tests {
         match asked {
             "GET /v1/host" => (
                 200,
-                json!({ "name": NAME, "version": "9", "addresses": ["192.168.6.12:25591", "nonsense"] })
+                json!({ "name": NAME, "version": "9", "addresses": ["192.168.1.20:25591", "nonsense"] })
                     .to_string(),
             ),
             "GET /v1/servers" => (200, "[]".into()),
@@ -993,7 +993,7 @@ mod tests {
         assert_eq!(pc.heard(), ["GET /v1/host", "GET /v1/servers", "GET /v1/servers"]);
         assert_eq!(
             computers.known().await.unwrap().computers[0].addresses,
-            ["192.168.6.12:25591", &dead, &silent_at, &pc.address]
+            ["192.168.1.20:25591", &dead, &silent_at, &pc.address]
         );
     }
 

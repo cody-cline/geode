@@ -1171,7 +1171,7 @@ mod tests {
         assert_eq!(Opened::parse(&join).unwrap().to_url(), join);
         assert_eq!(Opened::parse(&pack).unwrap().to_url(), pack);
 
-        let manage = format!("geode://manage?addr=192.168.6.12%3A25591&pin={}&code={}", "07".repeat(32), "09".repeat(16));
+        let manage = format!("geode://manage?addr=192.168.1.20%3A25591&pin={}&code={}", "07".repeat(32), "09".repeat(16));
         let read = Opened::parse(&manage).unwrap();
         assert!(matches!(read, Opened::Manage(_)));
         assert_eq!(Opened::parse(&read.to_url()).unwrap(), read);
