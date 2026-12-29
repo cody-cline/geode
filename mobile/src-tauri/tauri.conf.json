@@ -1,0 +1,28 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Geode",
+  "version": "0.1.4",
+  "identifier": "io.github.codycline.geode.manager",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1430",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [{ "title": "Geode", "backgroundColor": "#0b0f14" }],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "icon": ["../../src-tauri/icons/icon.png"],
+    "android": { "minSdkVersion": 26 }
+  },
+  "plugins": {
+    "deep-link": {
+      "mobile": [{ "scheme": ["geode"], "host": "manage" }]
+    }
+  }
+}

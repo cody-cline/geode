@@ -1,0 +1,51 @@
+.scanner {
+  height: 100%;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 14px 16px;
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.top h1 {
+  font-size: 20px;
+}
+
+.top button {
+  margin-left: -8px;
+}
+
+.video {
+  flex-shrink: 0;
+  width: 100%;
+  max-width: min(100%, 60vh);
+  margin-inline: auto;
+  aspect-ratio: 1;
+  object-fit: cover;
+  border: 2px solid var(--accent);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.say {
+  text-align: center;
+  color: var(--text-dim);
+}
+
+.problem {
+  margin: auto;
+  padding-bottom: 20vh;
+  max-width: 340px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  text-align: center;
+  color: var(--text-dim);
+}

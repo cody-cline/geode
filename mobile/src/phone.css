@@ -1,0 +1,39 @@
+/* What is only so on a phone: everything to press is big enough for a thumb,
+   and no text to type in is small enough for the page to zoom in on. */
+
+.btn,
+.btn-sm {
+  min-height: 44px;
+  font-size: 14px;
+}
+
+.btn-icon,
+.btn-icon.btn-sm {
+  width: 44px;
+}
+
+.input,
+.select {
+  height: 44px;
+  font-size: 16px;
+}
+
+input[type="checkbox"] {
+  width: 22px;
+  height: 22px;
+}
+
+/* A dialog's own close button, in a heading that is only a line high. */
+[role="dialog"] > header > .btn-icon {
+  margin: -11px -11px -11px 0;
+}
+
+/* Keys nobody has. */
+kbd {
+  display: none;
+}
+
+/* A press that shows where it landed is the button's own to draw. */
+* {
+  -webkit-tap-highlight-color: transparent;
+}

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "default",
+  "description": "What the app's one window may ask for",
+  "windows": ["main"],
+  "permissions": ["core:default", "deep-link:allow-get-current"]
+}
