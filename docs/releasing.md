@@ -73,9 +73,12 @@ The installers are built beside the checks and not after them, to save half the
 wait. A draft can therefore exist while a check is failing: do not publish one
 that `scripts/sign-release.mjs` has not signed, because that is what looks.
 
-**The Mac is left out of releases for now**, since 27 December and by the owner's
-choice: v0.1.0 has the only one, and the README's button goes to that. A push
-still runs the checks on a Mac. A comment in `build.yml` says what brings it back.
+**The Mac version is a run of its own**, because it was most of the hour a release
+took. Tick **mac** as well as **release**, with the same **tag**, and it builds the
+dmg and the Mac's `geoded` beside the other run and adds them to that release when
+it is done, published or not. It leaves out what an installed Geode updates itself
+with, so a Mac that has Geode is not offered the new version and has to download
+it. The README's button names the last release that has a dmg, so move it by hand.
 
 Each of them is attached a second time as `Geode-windows.exe`,
 `Geode-macos.dmg` or `Geode-linux.AppImage`, `.deb` and `.rpm`. The README's

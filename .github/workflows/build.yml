@@ -22,7 +22,7 @@ name: build
 
 # What `scripts/sign-release.mjs` finds the run that built a release by. Blank
 # for everything else, which leaves GitHub its own name for it.
-run-name: ${{ inputs.release && format('Release {0}', inputs.tag) || '' }}
+run-name: ${{ inputs.release && format(inputs.mac && 'Release {0} for Mac' || 'Release {0}', inputs.tag) || '' }}
 
 on:
   push:
@@ -45,12 +45,16 @@ on:
         description: "Run the tests too (a release in a hurry can go without)"
         type: boolean
         default: true
+      mac:
+        description: "Build only the Mac version, and add it to that release"
+        type: boolean
+        default: false
 
 concurrency:
   # A release gets a group of its own. It runs from `main` like every check
   # does, so without this a push landing mid-build would share the group and
   # cancel a release halfway through bundling.
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.release && 'release' || 'check' }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.release && 'release' || 'check' }}${{ inputs.mac && '-mac' || '' }}
   cancel-in-progress: ${{ !inputs.release }}
 
 permissions:
@@ -83,9 +87,9 @@ jobs:
         # the only thing that has ever run this code on a platform nobody here
         # owns, and a check that runs on demand is a check nobody runs.
         #
-        # A release builds nothing for a Mac for now, so it does not wait for
-        # one either: GitHub can take a quarter of an hour to hand one over.
-        os: ${{ fromJSON(inputs.release && '["ubuntu-22.04","windows-2022"]' || '["ubuntu-22.04","windows-2022","macos-15"]') }}
+        # A release does not wait for a Mac: GitHub can take a quarter of an
+        # hour to hand one over. The Mac version is a run of its own.
+        os: ${{ fromJSON(inputs.mac && '["macos-15"]' || inputs.release && '["ubuntu-22.04","windows-2022"]' || '["ubuntu-22.04","windows-2022","macos-15"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -171,27 +175,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: linux
-            os: ubuntu-22.04
-            args: ""
-          - name: windows
-            os: windows-2022
-            args: ""
-          # One universal dmg rather than one per architecture: a player
-          # should not have to know which kind of Mac they have. It costs a
-          # second compile of every crate, and macOS minutes are billed at ten
-          # times the rate, so this is roughly what two single-arch jobs would
-          # have cost anyway.
-          #
-          # Left out since 27 December, by the owner's choice: nobody has asked
-          # for it, and it was most of the hour a release took. To bring it
-          # back, take the marks off here, in `host` below and in the list of
-          # systems `check` runs on, and give the README its button back.
-          # - name: macos
-          #   os: macos-15
-          #   args: "--target universal-apple-darwin"
-          #   rust_targets: aarch64-apple-darwin x86_64-apple-darwin
+        # One universal dmg rather than one per architecture: a player should
+        # not have to know which kind of Mac they have. It costs a second
+        # compile of every crate.
+        #
+        # A run of its own, asked for with `mac`, because it was most of the
+        # hour a release took. It can be started beside the other one, and adds
+        # its files to that release when it is done, published or not. It leaves
+        # out what an installed Geode updates itself with, which the owner would
+        # have to sign.
+        include: ${{ fromJSON(inputs.mac && '[{"name":"macos","os":"macos-15","args":"--target universal-apple-darwin","rust_targets":"aarch64-apple-darwin x86_64-apple-darwin"}]' || '[{"name":"linux","os":"ubuntu-22.04"},{"name":"windows","os":"windows-2022"}]') }}
     env:
       # Here only so the import step below can ask whether the owner has added
       # a certificate. Unset, it is the empty string and that step is skipped.
@@ -352,9 +345,10 @@ jobs:
         with:
           # The tag the owner typed, not the ref this ran from — a release is
           # dispatched from `main`, so `github.ref_name` would name the branch.
-          # The action creates the tag if it does not exist yet.
-          tagName: ${{ inputs.tag }}
-          releaseName: Geode ${{ inputs.tag }}
+          # The action creates the tag if it does not exist yet. With no tag it
+          # only builds, and the step below attaches the Mac's dmg.
+          tagName: ${{ !inputs.mac && inputs.tag || '' }}
+          releaseName: ${{ !inputs.mac && format('Geode {0}', inputs.tag) || '' }}
           # A draft, because the owner signs off on a release — and on
           # whichever of these three bundles nobody has been able to launch.
           releaseDraft: true
@@ -425,20 +419,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: linux
-            os: ubuntu-22.04
-            suffix: linux-x86_64
-          - name: windows
-            os: windows-2022
-            suffix: windows-x86_64
-            exe: .exe
-          # One binary for both kinds of Mac, the same choice the dmg makes.
-          # Left out for now, like the dmg.
-          # - name: macos
-          #   os: macos-15
-          #   suffix: macos-universal
-          #   rust_targets: aarch64-apple-darwin x86_64-apple-darwin
+        # One binary for both kinds of Mac, the same choice the dmg makes, and
+        # in a run of its own like the dmg.
+        include: ${{ fromJSON(inputs.mac && '[{"name":"macos","os":"macos-15","suffix":"macos-universal","rust_targets":"aarch64-apple-darwin x86_64-apple-darwin"}]' || '[{"name":"linux","os":"ubuntu-22.04","suffix":"linux-x86_64"},{"name":"windows","os":"windows-2022","suffix":"windows-x86_64","exe":".exe"}]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

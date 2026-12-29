@@ -147,8 +147,7 @@ if (run.headSha !== sha) {
   );
 }
 
-// The Mac is left out of releases for now. A build of it that failed still stops
-// here, because the run it was part of did not succeed.
+// The Mac version is a run of its own, which adds nothing to sign.
 const mac = `${productName}_${version}_universal.app.tar.gz`;
 if (!release.assets.some((asset) => asset.name === mac)) {
   delete bundles[mac];
