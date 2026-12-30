@@ -373,9 +373,10 @@ async fn an_instance_goes_from_both_when_somebody_deletes_it_and_only_then() {
     laptop.delete("three").await;
     let pc = Computer::on(&a).await;
     pc.write("three", "saves/Home/level.dat", "played since");
-    let (gone, stays) = (pc.paths.instance("two"), laptop.paths.instance("three"));
+    let gone = pc.paths.instance("two");
     until("one deleted on the laptop goes from the PC", || !gone.exists()).await;
-    until("one that was played since comes back", || stays.exists()).await;
+    let back = || laptop.read("three", "saves/Home/level.dat").is_some();
+    until("one that was played since comes back", back).await;
     assert_eq!(laptop.read("three", "saves/Home/level.dat").unwrap(), "played since");
 
     // A folder that is not there is not a delete.
