@@ -56,7 +56,7 @@ use std::time::Duration;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
 use crate::state::AppState;
 
@@ -266,6 +266,16 @@ pub fn on_close_requested(window: &tauri::Window, api: &tauri::CloseRequestApi) 
         return;
     };
     api.prevent_close();
+    // Somebody who closes a window while their server runs may well mean the
+    // window and not the server, whatever they said of this once.
+    if TRAY_LIVE.load(Ordering::SeqCst) {
+        let sentence = format!(
+            "{sentence}\n\nOr keep it in the tray. Then nothing stops, and closing the window \
+             does that from now on."
+        );
+        where_to(app, "Exit Geode?", sentence, MessageDialogKind::Warning, |app| app.exit(0));
+        return;
+    }
     warn_then_exit(app, sentence);
 }
 
@@ -422,31 +432,59 @@ fn warn_then_exit(app: &AppHandle, sentence: String) {
 /// Ask, once ever, before the first close hides the window.
 ///
 /// The case this exists for cannot be detected — see the module note — so it
-/// is asked instead. One dialog, remembered, and "Exit Geode instead" is a
-/// real answer rather than a Cancel: somebody whose desktop shows no tray
-/// icons says so here and never has to find Settings in a window they cannot
-/// get back to.
+/// is asked instead. One dialog, remembered, and exiting is a real answer rather
+/// than a Cancel: somebody whose desktop shows no tray icons says so here and
+/// never has to find Settings in a window they cannot get back to.
 fn explain_the_tray(app: &AppHandle) {
-    if !claim_the_dialog(app) {
-        return;
-    }
-    let handle = app.clone();
-    dialog(
+    where_to(
         app,
         "Geode will keep running",
         "Closing this window leaves Geode in the system tray, so your servers and games \
          keep running. Open the tray icon's menu to bring the window back, or to exit \
          Geode and stop them.\n\nIf your desktop does not show tray icons there will be \
-         nothing to click, and starting Geode again is what brings the window back."
+         nothing to click, and starting Geode again is what brings the window back.\n\n\
+         Geode remembers what you pick. You can change it in Settings, under Appearance."
             .to_string(),
-    )
-    .buttons(MessageDialogButtons::OkCancelCustom(
-        "Keep it in the tray".into(),
-        "Exit Geode instead".into(),
-    ))
-    .show(move |keep| {
+        MessageDialogKind::Info,
+        // Through the usual path, so an exit that would stop a server still says
+        // so first.
+        request_exit,
+    );
+}
+
+const KEEP: &str = "Keep it in the tray";
+const EXIT: &str = "Exit Geode";
+
+/// What was picked: to keep Geode in the tray, to exit it, or neither. A dialog
+/// that was only closed is no answer, and once was taken for one to exit, for good.
+fn picked(result: &MessageDialogResult) -> Option<bool> {
+    match result {
+        MessageDialogResult::Yes => Some(true),
+        MessageDialogResult::No => Some(false),
+        MessageDialogResult::Custom(label) if label == KEEP => Some(true),
+        MessageDialogResult::Custom(label) if label == EXIT => Some(false),
+        _ => None,
+    }
+}
+
+/// Ask what closing the window is to do, remember it, and do it.
+fn where_to(
+    app: &AppHandle,
+    title: &str,
+    message: String,
+    kind: MessageDialogKind,
+    exit: fn(&AppHandle),
+) {
+    if !claim_the_dialog(app) {
+        return;
+    }
+    let app_now = app.clone();
+    let buttons =
+        MessageDialogButtons::YesNoCancelCustom(KEEP.into(), EXIT.into(), "Cancel".into());
+    dialog(app, title, message).kind(kind).buttons(buttons).show_with_result(move |result| {
         DIALOG_UP.store(false, Ordering::SeqCst);
-        let app = handle.clone();
+        let app = app_now.clone();
+        let Some(keep) = picked(&result) else { return };
         // Off this thread. The answer has to reach config.json before anything
         // else happens — an "exit instead" that raced the exit would be
         // forgotten, and the next close would hide the window with no warning
@@ -460,9 +498,7 @@ fn explain_the_tray(app: &AppHandle) {
                     let _ = window.hide();
                 }
             } else {
-                // Through the usual path, so an exit that would stop a server
-                // still says so first.
-                request_exit(&app);
+                exit(&app);
             }
         });
     });
@@ -475,14 +511,12 @@ async fn remember_the_answer(app: &AppHandle, keep: bool) {
     };
     let mut config = state.config().await;
     config.tray_explained = true;
-    // "Exit Geode instead" is an answer about what closing the window should
-    // mean, not about this one close. Leaving the setting on would hide the
-    // window with no further warning the very next time — the state this
-    // dialog exists to prevent — and the Settings toggle both shows the answer
-    // and takes it back, so nothing is decided behind anyone's back.
-    if !keep {
-        config.close_to_tray = false;
-    }
+    // An answer about what closing the window should mean, not about this one
+    // close. Leaving the setting on after an exit would hide the window with no
+    // further warning the very next time — the state the first dialog exists to
+    // prevent — and the Settings toggle both shows the answer and takes it back,
+    // so nothing is decided behind anyone's back.
+    config.close_to_tray = keep;
     if let Err(e) = config.save(&state.paths).await {
         crate::ownlog::say(format!("could not remember the tray answer: {e}"));
     }
@@ -573,6 +607,17 @@ mod tests {
         assert!(!close_should_hide(true, false));
         assert!(!close_should_hide(false, true));
         assert!(!close_should_hide(false, false));
+    }
+
+    /// The X on the question said "exit" for every close after it, and a server
+    /// went with the window from then on.
+    #[test]
+    fn closing_the_question_is_no_answer_to_it() {
+        let said = |label: &str| picked(&MessageDialogResult::Custom(label.into()));
+        assert_eq!(said(KEEP), Some(true));
+        assert_eq!(said(EXIT), Some(false));
+        assert_eq!(said("Cancel"), None);
+        assert_eq!(picked(&MessageDialogResult::Cancel), None);
     }
 
     /// Read the way GTK reads it.
