@@ -151,7 +151,12 @@ impl Hub {
     }
 
     pub fn heard_from(&self, device: &str) {
-        lock(&self.heard).insert(device.to_string(), Instant::now());
+        let before = lock(&self.heard).insert(device.to_string(), Instant::now());
+        // While nobody is there the files are hardly looked at, and what is in the
+        // list may have changed since.
+        if before.map_or(true, |before| before.elapsed() >= IS_THERE) {
+            self.news();
+        }
     }
 
     pub fn copies(&self, id: &str, device: &str) -> Copying {

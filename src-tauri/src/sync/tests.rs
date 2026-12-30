@@ -450,6 +450,24 @@ async fn a_pc_that_comes_back_hears_that_the_laptop_is_playing() {
     pc.off().await;
 }
 
+/// A PC that was alone for a while hardly looks at its files, until the laptop is
+/// there again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pc_that_was_alone_looks_again_when_the_laptop_comes() {
+    let (a, b) = two("alone");
+    let (pc, laptop) = same(&a, &b).await;
+    until("the laptop is there", || laptop.state.sync.running().unwrap().device.reaches()).await;
+    laptop.off().await;
+    tokio::time::sleep(wire::IS_THERE + Duration::from_secs(1)).await;
+
+    let laptop = Computer::on(&b).await;
+    until("the laptop is back", || laptop.state.sync.running().unwrap().device.reaches()).await;
+    pc.make("Survival").await;
+    laptop.until("survival", State::Same).await;
+    laptop.off().await;
+    pc.off().await;
+}
+
 /// The PC loses its power while the laptop's files are being put in place, and
 /// nobody plays, or is sent, half of that.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
