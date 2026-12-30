@@ -1,6 +1,6 @@
 [package]
 name = "geode-phone"
-version = "0.1.4"
+version = "0.1.5"
 description = "Looks after the servers on a computer with Geode"
 edition = "2021"
 license = "GPL-3.0-only"
