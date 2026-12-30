@@ -56,7 +56,7 @@ const GRAPHICS: [&str; 12] = [
 /// One file.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
-    /// SHA-256 of [`what_matters`] in it.
+    /// SHA-256 of it, or of [`what_matters`] in it.
     pub hash: String,
     pub size: u64,
     /// When it was last written, in milliseconds since 1970.
@@ -146,13 +146,16 @@ fn travels_in_options(key: &str) -> bool {
     key.starts_with("key_") || matches!(key, "resourcePacks" | "incompatibleResourcePacks")
 }
 
-/// The part of a file both computers should have the same of.
+/// The part of such a file that both computers should have the same of. Its name
+/// too, or two of them with nothing in common would be taken for one file.
 fn what_matters(path: &str, bytes: Vec<u8>) -> Vec<u8> {
+    let mut both = path.as_bytes().to_vec();
+    both.push(0);
     if is_graphics(path) {
-        return Vec::new();
+        return both;
     }
-    match String::from_utf8(bytes) {
-        Ok(text) if path == OPTIONS => {
+    both.extend(match String::from_utf8(bytes) {
+        Ok(text) => {
             let mut lines: Vec<String> = kv::values(&text, Separator::Colon)
                 .into_iter()
                 .filter(|(key, _)| travels_in_options(key))
@@ -161,9 +164,9 @@ fn what_matters(path: &str, bytes: Vec<u8>) -> Vec<u8> {
             lines.sort();
             lines.concat().into_bytes()
         }
-        Ok(text) => text.into_bytes(),
         Err(e) => e.into_bytes(),
-    }
+    });
+    both
 }
 
 /// `arrived`, put into the file this computer already has of that name.
@@ -299,6 +302,11 @@ impl Walk<'_> {
             }
             // What a link points at travels, as if it were in the folder.
             match std::fs::metadata(entry.path()) {
+                // A disk is put in at an empty folder, and that is what is there
+                // while it is not in.
+                Ok(meta) if meta.is_dir() && entry.path().is_symlink() && is_empty(&entry.path()) => {
+                    self.index.skipped.insert(child);
+                }
                 Ok(meta) if meta.is_dir() => self.folder(&entry.path(), &child)?,
                 Ok(meta) if meta.is_file() => self.file(&entry.path(), child, &meta)?,
                 // Removed since the folder was read, which something did that is
@@ -338,6 +346,10 @@ impl Walk<'_> {
         self.index.files.insert(name, Entry { hash, size: meta.len(), at: millis(meta) });
         Ok(())
     }
+}
+
+fn is_empty(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_none())
 }
 
 fn changing(name: &str) -> Error {
@@ -484,6 +496,11 @@ mod tests {
             hash_of(sodium, &mut &b"mine"[..]).unwrap(),
             hash_of(sodium, &mut &b"theirs"[..]).unwrap()
         );
+        // Not the same as another of them, nor as a file with nothing in it.
+        let of = |path: &str| hash_of(path, &mut &b""[..]).unwrap();
+        let all = [sodium, ".minecraft/config/iris.properties", OPTIONS, ".minecraft/config/empty"];
+        let hashes: BTreeSet<String> = all.into_iter().map(of).collect();
+        assert_eq!(hashes.len(), all.len());
     }
 
     /// A disk that is not plugged in is not a world somebody deleted.
@@ -498,6 +515,10 @@ mod tests {
         std::os::unix::fs::symlink(paths.root.join("unplugged"), &saves).unwrap();
         let index = read(paths, "survival").await.unwrap();
         assert!(index.skipped.contains(".minecraft/saves"));
+
+        // The folder it is put in at is there without it.
+        std::fs::create_dir(paths.root.join("unplugged")).unwrap();
+        assert!(read(paths, "survival").await.unwrap().skipped.contains(".minecraft/saves"));
 
         // Plugged in again, what is behind it is there.
         std::fs::create_dir_all(paths.root.join("unplugged/Home")).unwrap();

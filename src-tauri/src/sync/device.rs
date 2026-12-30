@@ -12,9 +12,9 @@ use serde_json::json;
 use tokio::sync::watch;
 
 use super::apply::{self, Arrived};
-use super::index::{self, Index};
+use super::index::{self, world_of, Index};
 use super::plan::{plan, Base, Known};
-use super::wire::{in_order, receive, send, Apply, Done, Files, List, Listed, Turn, Who, WAITS};
+use super::wire::{in_order, may_pass, receive, send, Apply, Done, Files, List, Listed, Turn, Who, WAITS};
 use super::{lock, App, InstanceSync, Peer, Role, State, SyncStatus};
 use crate::error::{Error, Result};
 use crate::instance::Instance;
@@ -31,6 +31,9 @@ const ANSWERS: Duration = Duration::from_secs(120);
 /// Between looking for a hub that cannot be reached.
 const LOOK_AGAIN: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 5_000 });
 const LOOK_SELDOM: Duration = Duration::from_secs(30);
+
+/// How long Play waits to hear from the hub.
+const LOOKS_FOR: Duration = Duration::from_secs(6);
 
 /// How long to leave an instance alone after it could not be copied, doubling
 /// from one to the other.
@@ -129,6 +132,8 @@ pub struct Device {
     /// How many wait to play. Whatever else is being copied makes way: what has
     /// arrived of it stays.
     hurry: watch::Sender<usize>,
+    /// How often the hub was looked for and not found.
+    tries: watch::Sender<usize>,
 }
 
 /// What Play says when the other computer has something newer.
@@ -156,6 +161,7 @@ impl Device {
             ran: Default::default(),
             waiting: Default::default(),
             hurry: Default::default(),
+            tries: Default::default(),
         }
     }
 
@@ -170,8 +176,7 @@ impl Device {
         if now == *lock(&self.kept) {
             return Ok(());
         }
-        tokio::fs::create_dir_all(self.paths.sync_dir()).await?;
-        crate::server::write_atomic(&file(&self.paths), &serde_json::to_vec_pretty(&now)?).await?;
+        super::write(&file(&self.paths), &now).await?;
         *lock(&self.kept) = now;
         Ok(())
     }
@@ -186,8 +191,18 @@ impl Device {
         .await
     }
 
-    async fn drop_pair(&self, key: &str) -> Result<()> {
+    /// What both have once the hub has done what it is about to be asked.
+    fn expected(&self, key: &str) -> PathBuf {
+        self.paths.sync_base(&format!("{key}.next"))
+    }
+
+    async fn forget_base(&self, key: &str) {
         let _ = tokio::fs::remove_file(self.paths.sync_base(key)).await;
+        let _ = tokio::fs::remove_file(self.expected(key)).await;
+    }
+
+    async fn drop_pair(&self, key: &str) -> Result<()> {
+        self.forget_base(key).await;
         self.keep(|kept| kept.pairs.retain(|pair| pair.key != key)).await
     }
 
@@ -259,7 +274,7 @@ impl Device {
             let asked = Utc::now().timestamp_millis();
             let heard = app
                 .computers
-                .send(&with, "GET", &format!("/v1/sync/since/{seen}"), Said::Nothing, Some(WAITS * 2))
+                .send(&with, "GET", &since(seen), Said::Nothing, Some(WAITS * 2))
                 .await;
             let list = match heard {
                 Ok(answer) => said::<List>(answer).await,
@@ -279,14 +294,6 @@ impl Device {
                     break;
                 }
             };
-            let ours = env!("CARGO_PKG_VERSION");
-            if list.version != ours {
-                self.silent(Some(format!(
-                    "Both computers need the same Geode. The other one has {}, and this one {ours}.",
-                    list.version
-                )));
-                break;
-            }
             // Asked about when it began as well as when it ended, a wait would be
             // taken for a clock that is behind.
             if seen == 0 {
@@ -300,6 +307,7 @@ impl Device {
             self.list.send_replace(Some(list));
             tell().await;
         }
+        self.tries.send_modify(|tries| *tries += 1);
         tell().await;
         let on = self.is_on();
         let mut heard = self.list.subscribe();
@@ -456,7 +464,7 @@ impl Device {
             let id = match twin {
                 Some(twin) => twin.id.clone(),
                 None => free_id(&listed.id, |id| {
-                    app.paths.instance(id).exists() || pairs.iter().any(|pair| pair.here == id)
+                    apply::is_taken(&app.paths, id) || pairs.iter().any(|pair| pair.here == id)
                 }),
             };
             self.new_pair(Pair {
@@ -525,10 +533,10 @@ impl Device {
         let theirs = there(list, pair);
         // Nothing to go by: both are looked at as if for the first time.
         let anew = || async {
-            let _ = tokio::fs::remove_file(self.paths.sync_base(&pair.key)).await;
-            let taken = app.paths.instance(&pair.here).exists();
+            self.forget_base(&pair.key).await;
+            let taken = apply::is_taken(&app.paths, &pair.here);
             let id = free_id(&pair.there, |id| {
-                app.paths.instance(id).exists()
+                apply::is_taken(&app.paths, id)
                     || self.kept().pairs.iter().any(|other| other.key != pair.key && other.here == id)
             });
             self.keep_pair(&pair.key, |pair| {
@@ -567,7 +575,11 @@ impl Device {
             (None, None) => self.drop_pair(&pair.key).await?,
             // Gone from here, and nobody deleted it.
             (None, Some(_)) => {
-                if pair.stamps.is_some() {
+                // Or somebody made one of that name before this one had come.
+                let taken = apply::is_taken(&app.paths, &pair.here)
+                    && !apply::unfinished(&app.paths, &pair.here)
+                    && !app.games.is_held(&pair.here);
+                if pair.stamps.is_some() || taken {
                     anew().await?;
                 }
             }
@@ -631,7 +643,11 @@ impl Device {
         if !to_play {
             app.made_whole(&pair.here).await?;
         }
-        let exists = app.paths.instance(&pair.here).exists();
+        let exists = apply::is_taken(&app.paths, &pair.here);
+        if exists && !self.is_ours(app, &pair).await {
+            // Somebody else's of that name. This one gets another the next time.
+            return Ok(false);
+        }
         let mut here = if exists { index::read(&app.paths, &pair.here).await? } else { Index::default() };
         let there = match &theirs {
             None => Index::default(),
@@ -661,7 +677,7 @@ impl Device {
                 &own
             }
         };
-        let done = self.copy(app, &pair, &mut here, &there, theirs.is_none(), &name, progress, hurry).await;
+        let done = self.copy(app, &pair, &mut here, &there, theirs.is_none(), &name, progress, hurry, ours).await;
         *lock(&self.copying) = None;
         if !to_play {
             // Quietly: it is tried again, and the instance says how it is.
@@ -687,11 +703,16 @@ impl Device {
         name: &str,
         progress: &Progress,
         mut hurry: Option<watch::Receiver<usize>>,
+        ours: bool,
     ) -> Result<String, No> {
         let new_here = here.record.is_empty();
-        let base: Option<Base> = match tokio::fs::read(self.paths.sync_base(&pair.key)).await {
-            Ok(bytes) => serde_json::from_slice(&bytes).ok(),
-            Err(_) => None,
+        let agreed = |file: PathBuf| async move {
+            serde_json::from_slice::<Base>(&tokio::fs::read(file).await.ok()?).ok()
+        };
+        let base = match agreed(self.expected(&pair.key)).await.filter(|next| next.is(there)) {
+            // It did what it was asked, and this computer went off before it heard.
+            Some(next) => Some(next),
+            None => agreed(self.paths.sync_base(&pair.key)).await,
         };
         // One side without any is one that is to get it all.
         let empty = Base::default();
@@ -718,6 +739,7 @@ impl Device {
         let route = |what: &str| format!("/v1/sync/instances/{}/{what}", pair.there);
         let (bring, bytes) = in_order(apply::missing(&app.paths, &pair.here, here, &plan.here));
         if !bring.is_empty() {
+            apply::room_for(&app.paths, bytes, &crate::daemon::api::our_name())?;
             progress.stage(&format!("Copying from {name}"), bytes).await;
             let asked = serde_json::to_vec(&bring).map_err(Error::from)?;
             let answer = app
@@ -732,6 +754,12 @@ impl Device {
         let stamp = if plan.there.is_empty() {
             there.stamp()
         } else {
+            let mut paths = plan.there.put.keys().chain(&plan.there.delete);
+            if hurry.is_some() && !ours && !new_there && paths.any(|path| world_of(path).is_some()) {
+                // Played while the hub was off. It has to know before it has all of
+                // it, or somebody starts the older one there meanwhile.
+                self.turn(app, pair, Turn { take: true, stamp: String::new(), begun: true }).await?;
+            }
             let give: Files = self.ask(app, "POST", &route("missing"), &plan.there).await?;
             if !give.is_empty() {
                 progress.stage(&format!("Copying to {name}"), give.iter().map(|(_, entry)| entry.size).sum()).await;
@@ -747,6 +775,11 @@ impl Device {
                 let giving = app.computers.send(&hub, "POST", &route, Said::Stream(body), None);
                 unless_hurried(&mut hurry, giving).await??;
             }
+            // Only when all of it is here already: then this is what both have the
+            // moment the hub has done it, whether or not anybody hears of that.
+            if plan.here.is_empty() {
+                super::write(&self.expected(&pair.key), &plan.next).await?;
+            }
             let asked = Apply { from: (!new_there).then(|| there.stamp()), change: plan.there };
             let done: Done = self.ask(app, "POST", &route("apply"), &asked).await?;
             self.has_done(&done);
@@ -760,7 +793,11 @@ impl Device {
             if app.games.is_running(&pair.here) {
                 return Err(later());
             }
-            if !new_here && index::read(&app.paths, &pair.here).await?.stamp() != here.stamp() {
+            let still = match new_here {
+                true => !apply::is_taken(&app.paths, &pair.here),
+                false => index::read(&app.paths, &pair.here).await?.stamp() == here.stamp(),
+            };
+            if !still {
                 return Err(later());
             }
             apply::apply(&app.paths, &pair.here, here, plan.here.clone()).await?;
@@ -769,10 +806,8 @@ impl Device {
         let now = index::read(&app.paths, &pair.here).await?;
         // Whatever else happened to it is found the next time.
         let ours = if plan.here.explains(here, &now) { now.stamp() } else { String::new() };
-        let next = serde_json::to_vec(&plan.next).map_err(Error::from)?;
-        let base = self.paths.sync_base(&pair.key);
-        tokio::fs::create_dir_all(base.parent().unwrap_or(&base)).await.map_err(Error::from)?;
-        crate::server::write_atomic(&base, &next).await?;
+        super::write(&self.paths.sync_base(&pair.key), &plan.next).await?;
+        let _ = tokio::fs::remove_file(self.expected(&pair.key)).await;
         self.keep_pair(&pair.key, |pair| {
             pair.stamps = Some((ours, stamp.clone()));
             pair.step = Some(Utc::now());
@@ -802,6 +837,12 @@ impl Device {
             ),
         );
         Ok(())
+    }
+
+    /// Whether what is in the folder of a pair is that instance, and not another
+    /// somebody has made since.
+    async fn is_ours(&self, app: &App, pair: &Pair) -> bool {
+        crate::instance::load(&app.paths, &pair.here).await.is_ok_and(|mine| is_here(pair, &mine))
     }
 
     async fn turn(&self, app: &App, pair: &Pair, asked: Turn) -> Result<(), No> {
@@ -845,8 +886,15 @@ impl Device {
         progress: &Progress,
     ) -> Result<()> {
         let pair = || self.kept().pairs.into_iter().find(|pair| pair.here == id && !pair.gone);
-        let Some(Pair { key, .. }) = pair() else { return Ok(()) };
-        let name = self.with(app).await.unwrap_or_default();
+        let Some(known) = pair() else { return Ok(()) };
+        if !self.is_ours(app, &known).await {
+            return Ok(());
+        }
+        let (key, name) = (known.key, self.with(app).await.unwrap_or_default());
+        if self.list.borrow().is_none() {
+            progress.stage(&format!("Asking {name} whether anything is new"), 0).await;
+            self.look_now().await;
+        }
         let theirs = || {
             let list = self.list.borrow().clone()?;
             there(&list, &pair()?).cloned()
@@ -879,6 +927,8 @@ impl Device {
                     )))
                 }
                 Err(No::Never(e)) => {
+                    let failed = (super::sentence(&e.to_string()), Instant::now(), FIRST_REST);
+                    lock(&self.failed).insert(key, failed);
                     return Err(Error::msg(format!(
                         "Geode could not get the newest copy from {name}: {e}"
                     )))
@@ -891,10 +941,27 @@ impl Device {
         Ok(())
     }
 
-    pub async fn before_delete(&self, id: &str) -> Result<()> {
+    /// Look for the hub once more before going by what is written down about it:
+    /// Geode may only just have started.
+    async fn look_now(&self) {
+        let (mut list, mut tries) = (self.list.subscribe(), self.tries.subscribe());
+        self.list.send_modify(|_| {});
+        let found = async {
+            tokio::select! {
+                _ = list.wait_for(|list| list.is_some()) => {}
+                _ = tries.changed() => {}
+            }
+        };
+        let _ = tokio::time::timeout(LOOKS_FOR, found).await;
+    }
+
+    pub async fn before_delete(&self, app: &App, id: &str) -> Result<()> {
         let Some(pair) = self.kept().pairs.into_iter().find(|pair| pair.here == id && !pair.gone) else {
             return Ok(());
         };
+        if !self.is_ours(app, &pair).await {
+            return Ok(());
+        }
         if !self.is_on() {
             // Only here, then. It comes back if this is turned on again.
             return self.drop_pair(&pair.key).await;
@@ -984,9 +1051,15 @@ async fn unless_hurried<T>(
     }
 }
 
-/// A list of files or an answer that fell short is a connection that did.
 fn lost(e: Error) -> No {
-    No::Later(e.to_string())
+    match may_pass(&e) {
+        true => No::Later(e.to_string()),
+        false => No::Never(e),
+    }
+}
+
+fn since(rev: u64) -> String {
+    format!("/v1/sync/since/{rev}/{}", env!("CARGO_PKG_VERSION"))
 }
 
 fn there<'a>(list: &'a List, pair: &Pair) -> Option<&'a Listed> {

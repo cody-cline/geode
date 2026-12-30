@@ -1,8 +1,11 @@
 //! The routes a paired computer keeps its instances the same with.
 //!
 //! ```text
-//! GET    /v1/sync/since/{rev}                      every instance, once something
-//!                                                  is newer than that
+//! GET    /v1/sync/since/{rev}/{version}            every instance, once something
+//!                                                  is newer than that. Two
+//!                                                  different Geodes may not mean
+//!                                                  the same by what they keep, so
+//!                                                  another version gets none
 //! GET    /v1/sync/instances/{id}                   what one is made of
 //! POST   /v1/sync/instances/{id}/files             [[path, entry]] → their bytes
 //! POST   /v1/sync/instances/{id}/missing           a change → what of it to send
@@ -36,7 +39,7 @@ use crate::net::Progress;
 use crate::share::link::Pin;
 use crate::sync::hub::No;
 use crate::sync::other_end;
-use crate::sync::wire::{receive, send, Files, MAX_LIST};
+use crate::sync::wire::{may_pass, receive, send, Files, MAX_LIST};
 
 use super::api::{json, message, not_found, refused, too_large, Body, Sent};
 use super::{Guard, Host};
@@ -63,11 +66,19 @@ pub(super) async fn respond(
         Ok(running) => running,
         Err(e) => return refused(e),
     };
-    hub.heard_from(&device.id);
-
     let answer = match (method, path) {
-        (&Method::GET, ["since", rev]) => {
+        (&Method::GET, ["since", rev, theirs]) => {
             let Ok(seen) = rev.parse() else { return not_found() };
+            let (us, ours) = (super::api::our_name(), env!("CARGO_PKG_VERSION"));
+            if *theirs != ours {
+                return message(
+                    StatusCode::FORBIDDEN,
+                    &format!(
+                        "Both computers need the same Geode. {us} has {ours} and {} has {theirs}.",
+                        device.name
+                    ),
+                );
+            }
             Ok(json(StatusCode::OK, &hub.list(app, &device.id, seen).await))
         }
         (&Method::GET, ["instances", id]) => {
@@ -86,7 +97,10 @@ pub(super) async fn respond(
             // It is the device that says when it does not work, and tries again.
             progress.finish().await;
             hub.heard_from(&device.id);
-            stored.map(|()| json(StatusCode::OK, &serde_json::json!({}))).map_err(No::Never)
+            stored.map(|()| json(StatusCode::OK, &serde_json::json!({}))).map_err(|e| match may_pass(&e) {
+                true => No::Later(e.to_string()),
+                false => No::Never(e),
+            })
         }
         _ => {
             let body = match Limited::new(request.into_body(), MAX_LIST).collect().await {

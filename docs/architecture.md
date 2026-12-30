@@ -593,11 +593,16 @@ device does all the asking, at `/v1/sync/…` (`daemon/sync.rs`).
   nothing but that comparison, so its tests are lists of files. A world changed on
   both is reported and not merged. Of another file changed on both the newer stays
   and the older goes to `instances/<id>/replaced/` for thirty days. A change beats a
-  delete. Two instances nobody has compared are one only when both joined the same
-  server or one is a copy of the other, and then the hub's mods are used.
+  delete. Mods that came from a server or a modpack go as one set, and of any other
+  mod changed on both one version stays. Two instances nobody has compared are one
+  only when both joined the same server or one is a copy of the other, and then the
+  hub's mods are used.
 - `apply.rs` puts files in place. They are kept by hash in `sync/arriving/` until all
   are there, so a broken connection goes on where it stopped; then a job is written
-  down and done, and found again at the next start if it was cut off.
+  down and done, and found again at the next start if it was cut off. The job goes
+  only when the folders are on the disk too: a power cut can take a rename back, and
+  the old world would then look like a change. The last gigabyte of a disk is never
+  used.
 - `hub.rs` has the list, which a device waits on (`/v1/sync/since/{rev}`, a long
   poll that is also how each knows the other is there), and the turns: who is
   playing, or played and has not handed in what changed.

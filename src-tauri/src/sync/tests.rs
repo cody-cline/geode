@@ -502,6 +502,114 @@ async fn what_was_cut_off_is_finished_before_anybody_has_it() {
     pc.off().await;
 }
 
+/// Somebody makes an instance on the laptop while one of that name is still on its
+/// way from the PC.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_made_here_meanwhile_is_not_the_one_that_comes() {
+    let (a, b) = two("meanwhile");
+    let (pc, laptop) = same(&a, &b).await;
+    pc.make("First").await;
+    laptop.until("first", State::Same).await;
+    // As it is when the PC goes off before any of it has come.
+    pc.off().await;
+    laptop.until("first", State::Away).await;
+    let pc = Computer::on(&a).await;
+    let mut theirs = pc.make("Survival").await;
+    theirs.created_at -= 1000;
+    theirs.save(&pc.paths).await.unwrap();
+    pc.write("survival", "saves/Home/level.dat", "the pc's");
+    laptop.make("Survival").await;
+    laptop.write("survival", "saves/Home/level.dat", "the laptop's");
+
+    for computer in [&pc, &laptop] {
+        until("both have both", || computer.paths.instance("survival-2").join("instance.json").exists()).await;
+        for id in ["survival", "survival-2"] {
+            computer.until(id, State::Same).await;
+        }
+    }
+    assert_eq!(pc.read("survival", "saves/Home/level.dat").unwrap(), "the pc's");
+    assert_eq!(pc.read("survival-2", "saves/Home/level.dat").unwrap(), "the laptop's");
+    assert_eq!(laptop.read("survival", "saves/Home/level.dat").unwrap(), "the laptop's");
+    assert_eq!(laptop.read("survival-2", "saves/Home/level.dat").unwrap(), "the pc's");
+    laptop.off().await;
+    pc.off().await;
+}
+
+/// A name that was deleted once and used again, and then a disk that dies.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delete_is_of_one_instance_and_not_of_its_name() {
+    let (a, b) = two("again");
+    let (pc, laptop) = same(&a, &b).await;
+    let old = pc.make("Survival").await;
+    laptop.until("survival", State::Same).await;
+    pc.delete("survival").await;
+    until("it goes from the laptop", || !laptop.paths.instance("survival").exists()).await;
+    let mut new = pc.make("Survival").await;
+    new.created_at = old.created_at + 5;
+    new.save(&pc.paths).await.unwrap();
+    pc.write("survival", "saves/Home/level.dat", "new");
+    until("the new one comes", || laptop.read("survival", "saves/Home/level.dat").is_some()).await;
+    laptop.until("survival", State::Same).await;
+
+    std::fs::remove_dir_all(pc.paths.instance("survival")).unwrap();
+    until("the PC gets it back", || pc.read("survival", "saves/Home/level.dat").is_some()).await;
+    assert_eq!(laptop.read("survival", "saves/Home/level.dat").unwrap(), "new");
+    laptop.off().await;
+    pc.off().await;
+}
+
+/// The PC has it all, and the laptop goes off before it hears that. Then it is
+/// played on the laptop again, and only there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_that_was_lost_does_not_make_two_worlds() {
+    let (a, b) = two("answer");
+    let (pc, laptop) = same(&a, &b).await;
+    pc.make("Survival").await;
+    pc.write("survival", "saves/Home/level.dat", "1");
+    laptop.until("survival", State::Same).await;
+    let device = b.paths.sync_dir().join("device.json");
+    let was = std::fs::read(&device).unwrap();
+    let key = serde_json::from_slice::<serde_json::Value>(&was).unwrap()["pairs"][0]["key"].clone();
+    let base = b.paths.sync_base(key.as_str().unwrap());
+    let agreed = std::fs::read(&base).unwrap();
+
+    laptop.write("survival", "saves/Home/level.dat", "2");
+    until("the PC has it", || pc.read("survival", "saves/Home/level.dat").unwrap() == "2").await;
+    laptop.until("survival", State::Same).await;
+    laptop.off().await;
+    // As it was before the answer: what it expected, and nothing of what came of it.
+    std::fs::rename(&base, b.paths.sync_base(&format!("{}.next", key.as_str().unwrap()))).unwrap();
+    std::fs::write(&base, agreed).unwrap();
+    std::fs::write(&device, was).unwrap();
+    std::fs::write(b.paths.game_dir("survival").join("saves/Home/level.dat"), "played again").unwrap();
+
+    let laptop = Computer::on(&b).await;
+    until("the PC has that too", || pc.read("survival", "saves/Home/level.dat").unwrap() == "played again").await;
+    laptop.until("survival", State::Same).await;
+    assert!(!laptop.was_told("was played on both computers"));
+    assert_eq!(std::fs::read_dir(pc.paths.instance_saves("survival")).unwrap().count(), 1);
+    laptop.off().await;
+    pc.off().await;
+}
+
+/// Geode has only just started when somebody presses Play.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn play_asks_the_pc_even_right_after_a_start() {
+    let (a, b) = two("at-once");
+    let (pc, laptop) = same(&a, &b).await;
+    pc.make("Survival").await;
+    pc.write("survival", "saves/Home/level.dat", "1");
+    laptop.until("survival", State::Same).await;
+    laptop.off().await;
+    pc.write("survival", "saves/Home/level.dat", "newer");
+    let laptop = Computer::on(&b).await;
+    laptop.play("survival", false).await.unwrap();
+    assert_eq!(laptop.read("survival", "saves/Home/level.dat").unwrap(), "newer");
+    pc.until("survival", State::Playing).await;
+    laptop.off().await;
+    pc.off().await;
+}
+
 /// Taken off the list, a device knows nothing more and nobody waits for it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_device_that_was_removed_is_waited_for_no_longer() {

@@ -48,8 +48,6 @@ pub struct List {
     /// Which set of instances this is. Another one is a Geode that was set up
     /// anew, and what was agreed on with the last says nothing about it.
     pub store: String,
-    /// The Geode there. Two that differ may not mean the same by what they keep.
-    pub version: String,
     /// By its clock, in milliseconds since 1970.
     pub now: i64,
     pub windows: bool,
@@ -119,6 +117,12 @@ pub struct Turn {
     /// already, and all that is left is to know that.
     #[serde(default)]
     pub begun: bool,
+}
+
+/// Whether trying again may be all it takes. What a disk says no to, it says no to
+/// again.
+pub fn may_pass(e: &Error) -> bool {
+    !matches!(e, Error::Io(_))
 }
 
 /// What is wanted, or what is coming, in the order it is sent.

@@ -37,9 +37,9 @@ export async function launchInstance(instance: Instance, offline = false, anyway
       });
     }
   } catch (e) {
-    // A launch waits for what the other computer has, which can go away in the
-    // middle of it.
-    if (!anyway && olderCopyAsked(instance, offline)) {
+    // A launch gets what the other computer has first, which can go away in the
+    // middle of it, or not fit here. What is here can still be played.
+    if (!anyway && olderCopyAsked(instance, offline, true)) {
       await refreshInstances();
       return;
     }
@@ -59,9 +59,10 @@ export async function launchInstance(instance: Instance, offline = false, anyway
 }
 
 /** Raise the dialog if another computer has newer changes, and say whether it did. */
-function olderCopyAsked(instance: Instance, offline: boolean): boolean {
+function olderCopyAsked(instance: Instance, offline: boolean, tried = false): boolean {
   const sync = useStore.getState().sync.instances[instance.id];
-  if (!isBehind(sync)) return false;
+  const failed = tried && sync?.state === "failed";
+  if (!sync || (!failed && !isBehind(sync))) return false;
   useStore.getState().askOlderCopy({ instance, offline, sync });
   return true;
 }

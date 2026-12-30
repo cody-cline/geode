@@ -478,6 +478,41 @@ pub fn set_aside_beside(run: &Path) -> PathBuf {
     run.with_file_name("held-back")
 }
 
+/// How much more the disk that holds `dir` takes, or nothing where it does not
+/// say.
+pub fn free_space(dir: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+        // SAFETY: plain numbers, for which nothing at all is a value.
+        let mut disk: libc::statvfs = unsafe { std::mem::zeroed() };
+        // SAFETY: a NUL-terminated path, and room for the answer.
+        if unsafe { libc::statvfs(name.as_ptr(), &mut disk) } != 0 {
+            return None;
+        }
+        // Each is another kind of number on another system.
+        #[allow(clippy::unnecessary_cast)]
+        Some(disk.f_bavail as u64 * disk.f_frsize as u64)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let name: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+        let mut free = 0u64;
+        // SAFETY: a NUL-terminated path, and room for the one answer asked for.
+        let said = unsafe {
+            windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+                name.as_ptr(),
+                &mut free,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        (said != 0).then_some(free)
+    }
+}
+
 /// How a file on disk goes into a zip Geode writes.
 ///
 /// An entry that will pass 4 GiB has to say so before its first byte, or the

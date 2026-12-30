@@ -1084,7 +1084,7 @@ fn unpack<R: Read>(input: R, mode: Mode, dest: &Path) -> Result<Landed> {
 /// plainly rather than papering over, like everything else about the two
 /// platforms nobody here has run.
 #[cfg(unix)]
-fn sync_dir(dir: &Path) -> Result<()> {
+pub(crate) fn sync_dir(dir: &Path) -> Result<()> {
     std::fs::File::open(dir)
         .and_then(|dir| dir.sync_all())
         .ctx(format!("saving {}", dir.display()))?;
@@ -1092,7 +1092,7 @@ fn sync_dir(dir: &Path) -> Result<()> {
 }
 
 #[cfg(not(unix))]
-fn sync_dir(_dir: &Path) -> Result<()> {
+pub(crate) fn sync_dir(_dir: &Path) -> Result<()> {
     Ok(())
 }
 

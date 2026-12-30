@@ -35,7 +35,11 @@ export default function OlderCopyModal({
   return (
     <Modal
       title={
-        onTheWay ? `${sync.with} has newer changes` : `The changes from ${sync.with} are here`
+        sync.state === "failed"
+          ? `Could not get the newest copy from ${sync.with}`
+          : onTheWay
+            ? `${sync.with} has newer changes`
+            : `The changes from ${sync.with} are here`
       }
       subtitle={instance.name}
       onClose={onClose}

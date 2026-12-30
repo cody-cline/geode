@@ -7,7 +7,7 @@
 //! that when Geode starts again and finishes it, before anybody can play what
 //! would be half of one world and half of another.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
@@ -19,6 +19,7 @@ use super::plan::Change;
 use crate::error::{Context, Error, Result};
 use crate::instance::Instance;
 use crate::paths::Paths;
+use crate::server::transfer::sync_dir;
 
 /// What is being done to an instance, while it is.
 const JOB: &str = "job.json";
@@ -127,8 +128,36 @@ pub fn missing(paths: &Paths, id: &str, index: &Index, change: &Change) -> BTree
         .collect()
 }
 
+/// How much a disk is left with whatever arrives, since a game on it has to be
+/// able to save.
+const LEFT_FREE: u64 = 1024 * 1024 * 1024;
+
+/// Whether so much more fits on this computer, which is called `us`.
+pub fn room_for(paths: &Paths, bytes: u64, us: &str) -> Result<()> {
+    let free = crate::paths::free_space(&paths.root).unwrap_or(u64::MAX);
+    if bytes.saturating_add(LEFT_FREE) <= free {
+        return Ok(());
+    }
+    let gb = |bytes: u64| format!("{:.1} GB", bytes as f64 / 1e9);
+    Err(Error::msg(format!(
+        "{us} has no room for this. It needs {} and has {} free, and Geode leaves the last {} alone.",
+        gb(bytes),
+        gb(free),
+        gb(LEFT_FREE)
+    )))
+}
+
+/// Whether something is in the folder of an instance `id`.
+pub fn is_taken(paths: &Paths, id: &str) -> bool {
+    match std::fs::read_dir(paths.instance(id)) {
+        Ok(mut entries) => entries.next().is_some(),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
 /// Make the instance `id`, which is as `index` says, what `change` makes of it.
-/// One that is not there yet is made. Whoever calls this holds the instance.
+/// One that is not there yet is made, and somebody else's of that name is left
+/// alone. Whoever calls this holds the instance.
 pub async fn apply(paths: &Paths, id: &str, index: &Index, change: Change) -> Result<()> {
     crate::instance::one_name(id)?;
     if let Some(path) = change.put.keys().chain(&change.delete).find(|path| !may_travel(path)) {
@@ -138,6 +167,7 @@ pub async fn apply(paths: &Paths, id: &str, index: &Index, change: Change) -> Re
         return Err(Error::msg(format!("'{}' is not a hash", entry.hash)));
     }
     let own = crate::instance::load(paths, id).await.ok();
+    let new = index.record.is_empty();
     let record = change.record.as_ref().unwrap_or(&index.record);
     let job = Job {
         instance: instance_of(record, id, own.as_ref())?,
@@ -155,7 +185,14 @@ pub async fn apply(paths: &Paths, id: &str, index: &Index, change: Change) -> Re
             let mut file = std::fs::File::create(&part)?;
             file.write_all(&serde_json::to_vec(&job)?)?;
             file.sync_all()?;
-            Ok::<_, Error>(std::fs::rename(&part, arrived.file(JOB))?)
+            drop(file);
+            let root = home.instance(&id);
+            // Made by whoever is first, which may be somebody at the screen.
+            if new && std::fs::create_dir(&root).is_err() && is_taken(&home, &id) {
+                return Err(Error::msg(format!("there is another instance in the folder '{id}'")));
+            }
+            std::fs::rename(&part, arrived.file(JOB))?;
+            sync_dir(&arrived.dir)
         }
     };
     blocking(ready).await?;
@@ -190,6 +227,10 @@ pub async fn finish(paths: &Paths, id: &str) -> Result<bool> {
         .await
         .ctx("putting what came from the other computer in place")?;
     instance.save(&paths).await?;
+    // A power cut takes back what the disk was only told of. Then the old world
+    // would be here again, and look like something new.
+    sync_dir(&paths.instance(&id))?;
+    sync_dir(&paths.instances())?;
     // Last, and what is left in there is of no more use.
     tokio::fs::remove_file(arrived.file(JOB)).await?;
     let _ = tokio::fs::remove_dir_all(&arrived.dir).await;
@@ -221,11 +262,17 @@ pub fn all_unfinished(paths: &Paths) -> Vec<String> {
 /// Each step can be done again, and does nothing the second time.
 fn put_in_place(root: &Path, arrived: &Arrived, change: &Change, aside: &str) -> Result<()> {
     let old = root.join("replaced");
+    let mut folders = BTreeSet::from([root.to_path_buf()]);
     let put_aside = |path: &str| -> Result<()> {
-        let to = old.join(aside).join(path);
+        let (from, to) = (root.join(path), old.join(aside).join(path));
         // One that is there is the old one, and what is in its place is not.
-        if change.keep.contains(path) && !to.exists() && root.join(path).is_file() {
-            move_to(&root.join(path), &to)?;
+        if change.keep.contains(path) && !to.exists() && from.is_file() {
+            // Copied, because of one that is partly this computer's own that part
+            // stays.
+            match is_partly_own(path) {
+                true => write_to(&to, &mut std::fs::File::open(&from)?, None)?,
+                false => move_to(&from, &to)?,
+            }
         }
         Ok(())
     };
@@ -233,12 +280,14 @@ fn put_in_place(root: &Path, arrived: &Arrived, change: &Change, aside: &str) ->
     // First, because what comes may be a folder where one of these is a file.
     for path in &change.delete {
         put_aside(path)?;
-        match std::fs::remove_file(root.join(path)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(Error::from(e)).ctx(format!("removing {path}"));
-            }
-            _ => clear_empty(root, path),
+        let gone = root.join(path);
+        // Not there, or a folder by now: this was done before.
+        if gone.is_file() {
+            may_be_written(&gone);
+            std::fs::remove_file(&gone).ctx(format!("removing {path}"))?;
         }
+        clear_empty(root, path);
+        folders.extend(folders_of(root, path));
     }
     let mut uses: HashMap<&str, usize> = HashMap::new();
     for entry in change.put.values() {
@@ -262,9 +311,33 @@ fn put_in_place(root: &Path, arrived: &Arrived, change: &Change, aside: &str) ->
             dated(&from, entry.at);
             move_to(&from, &to)?;
         }
+        folders.extend(folders_of(root, path));
+    }
+    for folder in folders.iter().filter(|folder| folder.is_dir()) {
+        sync_dir(folder)?;
     }
     forget_old(&old);
     Ok(())
+}
+
+/// The folders `path` is in, up to the instance's own.
+fn folders_of<'a>(root: &'a Path, path: &'a str) -> impl Iterator<Item = PathBuf> + 'a {
+    Path::new(path).ancestors().skip(1).map(|folder| root.join(folder))
+}
+
+/// Windows neither replaces nor removes a file that is only to be read.
+fn may_be_written(file: &Path) {
+    #[cfg(windows)]
+    if let Ok(meta) = std::fs::metadata(file) {
+        let mut may = meta.permissions();
+        if may.readonly() {
+            #[allow(clippy::permissions_set_readonly_false)]
+            may.set_readonly(false);
+            let _ = std::fs::set_permissions(file, may);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = file;
 }
 
 /// The time the other computer wrote it, for a list that goes by it. Nothing is
@@ -308,6 +381,11 @@ fn move_to(from: &Path, to: &Path) -> Result<()> {
 /// does for a moment to each new one.
 fn rename(from: &Path, to: &Path) -> Result<()> {
     let mut tries = if cfg!(windows) { 20 } else { 1 };
+    if to.is_dir() {
+        // Empty by now, if it is what the file is there instead of.
+        let _ = std::fs::remove_dir(to);
+    }
+    may_be_written(to);
     loop {
         match std::fs::rename(from, to) {
             Err(e) if tries > 1 && e.kind() == std::io::ErrorKind::PermissionDenied => {
@@ -542,6 +620,70 @@ mod tests {
                 std::fs::copy(entry.path(), to).unwrap();
             }
         }
+    }
+
+    /// One was a file and is a folder now, and the other the other way round. Cut
+    /// off after that and done again, it comes to the same.
+    #[tokio::test]
+    async fn a_file_can_become_a_folder_and_a_folder_a_file() {
+        let two = Two::new("sync-swap").await;
+        let (pc, laptop) = (&two.0.paths, &two.1.paths);
+        write(pc, ".minecraft/a", "file");
+        write(pc, ".minecraft/b/x", "folder");
+        two.copy(&Base::default()).await;
+        let was = read(pc, "survival").await.unwrap();
+        let base = Base {
+            files: was.files.iter().map(|(path, entry)| (path.clone(), entry.hash.clone())).collect(),
+            record: was.record,
+        };
+        std::fs::remove_file(pc.game_dir("survival").join("a")).unwrap();
+        std::fs::remove_dir_all(pc.game_dir("survival").join("b")).unwrap();
+        write(pc, ".minecraft/a/x", "folder now");
+        write(pc, ".minecraft/b", "file now");
+        let change = two.copy(&base).await;
+        let arrived = Arrived::of(laptop, "survival");
+        put_in_place(&laptop.instance("survival"), &arrived, &change, "then").unwrap();
+        assert_eq!(text(laptop, ".minecraft/a/x"), "folder now");
+        assert_eq!(text(laptop, ".minecraft/b"), "file now");
+    }
+
+    /// The older version of it is put aside, and the screen stays as it was.
+    #[tokio::test]
+    async fn keybinds_changed_on_both_leave_the_graphics_alone() {
+        let two = Two::new("sync-options").await;
+        let (pc, laptop) = (&two.0.paths, &two.1.paths);
+        write(pc, ".minecraft/options.txt", "renderDistance:32\nkey_key.jump:key.keyboard.a\n");
+        two.copy(&Base::default()).await;
+        let was = read(pc, "survival").await.unwrap();
+        let base = Base {
+            files: was.files.iter().map(|(path, entry)| (path.clone(), entry.hash.clone())).collect(),
+            record: was.record,
+        };
+        write(laptop, ".minecraft/options.txt", "renderDistance:8\nkey_key.jump:key.keyboard.b\n");
+        std::thread::sleep(Duration::from_millis(20));
+        write(pc, ".minecraft/options.txt", "renderDistance:32\nkey_key.jump:key.keyboard.c\n");
+        assert_eq!(two.copy(&base).await.keep.len(), 1);
+        assert_eq!(text(laptop, ".minecraft/options.txt"), "renderDistance:8\nkey_key.jump:key.keyboard.c\n");
+    }
+
+    /// Nor is a folder somebody else's instance is in by now.
+    #[tokio::test]
+    async fn an_instance_never_arrives_on_top_of_another() {
+        let two = Two::new("sync-on-top").await;
+        let (pc, laptop) = (&two.0.paths, &two.1.paths);
+        write(pc, ".minecraft/a", "theirs");
+        let there = read(pc, "survival").await.unwrap();
+        let plan = plan(&Index::default(), &there, Known::Since(&Base::default()), 0, false);
+        two.bring(&Index::default(), &plan.here);
+        write(laptop, ".minecraft/a", "mine");
+        let refused = apply(laptop, "survival", &Index::default(), plan.here).await;
+        assert!(refused.unwrap_err().to_string().contains("another instance"));
+        assert_eq!(text(laptop, ".minecraft/a"), "mine");
+        assert!(!unfinished(laptop, "survival"));
+
+        assert!(room_for(laptop, 1, "Laptop").is_ok());
+        let no = room_for(laptop, 1 << 60, "Laptop").unwrap_err().to_string();
+        assert!(no.starts_with("Laptop has no room for this. It needs 1152921504.6 GB"), "{no}");
     }
 
     /// A world renamed on one computer is not sent again: it is all there.

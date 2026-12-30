@@ -130,8 +130,7 @@ impl Hub {
         if now == *lock(&self.kept) && file(&self.paths).exists() {
             return Ok(());
         }
-        tokio::fs::create_dir_all(self.paths.sync_dir()).await?;
-        crate::server::write_atomic(&file(&self.paths), &serde_json::to_vec_pretty(&now)?).await?;
+        super::write(&file(&self.paths), &now).await?;
         *lock(&self.kept) = now;
         Ok(())
     }
@@ -206,6 +205,19 @@ impl Hub {
                 playing,
             });
         }
+        // Somebody made another of a name that was deleted once. A delete holds the
+        // instance from before it is noted until it is gone.
+        let again = |id: &String| {
+            now.iter().any(|listed| listed.id == *id)
+                && !app.games.is_held(id)
+                && app.paths.instance(id).join("instance.json").exists()
+        };
+        if lock(&self.kept).deleted.iter().any(again) {
+            let noted = self.keep(|kept| kept.deleted.retain(|id| !again(id))).await;
+            if let Err(e) = noted {
+                crate::ownlog::failed(Some("instance sync"), &e.to_string());
+            }
+        }
         let new = {
             let mut listed = lock(&self.listed);
             let new = listed.as_ref() != Some(&now);
@@ -238,7 +250,6 @@ impl Hub {
         List {
             rev,
             store: kept.store,
-            version: env!("CARGO_PKG_VERSION").into(),
             now: Utc::now().timestamp_millis(),
             windows: super::device::CAPITALS_ARE_THE_SAME,
             instances,
@@ -277,7 +288,10 @@ impl Hub {
     pub async fn missing(&self, id: &str, change: Change) -> Result<Files> {
         crate::instance::one_name(id)?;
         let index = index::read(&self.paths, id).await.unwrap_or_default();
-        Ok(apply::missing(&self.paths, id, &index, &change).into_iter().collect())
+        let missing = apply::missing(&self.paths, id, &index, &change);
+        let bytes = missing.values().map(|entry| entry.size).sum();
+        apply::room_for(&self.paths, bytes, &crate::daemon::api::our_name())?;
+        Ok(missing.into_iter().collect())
     }
 
     /// Make an instance what a device worked out it should be.
@@ -293,7 +307,7 @@ impl Hub {
             .ok_or_else(|| No::Later("this instance is in use".into()))?;
         let new = asked.from.is_none();
         let before = if new {
-            if self.paths.instance(id).exists() {
+            if apply::is_taken(&self.paths, id) {
                 return Err(changed_meanwhile());
             }
             Index::default()
@@ -408,7 +422,7 @@ impl Hub {
             if self.is_there(&turn.device) {
                 return Err(Error::msg(format!(
                     "{name} is still playing this, or still copying what changed. Quit it there \
-                     first."
+                     first. If that does not help, close Geode there."
                 )));
             }
             if !anyway {

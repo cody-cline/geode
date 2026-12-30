@@ -405,7 +405,7 @@ impl SyncService {
     /// Before an instance is deleted, because that goes for both computers.
     pub async fn before_delete(&self, id: &str) -> Result<()> {
         let Some(Running { app, hub, device }) = self.running.get() else { return Ok(()) };
-        device.before_delete(id).await?;
+        device.before_delete(app, id).await?;
         if !hub::allowed(app.manage.door().await?).is_empty() {
             hub.before_delete(id).await?;
         }
@@ -435,6 +435,16 @@ fn one_only(name: &str) -> Error {
     Error::msg(format!(
         "This computer already has the same instances as {name}. Turn that off first."
     ))
+}
+
+/// Write something down so that it is there after a power cut.
+async fn write<T: Serialize>(file: &std::path::Path, what: &T) -> Result<()> {
+    let folder = file.parent().unwrap_or(file).to_path_buf();
+    tokio::fs::create_dir_all(&folder).await?;
+    crate::server::write_atomic(file, &serde_json::to_vec(what)?).await?;
+    tokio::task::spawn_blocking(move || crate::server::transfer::sync_dir(&folder))
+        .await
+        .map_err(|e| Error::msg(format!("saving {} failed: {e}", file.display())))?
 }
 
 /// What was written down under a name, or as nothing was yet. One that cannot be

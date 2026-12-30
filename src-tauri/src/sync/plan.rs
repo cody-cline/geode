@@ -11,7 +11,8 @@
 //! * **A change beats a delete**, so what somebody did last week on one computer
 //!   does not go because they tidied up on the other.
 //! * **Of any other file changed on both, the newer one stays**, and the older
-//!   one is put aside rather than written over ([`Change::keep`]).
+//!   one is put aside rather than written over ([`Change::keep`]). What a server or
+//!   a modpack put together goes as one, and of one mod there is one version.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -26,6 +27,15 @@ pub struct Base {
     pub record: Record,
     /// Each file, by the hash both had of it.
     pub files: BTreeMap<String, String>,
+}
+
+impl Base {
+    /// Whether an instance is just this.
+    pub fn is(&self, index: &Index) -> bool {
+        let files = index.files.iter().map(|(path, entry)| (path.as_str(), entry.hash.as_str()));
+        files.eq(self.files.iter().map(|(path, hash)| (path.as_str(), hash.as_str())))
+            && self.record == index.record
+    }
 }
 
 /// What one computer has to do.
@@ -110,6 +120,11 @@ pub fn plan(here: &Index, there: &Index, known: Known, ahead: i64, windows: bool
         .map(String::as_str)
         .collect();
     let alone = left_alone(&paths, here, there, windows);
+    let newer_here = here.record_at + ahead > there.record_at;
+    let mods = match known {
+        Known::Since(base) => Mods::of(here, there, base, newer_here),
+        Known::Apart => Mods::Each(BTreeMap::new()),
+    };
 
     let mut plan = Plan::default();
     let mut worlds: BTreeMap<&str, Vec<Three>> = BTreeMap::new();
@@ -126,6 +141,8 @@ pub fn plan(here: &Index, there: &Index, known: Known, ahead: i64, windows: bool
             }
         } else if let Some(world) = world_of(path) {
             worlds.entry(world).or_default().push(three);
+        } else if let Some(theirs) = mods.says(path) {
+            plan.one_of(three, theirs);
         } else {
             plan.file(three, known, ahead);
         }
@@ -135,10 +152,7 @@ pub fn plan(here: &Index, there: &Index, known: Known, ahead: i64, windows: bool
     }
 
     let record = match known {
-        Known::Since(base) => {
-            let newer_here = here.record_at + ahead > there.record_at;
-            record(&here.record, &there.record, &base.record, newer_here)
-        }
+        Known::Since(base) => record(&here.record, &there.record, &base.record, newer_here, &mods),
         Known::Apart => {
             let mut record = there.record.clone();
             for total in ["playSeconds", "lastPlayed"] {
@@ -152,6 +166,79 @@ pub fn plan(here: &Index, there: &Index, known: Known, ahead: i64, windows: bool
     plan.there.record = (record != there.record).then(|| record.clone());
     plan.next.record = record;
     plan
+}
+
+/// What becomes of the mods when they were changed on both.
+enum Mods {
+    /// They came from a server or a modpack, which are one set each time. Whether
+    /// it is the other computer's that stays.
+    OneSet { theirs: bool },
+    /// Everybody adds their own. Then only two versions of one mod cannot both
+    /// stay: these files go, by path, and whether it is this computer that has
+    /// each.
+    Each(BTreeMap<String, bool>),
+}
+
+/// The fields of `instance.json` that say nothing about its mods.
+const WORDS: [&str; 7] =
+    ["name", "notes", "group", "icon", "banner", "playSeconds", "lastPlayed"];
+
+impl Mods {
+    fn of(here: &Index, there: &Index, base: &Base, newer_here: bool) -> Self {
+        let mods = |index: &Index| -> BTreeMap<String, String> {
+            let all = index.files.iter().filter(|(path, _)| path.starts_with(MODS));
+            all.map(|(path, entry)| (path.clone(), entry.hash.clone())).collect()
+        };
+        let was: BTreeMap<String, String> =
+            base.files.clone().into_iter().filter(|(path, _)| path.starts_with(MODS)).collect();
+        let (h, t) = (mods(here), mods(there));
+        let set = |record: &Record| {
+            ["joined", "pack"].iter().any(|field| record.get(*field).is_some_and(|from| !from.is_null()))
+        };
+        if h != t && h != was && t != was && (set(&here.record) || set(&there.record)) {
+            return Self::OneSet { theirs: !newer_here };
+        }
+
+        let items = |record: &Record| -> Vec<Value> {
+            let items = record.get("content").and_then(Value::as_array).cloned().unwrap_or_default();
+            items.into_iter().filter(|item| item["kind"] == "mod").collect()
+        };
+        let known = items(&base.record);
+        let new = |record: &Record| -> Vec<Value> {
+            let mut items = items(record);
+            items.retain(|item| !known.iter().any(|known| known["fileName"] == item["fileName"]));
+            items
+        };
+        let (ours, theirs) = (new(&here.record), new(&there.record));
+        let mut go = BTreeMap::new();
+        for our in &ours {
+            for their in &theirs {
+                // One that came from nowhere has no number of its own.
+                let one = our["projectId"].as_str().is_some_and(|id| !id.is_empty())
+                    && our["projectId"] == their["projectId"]
+                    && our["provider"] == their["provider"];
+                if one && our["fileName"] != their["fileName"] {
+                    let older = if newer_here { their } else { our };
+                    if let Some(name) = older["fileName"].as_str() {
+                        go.insert(format!("{MODS}{name}"), !newer_here);
+                        // As one is called that somebody turned off.
+                        go.insert(format!("{MODS}{name}.disabled"), !newer_here);
+                    }
+                }
+            }
+        }
+        Self::Each(go)
+    }
+
+    /// Whose this file is to be, where that is not decided file by file: the other
+    /// computer's, or ours.
+    fn says(&self, path: &str) -> Option<bool> {
+        match self {
+            Self::OneSet { theirs } => path.starts_with(MODS).then_some(*theirs),
+            // Gone, which is what the one that has it not says.
+            Self::Each(go) => go.get(path).copied(),
+        }
+    }
 }
 
 /// One file, as it is here, there and was on both.
@@ -193,6 +280,17 @@ impl Plan {
         if let Some(entry) = entry {
             self.next.files.insert(three.path.to_string(), entry.hash.clone());
         }
+    }
+
+    /// One of the two goes for both, whatever the other changed.
+    fn one_of(&mut self, three: Three, theirs: bool) {
+        let path = three.path.to_string();
+        if theirs && three.changed_here() && three.here.is_some() && !three.same() {
+            self.here.keep.insert(path);
+        } else if !theirs && three.changed_there() && three.there.is_some() && !three.same() {
+            self.there.keep.insert(path);
+        }
+        self.settle(three, if theirs { three.there } else { three.here });
     }
 
     fn file(&mut self, three: Three, known: Known, ahead: i64) {
@@ -286,13 +384,17 @@ fn number(record: &Record, field: &str) -> Option<i64> {
 }
 
 /// `instance.json` on both, field by field, each as a file is. Playing on both
-/// adds up, and the list of what is installed is looked at one by one.
-fn record(here: &Record, there: &Record, base: &Record, newer_here: bool) -> Record {
+/// adds up, and the list of what is installed is looked at one by one, unless the
+/// mods are of one of the two: then so is what they are for.
+fn record(here: &Record, there: &Record, base: &Record, newer_here: bool, mods: &Mods) -> Record {
     let fields: BTreeSet<&String> = here.keys().chain(there.keys()).chain(base.keys()).collect();
     let mut both = Record::new();
     for field in fields {
         let (h, t, b) = (here.get(field), there.get(field), base.get(field));
         let value = match field.as_str() {
+            of_the_set if matches!(mods, Mods::OneSet { .. }) && !WORDS.contains(&of_the_set) => {
+                if matches!(mods, Mods::OneSet { theirs: true }) { t.cloned() } else { h.cloned() }
+            }
             _ if h == t || t == b => h.cloned(),
             _ if h == b => t.cloned(),
             "playSeconds" => {
@@ -300,7 +402,7 @@ fn record(here: &Record, there: &Record, base: &Record, newer_here: bool) -> Rec
                 Some((b + (h - b).max(0) + (t - b).max(0)).into())
             }
             "lastPlayed" => number(here, field).max(number(there, field)).map(Value::from),
-            "content" => Some(content([h, t, b], newer_here)),
+            "content" => Some(content([h, t, b], newer_here, mods)),
             _ if newer_here => h.cloned(),
             _ => t.cloned(),
         };
@@ -310,7 +412,7 @@ fn record(here: &Record, there: &Record, base: &Record, newer_here: bool) -> Rec
 }
 
 /// The list of what is installed, on both.
-fn content(lists: [Option<&Value>; 3], newer_here: bool) -> Value {
+fn content(lists: [Option<&Value>; 3], newer_here: bool, mods: &Mods) -> Value {
     let named = |list: Option<&Value>| -> Vec<(String, Value)> {
         let items = list.and_then(Value::as_array).cloned().unwrap_or_default();
         items.into_iter().map(|item| (format!("{}/{}", item["kind"], item["fileName"]), item)).collect()
@@ -329,7 +431,11 @@ fn content(lists: [Option<&Value>; 3], newer_here: bool) -> Value {
             (Some(_), Some(_)) if newer_here => h,
             _ => t.or(h),
         };
-        both.extend(item.cloned());
+        let file = item.and_then(|item| item["fileName"].as_str()).unwrap_or_default();
+        let is_a_mod = item.is_some_and(|item| item["kind"] == "mod");
+        if !is_a_mod || mods.says(&format!("{MODS}{file}")).is_none() {
+            both.extend(item.cloned());
+        }
     }
     Value::Array(both)
 }
@@ -503,6 +609,76 @@ mod tests {
         assert_eq!(plan.next, was);
     }
 
+    fn a_mod(name: &str, project: &str) -> Value {
+        json!({ "kind": "mod", "fileName": name, "provider": "modrinth", "projectId": project })
+    }
+
+    /// Two versions of one mod, and the game does not start.
+    #[test]
+    fn a_mod_updated_on_both_is_there_once() {
+        let with = |files: &str, content: Value, at: i64| {
+            let record = told(json!({ "name": "Survival", "content": content }));
+            Index { record, record_at: at, ..index(files) }
+        };
+        let was = with("mods/x-1.jar=1 mods/y.jar=1", json!([a_mod("x-1.jar", "x"), a_mod("y.jar", "y")]), 0);
+        let was = Base {
+            files: was.files.iter().map(|(path, entry)| (path.clone(), entry.hash.clone())).collect(),
+            record: was.record,
+        };
+        // Each has one of its own besides, and those both stay.
+        let here = with(
+            "mods/x-2.jar=2 mods/y.jar=1 mods/a.jar=1",
+            json!([a_mod("x-2.jar", "x"), a_mod("y.jar", "y"), a_mod("a.jar", "a")]),
+            10,
+        );
+        let there = with(
+            "mods/x-3.jar.disabled=3 mods/y.jar=1 mods/b.jar=1",
+            json!([a_mod("x-3.jar", "x"), a_mod("y.jar", "y"), a_mod("b.jar", "b")]),
+            20,
+        );
+        let plan = super::plan(&here, &there, Known::Since(&was), 0, false);
+        let (h, t) = (after(&here, &plan.here), after(&there, &plan.there));
+        assert_eq!((&h.files, &h.record), (&t.files, &t.record));
+        let names: Vec<&str> = h.files.keys().map(|path| path.strip_prefix(".minecraft/mods/").unwrap()).collect();
+        assert_eq!(names, ["a.jar", "b.jar", "x-3.jar.disabled", "y.jar"]);
+        assert!(plan.here.keep.contains(".minecraft/mods/x-2.jar"));
+        let listed: Vec<&str> =
+            h.record["content"].as_array().unwrap().iter().map(|item| item["fileName"].as_str().unwrap()).collect();
+        assert_eq!(listed, ["x-3.jar", "y.jar", "b.jar", "a.jar"]);
+    }
+
+    /// The same server's pack, of two different days.
+    #[test]
+    fn a_servers_mods_are_of_one_computer_or_the_other() {
+        let with = |files: &str, version: &str, played: i64, at: i64| {
+            let record = told(json!({
+                "joined": "a link", "mcVersion": version, "joinedRevision": files, "lastPlayed": played,
+            }));
+            Index { record, record_at: at, ..index(files) }
+        };
+        let was = with("mods/a-1.jar=1 mods/z.jar=1 config/c=1", "1.21.1", 1, 0);
+        let was = Base {
+            files: was.files.iter().map(|(path, entry)| (path.clone(), entry.hash.clone())).collect(),
+            record: was.record,
+        };
+        let here = with("mods/a-2.jar=2 mods/z.jar=1 config/c=2 map=1", "1.21.1", 9, 10);
+        let there = with("mods/a-3.jar=3 mods/new.jar=1 config/c=1", "1.21.4", 5, 20);
+        let plan = super::plan(&here, &there, Known::Since(&was), 0, false);
+        let (h, t) = (after(&here, &plan.here), after(&there, &plan.there));
+        assert_eq!((&h.files, &h.record), (&t.files, &t.record));
+        let files: Vec<&str> = h.files.keys().map(|path| path.strip_prefix(".minecraft/").unwrap()).collect();
+        assert_eq!(files, ["config/c", "map", "mods/a-3.jar", "mods/new.jar"]);
+        assert_eq!(h.record["mcVersion"], "1.21.4");
+        assert_eq!(h.record["joinedRevision"], there.record["joinedRevision"]);
+        assert_eq!(h.record["lastPlayed"], 9);
+        assert_eq!(plan.here.keep.iter().collect::<Vec<_>>(), [".minecraft/mods/a-2.jar"]);
+
+        // Changed on one only, it is that one's as ever.
+        let still = with("mods/a-1.jar=1 mods/z.jar=1 config/c=1", "1.21.1", 9, 30);
+        let plan = super::plan(&still, &there, Known::Since(&was), 0, false);
+        assert!(after(&still, &plan.here).files.contains_key(".minecraft/mods/a-3.jar"));
+    }
+
     fn told(record: serde_json::Value) -> Record {
         record.as_object().unwrap().clone()
     }
@@ -522,6 +698,9 @@ mod tests {
             "name": "Survival", "notes": "x", "playSeconds": 130, "lastPlayed": 7,
             "content": [item("a", "1"), item("c", "1"), item("e", "1")],
         }));
+        let record = |here, there, was, newer_here| {
+            super::record(here, there, was, newer_here, &Mods::Each(BTreeMap::new()))
+        };
         let both = record(&here, &there, &was, false);
         assert_eq!(both["name"], "Renamed");
         assert_eq!(both["notes"], "x");
