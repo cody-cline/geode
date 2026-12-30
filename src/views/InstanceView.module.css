@@ -175,6 +175,15 @@
   color: var(--text-faint);
 }
 
+/* How it stands with the other computer it is on. Under the artwork rather
+   than on it, because it is quiet text, and lined up with the name. */
+.standing {
+  padding: 0 22px 12px 102px;
+  font-size: 12.5px;
+  color: var(--text-dim);
+  background: var(--surface);
+}
+
 .headActions {
   display: flex;
   gap: 8px;

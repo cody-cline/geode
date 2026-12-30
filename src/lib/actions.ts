@@ -2,13 +2,14 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 
 import { api, errorMessage } from "./api";
 import { useStore } from "./store";
+import { isBehind } from "./sync";
 import type { Instance, Server } from "./types";
 
 /**
  * Launch an instance, doing the account check up front so the failure is a
  * one-line toast rather than a stack of download progress that dead-ends.
  */
-export async function launchInstance(instance: Instance, offline = false) {
+export async function launchInstance(instance: Instance, offline = false, anyway = false) {
   const { accounts, toast, reportError, refreshInstances } = useStore.getState();
 
   if (accounts.length === 0) {
@@ -20,8 +21,10 @@ export async function launchInstance(instance: Instance, offline = false) {
     return;
   }
 
+  if (!anyway && olderCopyAsked(instance, offline)) return;
+
   try {
-    const result = await api.launchInstance(instance.id, undefined, offline);
+    const result = await api.launchInstance(instance.id, undefined, offline, anyway);
     await refreshInstances();
     toast({ kind: "success", title: `Launching ${instance.name}` });
     // After the launch toast, not instead of it: the game is on its way either
@@ -34,13 +37,19 @@ export async function launchInstance(instance: Instance, offline = false) {
       });
     }
   } catch (e) {
+    // A launch waits for what the other computer has, which can go away in the
+    // middle of it.
+    if (!anyway && olderCopyAsked(instance, offline)) {
+      await refreshInstances();
+      return;
+    }
     // A launch that could not sign in has a way past it: play as this account
     // offline, keeping its own name and UUID. Asked as a dialog rather than
     // taken quietly, and only when there is something to offer — the launch
     // leaves that behind at the step that could not renew the sign-in, so
     // nothing here reads error text to guess what went wrong, and a failure
     // about something else leaves nothing to take.
-    if (!offline && (await offlinePlayOffered(instance, errorMessage(e)))) {
+    if (!offline && (await offlinePlayOffered(instance, errorMessage(e), anyway))) {
       await refreshInstances();
       return;
     }
@@ -49,10 +58,19 @@ export async function launchInstance(instance: Instance, offline = false) {
   }
 }
 
+/** Raise the dialog if another computer has newer changes, and say whether it did. */
+function olderCopyAsked(instance: Instance, offline: boolean): boolean {
+  const sync = useStore.getState().sync.instances[instance.id];
+  if (!isBehind(sync)) return false;
+  useStore.getState().askOlderCopy({ instance, offline, sync });
+  return true;
+}
+
 /** Raise the dialog if this launch left an offer behind, and say whether it did. */
 async function offlinePlayOffered(
   instance: Instance,
   reason: string,
+  anyway: boolean,
 ): Promise<boolean> {
   let username: string | null = null;
   try {
@@ -67,6 +85,7 @@ async function offlinePlayOffered(
     instanceName: instance.name,
     username,
     reason,
+    anyway,
   });
   return true;
 }

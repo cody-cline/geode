@@ -151,6 +151,23 @@ impl Trouble {
     }
 }
 
+/// What [`Computers::send`] says.
+pub(crate) enum Said {
+    Nothing,
+    Bytes(hyper::body::Bytes),
+    /// Something too big to be held, and so said once.
+    Stream(reqwest::Body),
+}
+
+/// Why [`Computers::send`] came to nothing.
+#[derive(Debug)]
+pub(crate) enum Refused {
+    /// It was not reached, does not know this device, or stopped answering.
+    Away,
+    /// It answered, with this status and why.
+    Said(u16, String),
+}
+
 impl From<Trouble> for Error {
     fn from(trouble: Trouble) -> Self {
         Error::msg(trouble.said)
@@ -198,7 +215,10 @@ impl Line {
             // an address that is gone. These are what notices.
             .tcp_keepalive(Duration::from_secs(15))
             .tcp_keepalive_interval(Duration::from_secs(5))
-            .tcp_keepalive_retries(3);
+            .tcp_keepalive_retries(3)
+            // Before the computer hangs up on one nobody uses, which a request
+            // that is sent at the same moment would be lost with.
+            .pool_idle_timeout(Duration::from_secs(10));
         #[cfg(any(target_os = "linux", target_os = "android"))]
         let http = http.tcp_user_timeout(Duration::from_secs(20));
         Ok(Self {
@@ -376,6 +396,61 @@ impl Computers {
                  before you try again.",
                 computer.name
             )));
+        }
+    }
+
+    /// Ask a computer something, and have the answer as it comes: see
+    /// [`crate::sync`]. `within` is how long the whole of it may take.
+    pub(crate) async fn send(
+        &self,
+        id: &str,
+        method: &str,
+        path: &str,
+        body: Said,
+        within: Option<Duration>,
+    ) -> Result<reqwest::Response, Refused> {
+        let method = Method::from_bytes(method.as_bytes())
+            .map_err(|_| Refused::Away)?;
+        let path = route(path).map_err(|_| Refused::Away)?;
+        let (computer, line) = self.line(id).await.map_err(|_| Refused::Away)?;
+        let (mut body, mut once_more) = (body, true);
+        loop {
+            let address = self.reach(&computer, &line).await.map_err(|_| Refused::Away)?;
+            let mut request = line.http.request(method.clone(), format!("https://{address}{path}"));
+            if let Some(within) = within {
+                request = request.timeout(within);
+            }
+            // What can be said twice is kept for when it was not heard.
+            let again = match body {
+                Said::Nothing => Some(Said::Nothing),
+                Said::Bytes(bytes) => {
+                    request = request.body(bytes.clone());
+                    Some(Said::Bytes(bytes))
+                }
+                Said::Stream(stream) => {
+                    request = request.body(stream);
+                    None
+                }
+            };
+            let answer = match request.send().await {
+                Ok(answer) if answer.status().is_success() => return Ok(answer),
+                Ok(answer) => answer,
+                Err(e) => {
+                    line.lost(&address).await;
+                    match again.filter(|_| once_more && !e.is_timeout()) {
+                        Some(again) => {
+                            (body, once_more) = (again, false);
+                            continue;
+                        }
+                        None => return Err(Refused::Away),
+                    }
+                }
+            };
+            let status = answer.status().as_u16();
+            return Err(match self.answer(&computer, answer).await {
+                Err(trouble) => Refused::Said(status, trouble.said),
+                Ok(_) => Refused::Said(status, format!("{} answered with nothing.", computer.name)),
+            });
         }
     }
 

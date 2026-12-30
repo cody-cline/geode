@@ -38,8 +38,8 @@ cargo test --lib           # unit tests — offline, fast, the ones that gate a 
 cargo clippy --all-targets # expected to be clean; treat a warning as a failure
 ```
 
-`npm test` runs `node --test src/lib/*.test.mjs` — today that is eighteen
-files, `src/lib/share.test.mjs`, `src/lib/manage.test.mjs`, `src/lib/blocked.test.mjs`,
+`npm test` runs `node --test src/lib/*.test.mjs` — today that is nineteen
+files, `src/lib/share.test.mjs`, `src/lib/sync.test.mjs`, `src/lib/manage.test.mjs`, `src/lib/blocked.test.mjs`,
 `src/lib/pack-update.test.mjs`, `src/lib/update.test.mjs`,
 `src/lib/types.test.mjs`, `src/lib/retarget.test.mjs`,
 `src/lib/ignore-version.test.mjs`, `src/lib/shortcuts.test.mjs`,
@@ -203,7 +203,7 @@ reads Sinytra Connector's real files for exactly this reason. The same trap in
 reverse: a server kind's mod loader is a fact about that software, not a guess
 (Banner is Fabric-based, not NeoForge — `ServerKind::mod_loader`).
 
-**`commands.rs` stays thin: validate, delegate, return.** 185 of the 186
+**`commands.rs` stays thin: validate, delegate, return.** 188 of the 189
 `#[tauri::command]` functions live there (the odd one out is
 `deeplink::take_pending_join`), and logic belongs in the module that owns it so
 the headless path can reach it too. A new command must be added in **two**
@@ -435,6 +435,20 @@ it. A route added to `daemon/api.rs` is a route on this port too. What
 route that could do such a thing has to refuse it as `patch` there does.
 `geoded` has a token and no list, and neither opens the other.
 
+**An instance on two computers is never half of each.** `sync/` keeps instances the
+same between a PC and a laptop that are paired, both ways, when it is on at both
+ends. What makes that safe is order, so keep it: the hub writes down who is about to
+play before that game may start, and forgets it only when everything that changed
+has been handed in (`hub.rs`); the device writes down that the hub has something
+newer as it hears of it (`device.rs`); and files are all checked before a list of
+what to do with them is written, which is finished at the next start if it was cut
+off (`apply.rs`). A world is one thing: changed on both, both are kept. A folder
+that is not there is never a delete. An instance's `overrides` stay where they are,
+because they hold the commands Geode runs and the switch for the sandbox, and the
+switch at the hub is no route's to turn on. `sync/tests.rs` turns two computers off
+in the middle of things, over real TLS: a change here that has no such test has not
+been tried.
+
 **The keys ship, and the fork notice is what makes that legitimate.**
 `DEFAULT_CURSEFORGE_KEY` in `config.rs` and `DEFAULT_CLIENT_ID` in
 `auth/mod.rs` are both committed, the way Prism Launcher and PolyMC commit
@@ -519,6 +533,7 @@ transfers/<id>/         a server arriving from another machine, not yet whole
 share/  host/           two certificates: for sharing packs, and for geoded
 manage/                 a third, and manage.json: the devices that manage this computer
 computers/              this one as such a device: its key, and the computers it manages
+sync/                   instances that are the same on another computer: hub.json or device.json, base/, seen/, arriving/
 libraries/  assets/  natives/<id>/  java/  cache/icons/  logs/
 tools/                  geode-probe.jar, and a portable git for BuildTools
 ```
@@ -544,6 +559,12 @@ devices hold this computer to, so losing it means pairing each of them again.
 the one certificate it may show and every address it has been reached at
 (`manage/client.rs`). Neither file crosses the IPC boundary, only a name and
 whether this device was removed there.
+`sync/` is for two computers with the same instances (`sync/`). `hub.json`, on the
+one that is managed, says who is playing what, and `device.json`, on the other,
+which instance is which on both and what the hub has that is not here. Both are on
+the disk before anything goes by them, because what they are for is a computer
+that went off. `base/` is what both last had of each instance, `arriving/` what is
+on its way and not in place, and `seen/` hashes that only save reading again.
 `transfers/<id>/` is deliberately *not* under `servers/`: `server::list` reads
 every directory there, so a half-arrived server in it would show in the app as
 a real one the moment its `server.json` landed. A folder in `transfers/` is a

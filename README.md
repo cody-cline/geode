@@ -63,6 +63,13 @@ Linux packages: [.deb](https://github.com/cody-cline/geode/releases/latest/downl
 - Or share a server: players open one link and get a matching instance, kept up to date
 - Goes straight from your machine to theirs over TLS, with no middleman
 
+**Two computers**
+
+- Run your PC's servers from your laptop, at home or away: console, players, backups and settings
+- Keep the same instances on both, worlds and all, and go on from the laptop where you left off on the PC
+- Only one plays at a time, and if a computer went off before it was done, the other one says so
+- Straight from one to the other, encrypted, and only for computers you paired
+
 **Plans**
 
 - Collect mods first, pick a version later — Geode works out which loader and version can run all of them

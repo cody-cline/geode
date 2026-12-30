@@ -25,6 +25,7 @@ use crate::share::identity::Identity;
 use crate::share::link::Address;
 use crate::share::portmap::{self, Failure, PortMapper, Reachability, Status};
 use crate::share::service::{Detected, Detection, ShareService};
+use crate::sync::SyncService;
 
 use super::door::{Change, Door, Kind};
 use super::link::PairLink;
@@ -103,7 +104,16 @@ pub struct ManageService {
 struct App {
     state: Shared,
     share: Arc<ShareService>,
+    sync: Arc<SyncService>,
     sink: EventSink,
+}
+
+#[cfg(test)]
+impl ManageService {
+    /// One that listens on this computer alone.
+    pub(crate) fn quietly() -> Self {
+        Self { quiet: true, ..Default::default() }
+    }
 }
 
 #[derive(Default)]
@@ -135,8 +145,14 @@ impl Running {
 
 impl ManageService {
     /// Start keeping it in step, for as long as the app runs. Called once.
-    pub fn begin(self: &Arc<Self>, state: Shared, share: Arc<ShareService>, sink: EventSink) {
-        if self.app.set(App { state, share, sink }).is_err() {
+    pub fn begin(
+        self: &Arc<Self>,
+        state: Shared,
+        share: Arc<ShareService>,
+        sync: Arc<SyncService>,
+        sink: EventSink,
+    ) {
+        if self.app.set(App { state, share, sync, sink }).is_err() {
             return;
         }
         let service = self.clone();
@@ -160,7 +176,7 @@ impl ManageService {
         self.app.get().ok_or_else(|| Error::msg("Geode is still starting. Try again in a moment."))
     }
 
-    async fn door(&self) -> Result<&Arc<Door>> {
+    pub(crate) async fn door(&self) -> Result<&Arc<Door>> {
         let app = self.app()?;
         self.door
             .get_or_try_init(|| async { Door::load(&app.state.paths).await.map(Arc::new) })
@@ -324,6 +340,7 @@ impl ManageService {
             self.console.clone(),
         );
         host.share = Some(app.share.clone());
+        host.sync = Some(app.sync.clone());
         host.unlocked = Some("This is the Geode app, which is in no sandbox.".into());
 
         let socket = match self.quiet {
@@ -458,7 +475,7 @@ mod tests {
         let state = crate::state::AppState::new(scratch.paths.clone(), Default::default());
         let service = Arc::new(ManageService { quiet: true, ..Default::default() });
         let window = Arc::new(Recorder::default());
-        service.begin(Shared::of(&state), state.share.clone(), window.clone());
+        service.begin(Shared::of(&state), state.share.clone(), state.sync.clone(), window.clone());
         (service, window)
     }
 

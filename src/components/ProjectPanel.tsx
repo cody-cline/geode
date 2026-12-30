@@ -22,6 +22,7 @@ import { useFocusTrap } from "../lib/useFocusTrap";
 import { launchInstance } from "../lib/actions";
 import { HELD_SAYS, instanceHeld } from "../lib/held";
 import { useStore } from "../lib/store";
+import { playedElsewhere } from "../lib/sync";
 import {
   compactNumber,
   fileSize,
@@ -117,6 +118,9 @@ export default function ProjectPanel({
   const navigate = useStore((st) => st.navigate);
   const held = useStore((st) =>
     installedInstance ? instanceHeld(st.progress, installedInstance.id) : false,
+  );
+  const playedThere = useStore((st) =>
+    installedInstance ? playedElsewhere(st.sync.instances[installedInstance.id]) : undefined,
   );
 
   // Two reads, two effects. They were one, and a Try again for either would
@@ -338,8 +342,8 @@ export default function ProjectPanel({
               <button
                 className="btn btn-primary"
                 onClick={() => void launchInstance(installedInstance)}
-                disabled={installedInstance.running || held}
-                title={held ? HELD_SAYS : undefined}
+                disabled={installedInstance.running || held || playedThere !== undefined}
+                title={held ? HELD_SAYS : playedThere}
               >
                 <Play size={15} fill="currentColor" />
                 {installedInstance.running ? "Running" : "Play"}

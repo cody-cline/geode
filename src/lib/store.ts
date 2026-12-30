@@ -11,6 +11,7 @@ import type {
   Config,
   ExitEvent,
   Instance,
+  InstanceSync,
   LogEntry,
   Notice,
   ProgressEvent,
@@ -21,6 +22,7 @@ import type {
   ShareListenNotice,
   SharePackFailed,
   ShareStatus,
+  SyncStatus,
   UpdateStatus,
 } from "./types";
 
@@ -112,6 +114,17 @@ export interface OfflinePlayRequest {
   username: string;
   /** Why the sign-in did not work, in Geode's own words. */
   reason: string;
+  /** Whether that launch was of the older copy, which is not asked twice. */
+  anyway: boolean;
+}
+
+/** What the dialog about another computer's newer changes needs. */
+export interface OlderCopyRequest {
+  seq: number;
+  instance: Instance;
+  /** Whether the launch it stands in front of was to play offline. */
+  offline: boolean;
+  sync: InstanceSync;
 }
 
 /** Keep the console bounded — a modded startup can emit tens of thousands of
@@ -332,6 +345,14 @@ interface State {
   offerOfflinePlay: (offer: Omit<OfflinePlayRequest, "seq">) => void;
   closeOfflinePlay: () => void;
 
+  /** The instances that are on two computers, and how far each of them is. */
+  sync: SyncStatus;
+  setSync: (sync: SyncStatus) => void;
+  /** The question before an older copy is played, raised by `launchInstance`. */
+  olderCopy: OlderCopyRequest | null;
+  askOlderCopy: (ask: Omit<OlderCopyRequest, "seq">) => void;
+  closeOlderCopy: () => void;
+
   /** The newer Geode found at start, until somebody has answered about it. */
   update: UpdateStatus | null;
   closeUpdate: () => void;
@@ -344,6 +365,7 @@ let joinSeq = 0;
 let packSeq = 0;
 let addComputerSeq = 0;
 let offlinePlaySeq = 0;
+let olderCopySeq = 0;
 
 /**
  * Whether the one-time setup has run.
@@ -555,6 +577,12 @@ export const useStore = create<State>((set, get) => ({
     set({ offlinePlay: { ...offer, seq: ++offlinePlaySeq } }),
   closeOfflinePlay: () => set({ offlinePlay: null }),
 
+  sync: { role: "off", peers: [], instances: {} },
+  setSync: (sync) => set({ sync }),
+  olderCopy: null,
+  askOlderCopy: (ask) => set({ olderCopy: { ...ask, seq: ++olderCopySeq } }),
+  closeOlderCopy: () => set({ olderCopy: null }),
+
   update: null,
   closeUpdate: () => set({ update: null }),
 
@@ -566,7 +594,16 @@ export const useStore = create<State>((set, get) => ({
     if (started) return;
     started = true;
 
+    // Heard before it is read, because it changes most as Geode starts and the
+    // other computer is found.
+    await listen<SyncStatus>("geode://sync-status", ({ payload }) => get().setSync(payload));
+    await listen<null>("geode://instances-changed", () => void get().refreshInstances());
+
     await Promise.all([
+      api
+        .syncStatus()
+        .then(get().setSync)
+        .catch((e) => get().reportError("Could not read what your computers share", e)),
       get().loadConfig().catch((e) => get().reportError("Could not load settings", e)),
       get().refreshInstances(),
       get().refreshServers(),

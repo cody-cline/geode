@@ -22,6 +22,7 @@ import InstanceIcon from "../components/InstanceIcon";
 import PackLinkBuildModal from "../components/PackLinkBuildModal";
 import ShareMenu from "../components/ShareMenu";
 import StopGameModal from "../components/StopGameModal";
+import SyncChip from "../components/SyncChip";
 import type { ShareItem } from "../components/ShareMenu";
 import Browse from "./Browse";
 import ContentTab from "./instance/ContentTab";
@@ -37,6 +38,7 @@ import { HELD_SAYS, instanceHeld } from "../lib/held";
 import { rovingKey } from "../lib/rovingFocus";
 import { formatDuration, useStore } from "../lib/store";
 import { EXPORT_FORMATS } from "../lib/share";
+import { playedElsewhere, syncSentence } from "../lib/sync";
 import { LOADERS } from "../lib/types";
 import type { ContentKind, PackFormat } from "../lib/types";
 
@@ -82,9 +84,11 @@ export default function InstanceView({
   sub?: string;
 }) {
   const instances = useStore((s) => s.instances);
+  const loaded = useStore((s) => s.instancesLoaded);
   const navigate = useStore((s) => s.navigate);
   const progress = useStore((s) => s.progress[`launch:${id}`]);
   const held = useStore((s) => instanceHeld(s.progress, id));
+  const sync = useStore((s) => s.sync.instances[id]);
   const logs = useStore((s) => s.logs[id]);
   const accounts = useStore((s) => s.accounts);
 
@@ -161,10 +165,11 @@ export default function InstanceView({
 
   const instance = instances.find((i) => i.id === id);
 
-  // The instance can disappear from under us (deleted in another view).
+  // The instance can disappear from under us (deleted in another view, or on
+  // another computer, which can have been the last one there was).
   useEffect(() => {
-    if (instances.length > 0 && !instance) navigate({ view: "library" });
-  }, [instances, instance, navigate]);
+    if (loaded && !instance) navigate({ view: "library" });
+  }, [loaded, instance, navigate]);
 
   if (!instance) {
     return (
@@ -176,6 +181,10 @@ export default function InstanceView({
 
   const loaderLabel = LOADERS.find((l) => l.id === instance.loader)?.label;
   const preparing = Boolean(progress) && !instance.running;
+  const elsewhere = playedElsewhere(sync);
+  // Copying comes and goes with every change, and a line that did would move
+  // the tabs each time. The chip says that one.
+  const standing = sync?.state === "copying" ? null : syncSentence(sync);
 
   if (browsing) {
     return <Browse lockedInstance={instance} onDone={() => setBrowsing(false)} />;
@@ -252,6 +261,7 @@ export default function InstanceView({
                   {pack.name} {pack.version}
                 </span>
               ))}
+            <SyncChip sync={sync} />
           </div>
           {pack?.summary && <p className={styles.packSummary}>{pack.summary}</p>}
           <div className={styles.stats}>
@@ -298,8 +308,8 @@ export default function InstanceView({
             <button
               className="btn btn-primary"
               onClick={() => void launchInstance(instance)}
-              disabled={preparing || held}
-              title={held ? HELD_SAYS : undefined}
+              disabled={preparing || held || elsewhere !== undefined}
+              title={held ? HELD_SAYS : elsewhere}
             >
               {preparing ? (
                 <Loader2 size={14} className="spin" />
@@ -312,6 +322,7 @@ export default function InstanceView({
         </div>
         </header>
       </div>
+      {standing && <p className={styles.standing}>{standing}</p>}
 
       {/* The same tab set the server view carries, and said the same way —
           the two screens are deliberately alike, and until now they were alike

@@ -63,6 +63,7 @@ pub mod lock;
 pub mod serve;
 pub mod settings;
 pub mod shutdown;
+pub mod sync;
 pub mod token;
 
 use std::collections::HashSet;
@@ -79,6 +80,7 @@ use crate::server::run::ServerRegistry;
 use crate::share::identity::Identity;
 use crate::share::service::ShareService;
 use crate::state::AppState;
+use crate::sync::SyncService;
 
 pub use console::Console;
 pub use settings::Settings;
@@ -141,6 +143,8 @@ pub struct Host {
     /// The app's sharing, which has to hear of a server that was deleted.
     /// `geoded` shares nothing.
     pub share: Option<Arc<ShareService>>,
+    /// The app's instances, for a device that has the same. `geoded` has none.
+    pub sync: Option<Arc<SyncService>>,
     /// Why this host has no sandbox of its own, or `None` when it is in one:
     /// see [`lock`].
     pub unlocked: Option<String>,
@@ -218,6 +222,7 @@ impl Host {
             sockets: Arc::new(Semaphore::new(console::MAX_SOCKETS)),
             transfers: Arc::new(Semaphore::new(1)),
             share: None,
+            sync: None,
             unlocked: None,
         }
     }

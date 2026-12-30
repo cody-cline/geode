@@ -1457,6 +1457,65 @@ export interface ExitEvent {
   playedSeconds: number;
 }
 
+/**
+ * Two paired computers with the same instances on both. The one that is managed
+ * is the `hub`, the one paired to it the `device`, and a computer is only ever
+ * one of the two.
+ */
+export type SyncRole = "off" | "hub" | "device";
+
+export interface SyncPeer {
+  /** On the hub the paired device's id, on the device the computer's. */
+  id: string;
+  name: string;
+  /** This end's switch. */
+  on: boolean;
+  /** Both ends are on and talking now. */
+  connected: boolean;
+  /** RFC 3339, the last time both were the same. */
+  lastSynced: string | null;
+  /** A sentence: why nothing is synced although it is on here. */
+  problem: string | null;
+}
+
+/**
+ * - `same`: both have the same files and are connected.
+ * - `copying`: files are on their way, or about to be.
+ * - `waiting`: something here has not reached the other, which cannot be reached.
+ * - `away`: nothing new here, and the other cannot be reached.
+ * - `playing`: it is being played on the other now.
+ * - `behind`: the other has changes that are not here, and cannot be reached.
+ * - `failed`: the last try did not work. It goes on trying.
+ */
+export type SyncState =
+  | "same"
+  | "copying"
+  | "waiting"
+  | "away"
+  | "playing"
+  | "behind"
+  | "failed";
+
+export interface InstanceSync {
+  state: SyncState;
+  /** The other computer's name. */
+  with: string;
+  /**
+   * RFC 3339. `waiting`: when both were last the same. `away`: when the other
+   * was last heard from. `behind`: when its changes were heard of.
+   */
+  since: string | null;
+  /** Why it `failed`. */
+  problem: string | null;
+}
+
+export interface SyncStatus {
+  role: SyncRole;
+  peers: SyncPeer[];
+  /** By instance id. One that is not in here is only on this computer. */
+  instances: Record<string, InstanceSync>;
+}
+
 export interface UpdateCandidate {
   fileName: string;
   name: string;

@@ -20,11 +20,13 @@ import AccountsModal from "../components/AccountsModal";
 import InstanceIcon from "../components/InstanceIcon";
 import NewInstanceModal from "../components/NewInstanceModal";
 import StopGameModal from "../components/StopGameModal";
+import SyncChip from "../components/SyncChip";
 import { launchInstance } from "../lib/actions";
 import { HELD_SAYS, instanceHeld } from "../lib/held";
 import { actionHint } from "../lib/shortcuts";
 import { useActionShortcut } from "../lib/useActionShortcut";
 import { formatDuration, useStore } from "../lib/store";
+import { playedElsewhere, syncChip } from "../lib/sync";
 import { hashHue, relativeTime } from "../lib/format";
 import { LOADERS } from "../lib/types";
 import type { Instance } from "../lib/types";
@@ -363,6 +365,8 @@ function InstanceCard({
 }) {
   const progress = useStore((s) => s.progress[`launch:${instance.id}`]);
   const held = useStore((s) => instanceHeld(s.progress, instance.id));
+  const sync = useStore((s) => s.sync.instances[instance.id]);
+  const elsewhere = playedElsewhere(sync);
   const accounts = useStore((s) => s.accounts);
   const loaderLabel = LOADERS.find((l) => l.id === instance.loader)?.label;
   const preparing = Boolean(progress) && !instance.running;
@@ -458,13 +462,15 @@ function InstanceCard({
             ? "Running"
             : preparing
               ? (progress?.stage ?? "Preparing…")
-              : instance.lastPlayed
-                ? /* "Last played", the same words the instance's own header
-                     uses for the same fact. The card said "Played 3 days ago"
-                     and the header "Last played 3 days ago", which is one
-                     timestamp in two voices on two screens a click apart. */
-                  `Last played ${relativeTime(instance.lastPlayed)}`
-                : "Never played"}
+              : syncChip(sync)
+                ? <SyncChip sync={sync} />
+                : instance.lastPlayed
+                  ? /* "Last played", the same words the instance's own header
+                       uses for the same fact. The card said "Played 3 days ago"
+                       and the header "Last played 3 days ago", which is one
+                       timestamp in two voices on two screens a click apart. */
+                    `Last played ${relativeTime(instance.lastPlayed)}`
+                  : "Never played"}
         </span>
 
         {instance.running ? (
@@ -486,8 +492,8 @@ function InstanceCard({
           <button
             className="btn btn-sm btn-primary"
             onClick={() => void launchInstance(instance)}
-            disabled={preparing || held}
-            title={held ? HELD_SAYS : undefined}
+            disabled={preparing || held || elsewhere !== undefined}
+            title={held ? HELD_SAYS : elsewhere}
             tabIndex={-1}
             data-launch
           >

@@ -702,6 +702,32 @@ pub async fn copy(
     Ok(read_world(&to, target).await)
 }
 
+/// Give a world another folder and another name, with `whose` it is in both, and
+/// answer with the folder. For one that was played on two computers at once: see
+/// [`crate::sync`], which holds it.
+pub(crate) async fn set_apart(paths: &Paths, id: &str, folder: &str, whose: &str) -> Result<String> {
+    let from = resolve(paths, id, folder)?;
+    let whose: String = whose.chars().filter(|c| c.is_alphanumeric() || " -_".contains(*c)).collect();
+    let whose = Some(whose.trim()).filter(|whose| !whose.is_empty()).unwrap_or("other");
+    let names = (1..).map(|n| match n {
+        1 => format!("{folder} ({whose})"),
+        n => format!("{folder} ({whose} {n})"),
+    });
+    let saves = paths.instance_saves(id);
+    let to = names.into_iter().find(|name| !saves.join(name).exists()).expect("there is always another");
+    tokio::fs::rename(&from, saves.join(&to)).await.ctx("renaming a world")?;
+    // Its folder tells the two apart already, so a name that cannot be written
+    // stays as it was.
+    let level = saves.join(&to).join(LEVEL_DAT);
+    let was = read_world(&saves.join(&to), to.clone()).await.name;
+    if let Ok(bytes) = tokio::fs::read(&level).await {
+        if let Ok(next) = rewrite_level_name(&bytes, &format!("{was} ({whose})")) {
+            crate::server::write_atomic(&level, &next).await?;
+        }
+    }
+    Ok(to)
+}
+
 // ---------------------------------------------------------------------------
 // Backing up, and putting one back
 // ---------------------------------------------------------------------------

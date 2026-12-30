@@ -72,7 +72,7 @@ a `net::Progress` handle created with an id, and the frontend keys off that id.
 Ids are namespaced by prefix — `install:`, `plan:`, `plan-build:`, `plan-server:`,
 `server:`, `server-content:`, `server-backup:`, `pack:`, `pack-read:`,
 `pack-server:`, `export:`, `import:`, `join:`, `link:`, `java:`, `launch:`,
-`updates:`, the bare `pack-link` and the bare `git` — so grep for `Progress::new` rather than trusting
+`updates:`, `sync:`, the bare `pack-link` and the bare `git` — so grep for `Progress::new` rather than trusting
 this list to stay complete.
 
 - `Progress` emits `ProgressEvent { id, stage, detail, current, total, done,
@@ -82,10 +82,11 @@ this list to stay complete.
 - **Cancellation** rides the same id: `Progress::cancel_flag()` is registered in
   `AppState` (`register_cancel`), the `cancel_task` command flips it, and long
   loops call `check_cancelled()`, which returns `Error::Cancelled`.
-- Thirteen topics are in use: `geode://progress`, `geode://log`, `geode://exit`,
+- Fifteen topics are in use: `geode://progress`, `geode://log`, `geode://exit`,
   `geode://server-log`, `geode://server-started`, `geode://server-exit`,
   `geode://share-status`, `geode://share-listen`, `geode://share-pack-failed`,
-  `geode://notice`, `geode://manage-status`, `geode://computer-console`, and
+  `geode://notice`, `geode://manage-status`, `geode://computer-console`,
+  `geode://sync-status`, `geode://instances-changed`, and
   `geode://join-link`. The last is only a nudge — the
   link itself is parked in `AppState`, because a link that starts the app
   arrives before any webview
@@ -576,6 +577,43 @@ plain API with no Tauri in it, and the commands over it are one line each.
   when the screen reads the recent ones.
 - The window asks each computer for its servers on every change of screen and
   every fifteen seconds, since nothing announces a change on another machine.
+
+### The same instances on both: `sync/`
+
+For somebody who plays on a PC and goes on from a laptop. On when a switch is on at
+both ends, under Settings, Devices. The computer that is managed is the *hub* and
+the one that manages it the *device*; a computer is only ever one of them, and the
+device does all the asking, at `/v1/sync/…` (`daemon/sync.rs`).
+
+- `index.rs` reads an instance into a list of files and hashes, and
+  `instance.json` without `id` and `overrides`. Not in it: `logs/`,
+  `crash-reports/`, `world-backups/`, `home/`. Of `options.txt` only the keybinds
+  and resource packs count, and a graphics mod's own settings only the first time.
+- `plan.rs` compares both with what they had when they were last the same, and is
+  nothing but that comparison, so its tests are lists of files. A world changed on
+  both is reported and not merged. Of another file changed on both the newer stays
+  and the older goes to `instances/<id>/replaced/` for thirty days. A change beats a
+  delete. Two instances nobody has compared are one only when both joined the same
+  server or one is a copy of the other, and then the hub's mods are used.
+- `apply.rs` puts files in place. They are kept by hash in `sync/arriving/` until all
+  are there, so a broken connection goes on where it stopped; then a job is written
+  down and done, and found again at the next start if it was cut off.
+- `hub.rs` has the list, which a device waits on (`/v1/sync/since/{rev}`, a long
+  poll that is also how each knows the other is there), and the turns: who is
+  playing, or played and has not handed in what changed.
+- `device.rs` follows that list, writes down at once what the hub has that is not
+  here, and brings one instance at a time to the same, the hub first. Somebody who
+  presses Play goes before whatever else is being copied.
+- `before_play` in `mod.rs` is what a launch asks. It refuses while the other
+  computer plays, and while that one has something newer and cannot be reached
+  unless the player said to go on (`anyway`).
+
+Both need the same version of Geode, since an older one would drop a field it does
+not know and that would look like a change. Known limits: a computer that was never
+reachable while the other played cannot know about it, and says only when it last
+heard; two on one hub follow the hub and not each other; a file Windows cannot name
+is left alone on both when either is Windows. Tried between two copies on one PC,
+never between two machines.
 
 ## Frontend: `src/`
 

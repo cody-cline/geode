@@ -27,6 +27,18 @@ pub struct GameRegistry {
     /// zipping a world says the game is stopped *then*; the zip goes on for
     /// minutes, and this is what a launch is refused by while it does.
     held: Arc<Mutex<Vec<Held>>>,
+    /// Told whenever a launch or a game begins or ends.
+    changed: Arc<tokio::sync::watch::Sender<()>>,
+}
+
+/// The jobs somebody can cancel, by the id each reports its progress under.
+pub(crate) type Cancels = Arc<Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>>;
+
+/// Of those, whether one installs into the instance `id`:
+/// `install:<instance>:<project>`.
+pub(crate) fn is_adding_content(cancels: &Cancels, id: &str) -> bool {
+    let into = format!("install:{id}:");
+    cancels.lock().is_ok_and(|map| map.keys().any(|job| job.starts_with(&into)))
 }
 
 /// An instance, and which world of it — `None` for the instance whole.
@@ -49,6 +61,7 @@ impl GameRegistry {
         }
         let claim = LaunchClaim {
             launching: self.launching.clone(),
+            changed: self.changed.clone(),
             id: id.to_string(),
         };
         // Both asked with the claim already taken, as whoever takes a hold
@@ -140,12 +153,19 @@ impl GameRegistry {
         if let Ok(mut map) = self.inner.lock() {
             map.insert(instance_id, game);
         }
+        self.changed.send_replace(());
     }
 
     pub fn remove(&self, instance_id: &str) {
         if let Ok(mut map) = self.inner.lock() {
             map.remove(instance_id);
         }
+        self.changed.send_replace(());
+    }
+
+    /// Hears of every launch that ends and every game that begins or ends.
+    pub fn changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.changed.subscribe()
     }
 
     pub fn is_running(&self, instance_id: &str) -> bool {
@@ -199,7 +219,7 @@ pub struct AppState {
     /// Cached so every command does not re-read config.json from disk.
     config: tokio::sync::RwLock<Config>,
     /// Cancellation flags for in-flight installs, keyed by progress id.
-    cancels: Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>,
+    cancels: Cancels,
     /// The offline-play offer a launch's own sign-in failure left behind,
     /// until the window takes it.
     ///
@@ -229,6 +249,9 @@ pub struct AppState {
     /// This computer being managed from the owner's other devices. Idle in
     /// `geoded`, which is managed with its token.
     pub manage: Arc<crate::manage::service::ManageService>,
+    /// The same instances on another of the owner's computers. Idle in `geoded`,
+    /// which has none.
+    pub sync: Arc<crate::sync::SyncService>,
 }
 
 impl AppState {
@@ -245,11 +268,12 @@ impl AppState {
             servers: crate::server::run::ServerRegistry::default(),
             jobs: Default::default(),
             config: tokio::sync::RwLock::new(config),
-            cancels: Mutex::new(HashMap::new()),
+            cancels: Default::default(),
             offline_offer: Mutex::new(None),
             pending_join: Mutex::new(None),
             share: Default::default(),
             manage: Default::default(),
+            sync: Default::default(),
         }
     }
 
@@ -291,12 +315,14 @@ impl AppState {
     }
 
     /// Whether a mod, or anything else that goes in a folder of its own, is
-    /// being installed into the instance `id`: `install:<instance>:<project>`.
+    /// being installed into the instance `id`.
     pub fn is_adding_content(&self, id: &str) -> bool {
-        let into = format!("install:{id}:");
-        self.cancels
-            .lock()
-            .is_ok_and(|map| map.keys().any(|job| job.starts_with(&into)))
+        is_adding_content(&self.cancels, id)
+    }
+
+    /// Those jobs, for what outlives a command.
+    pub(crate) fn cancels(&self) -> Cancels {
+        self.cancels.clone()
     }
 
     /// How many installs are in flight, counted by the cancellation flags they
@@ -363,6 +389,10 @@ impl AppState {
             0 => {}
             1 => what.push("an instance Geode is still copying or changing".to_string()),
             n => what.push(format!("{n} instances Geode is still copying or changing")),
+        }
+        // Said by name, because the other computer is where it will be missed.
+        if let Some(name) = self.sync.copying() {
+            what.push(format!("a copy to or from {name}"));
         }
         match self.installs_in_flight() {
             0 => {}
@@ -434,6 +464,7 @@ struct OfflineOffer {
 #[must_use = "a launch is only claimed for as long as this is kept"]
 pub struct LaunchClaim {
     launching: Arc<Mutex<HashSet<String>>>,
+    changed: Arc<tokio::sync::watch::Sender<()>>,
     id: String,
 }
 
@@ -442,6 +473,7 @@ impl Drop for LaunchClaim {
         if let Ok(mut launching) = self.launching.lock() {
             launching.remove(&self.id);
         }
+        self.changed.send_replace(());
     }
 }
 

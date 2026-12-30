@@ -30,6 +30,7 @@ import { HELD_SAYS, RESTORING_SAYS, instanceHeld, serverRestoring } from "../lib
 import { ROWS, itemsFrom } from "../lib/rowMenu";
 import type { MenuItem } from "../lib/rowMenu";
 import { useStore } from "../lib/store";
+import { playedElsewhere } from "../lib/sync";
 import type { Instance, Server } from "../lib/types";
 import { useBackHandler } from "../lib/useBackHandler";
 
@@ -66,10 +67,11 @@ function openTab(view: "instance" | "server", id: string, tab: string) {
 }
 
 function instanceItems(instance: Instance, ask: (a: Asking) => void): Entry[] {
-  const { accounts, progress, route, navigate } = useStore.getState();
+  const { accounts, progress, route, navigate, sync } = useStore.getState();
   const { id, running } = instance;
   const about = { view: "instance", thing: instance } as const;
   const held = instanceHeld(progress, id);
+  const elsewhere = playedElsewhere(sync.instances[id]);
   const preparing = Boolean(progress[`launch:${id}`]);
   const play: Entry = running
     ? {
@@ -84,8 +86,8 @@ function instanceItems(instance: Instance, ask: (a: Asking) => void): Entry[] {
           label: "Play",
           icon: preparing ? <Loader2 size={14} className="spin" /> : <Play size={14} />,
           run: () => void launchInstance(instance),
-          disabled: preparing || held,
-          note: held ? HELD_SAYS : preparing ? "Preparing" : undefined,
+          disabled: preparing || held || elsewhere !== undefined,
+          note: held ? HELD_SAYS : preparing ? "Preparing" : elsewhere,
         };
   const off = running ? { disabled: true, note: "Stop the game first" } : {};
   const here = route.view === "instance" && route.id === id;

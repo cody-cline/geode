@@ -72,6 +72,7 @@ import type {
   SettingsReview,
   ShareSettings,
   ShareStatus,
+  SyncStatus,
   TransferArrived,
   TransferMeasure,
   TransferMode,
@@ -721,12 +722,16 @@ export const api = {
    * `offline` plays as the account's own name and UUID with no sign-in behind
    * it. Only ever true because the player said so on the dialog
    * `takeOfflinePlayOffer` raises.
+   *
+   * `anyway` plays the copy that is here although another computer has a newer
+   * one, and is refused without it. True for the same reason only.
    */
-  launchInstance: (id: string, accountId?: string, offline = false) =>
+  launchInstance: (id: string, accountId?: string, offline = false, anyway = false) =>
     invoke<{ pid: number; instanceId: string; notices: string[] }>("launch_instance", {
       id,
       accountId: accountId ?? null,
       offline,
+      anyway,
     }),
   prepareInstance: (id: string) => invoke<void>("prepare_instance", { id }),
   stopInstance: (id: string) => invoke<boolean>("stop_instance", { id }),
@@ -891,6 +896,16 @@ export const api = {
   relinkJoinedInstance: (id: string, link: JoinLink) =>
     invoke<Instance>("relink_joined_instance", { id, link }),
   takePendingJoin: () => invoke<string | null>("take_pending_join"),
+
+  // The same instances on two computers. Every change to it also arrives as
+  // `geode://sync-status`.
+  syncStatus: () => invoke<SyncStatus>("sync_status"),
+  /** The switch for a device paired with this computer. */
+  syncAllow: (device: string, on: boolean) =>
+    invoke<SyncStatus>("sync_allow", { device, on }),
+  /** The switch for a computer this one is paired with. */
+  syncWith: (computer: string, on: boolean) =>
+    invoke<SyncStatus>("sync_with", { computer, on }),
 
   /** What to suggest this computer is called in another one's list. */
   deviceName: () => invoke<string>("device_name"),

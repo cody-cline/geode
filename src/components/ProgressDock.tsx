@@ -55,7 +55,9 @@ export default function ProgressDock() {
               <span className={styles.count}>
                 {job.error ? "" : pct !== null ? `${pct}%` : ""}
               </span>
-              {(!job.done || job.error) && (
+              {/* Copying between two computers has none: nobody pressed for it,
+                  and it would only begin again. */}
+              {(job.error || (!job.done && !job.id.startsWith("sync:"))) && (
                 <button
                   className={styles.cancel}
                   title={job.error ? "Dismiss" : "Cancel"}

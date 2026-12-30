@@ -45,6 +45,9 @@
 //! GET    /v1/servers/{id}/transfer/size            how big a transfer would be
 //! GET    /v1/servers/{id}/transfer[?mode=move]     stream the whole server out
 //! POST   /v1/servers/{id}/transfer                 a whole server arrives here
+//!
+//! /v1/sync/…                                       the app's instances: see
+//!                                                  [`super::sync`]
 //! ```
 //!
 //! # Two ways in
@@ -329,6 +332,12 @@ pub(super) async fn respond(
 
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
 
+    // Instances, for a computer that is to have the same. It checks for itself
+    // what it is given, which is neither a server's id nor small.
+    if let ["v1", "sync", rest @ ..] = segments.as_slice() {
+        return super::sync::respond(host, place.shown(), &method, rest, request).await;
+    }
+
     // Whatever stands where a server id goes is re-parsed once, here, so no
     // route below can forget to — the same reason `backup::resolve` is the one
     // place a backup name is checked. Something that could not be an id names
@@ -515,7 +524,7 @@ async fn pair(
 }
 
 /// What this computer calls itself.
-fn our_name() -> String {
+pub(crate) fn our_name() -> String {
     sysinfo::System::host_name().unwrap_or_else(|| "Computer".into())
 }
 
@@ -1265,7 +1274,7 @@ const HEAR_OUT: Duration = Duration::from_secs(10);
 /// read and thrown away for a while: hanging up on somebody still sending can
 /// take the answer along, on Windows above all, and then all they are told is
 /// that this host could not be reached.
-struct Sent(Option<BodyDataStream<Incoming>>);
+pub(super) struct Sent(pub(super) Option<BodyDataStream<Incoming>>);
 
 impl Stream for Sent {
     type Item = hyper::Result<Bytes>;
@@ -1306,7 +1315,7 @@ fn parsed<T: serde::de::DeserializeOwned>(body: &Bytes) -> std::result::Result<T
 /// An operation the host would not do, said in the words `Error` already has
 /// for it — those are written for a person, and the person here holds the
 /// token.
-fn refused(e: crate::error::Error) -> Response<Body> {
+pub(super) fn refused(e: crate::error::Error) -> Response<Body> {
     let why = e.to_string();
     crate::ownlog::failed(None, &why);
     message(StatusCode::BAD_REQUEST, &why)
@@ -1327,11 +1336,11 @@ fn unauthorised() -> Response<Body> {
     message(StatusCode::UNAUTHORIZED, "unauthorised")
 }
 
-fn not_found() -> Response<Body> {
+pub(super) fn not_found() -> Response<Body> {
     message(StatusCode::NOT_FOUND, "not found")
 }
 
-fn too_large() -> Response<Body> {
+pub(super) fn too_large() -> Response<Body> {
     message(StatusCode::PAYLOAD_TOO_LARGE, "that request is too large")
 }
 

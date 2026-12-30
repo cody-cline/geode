@@ -52,6 +52,8 @@ pub mod server;
 pub mod settings;
 pub mod share;
 pub mod state;
+/// The same instances on two of the owner's computers.
+pub mod sync;
 /// Geode in the system tray, and the dialogs before a real exit. App shell,
 /// like `deeplink`: it is allowed to know a window exists.
 #[cfg(feature = "desktop")]
@@ -170,10 +172,11 @@ pub fn run() {
             // every pass.
             let servers = state.servers.clone();
             app.manage(state);
-            app.manage(manage::client::Computers::new(
+            let computers = manage::client::Computers::new(
                 paths.clone(),
                 Some(crate::desktop::sink(app.handle().clone())),
-            ));
+            );
+            app.manage(computers.clone());
             // Tauri's own spawn, because `setup` runs before any Tokio
             // runtime context exists and `tokio::spawn` would panic here.
             tauri::async_runtime::spawn(crate::server::schedule::ticker(
@@ -208,8 +211,15 @@ pub fn run() {
             state.manage.begin(
                 crate::daemon::Shared::of(&state),
                 state.share.clone(),
+                state.sync.clone(),
                 crate::desktop::sink(app.handle().clone()),
             );
+            // After that, whose list of devices it goes by.
+            state.sync.begin(sync::App::of(
+                &state,
+                computers,
+                crate::desktop::sink(app.handle().clone()),
+            ));
             // A server shared when Geode last closed is shared again now,
             // without anyone having to reopen it — its players' links point
             // here and should keep working.
@@ -413,6 +423,9 @@ pub fn run() {
             commands::open_computer_console,
             commands::close_computer_console,
             commands::device_name,
+            commands::sync_status,
+            commands::sync_allow,
+            commands::sync_with,
             commands::manage_status,
             commands::set_manage,
             commands::start_pairing,

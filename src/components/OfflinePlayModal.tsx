@@ -40,7 +40,7 @@ export default function OfflinePlayModal({
     }
     setStarting(true);
     // The launch reports itself, success or failure, the same as any other.
-    await launchInstance(instance, true);
+    await launchInstance(instance, true, request.anyway);
     onClose();
   }
 

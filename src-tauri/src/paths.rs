@@ -173,6 +173,26 @@ impl Paths {
     pub fn computers_file(&self) -> PathBuf {
         self.computers_dir().join("computers.json")
     }
+    /// Keeping instances the same on two computers: what each has agreed on
+    /// with the other, and what is on its way. See [`crate::sync`].
+    pub fn sync_dir(&self) -> PathBuf {
+        self.root.join("sync")
+    }
+    /// The hashes of an instance's files, so that they are not all read again.
+    pub fn sync_seen(&self, id: &str) -> PathBuf {
+        named(self.sync_dir().join("seen"), &format!("{id}.json"))
+    }
+    /// What both computers had of an instance when it was last the same on both.
+    pub fn sync_base(&self, id: &str) -> PathBuf {
+        named(self.sync_dir().join("base"), &format!("{id}.json"))
+    }
+    pub fn sync_arriving_all(&self) -> PathBuf {
+        self.sync_dir().join("arriving")
+    }
+    /// Files for an instance that are not in place yet.
+    pub fn sync_arriving(&self, id: &str) -> PathBuf {
+        named(self.sync_arriving_all(), id)
+    }
     /// The home folder a sandboxed game has in place of the player's, for what
     /// Java and the graphics driver keep in one. See [`crate::launch`].
     pub fn instance_home(&self, id: &str) -> PathBuf {

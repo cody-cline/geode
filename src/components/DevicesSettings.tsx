@@ -1,14 +1,25 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { AlertTriangle, Copy, Laptop, Loader2, Smartphone, Trash2 } from "lucide-react";
+import clsx from "clsx";
+import {
+  AlertTriangle,
+  Copy,
+  Laptop,
+  Loader2,
+  Monitor,
+  Smartphone,
+  Trash2,
+} from "lucide-react";
 
 import Modal from "./Modal";
 import StatusNote from "./StatusNote";
-import { errorMessage } from "../lib/api";
+import { api, errorMessage } from "../lib/api";
 import { relativeTime } from "../lib/format";
 import { parsePort } from "../lib/share";
 import type { StatusLine } from "../lib/share";
 import { useStore } from "../lib/store";
+import { peerLine } from "../lib/sync";
+import type { SyncStatus } from "../lib/types";
 import { managed } from "../manage/api";
 import type { ManageStatus, PairedDevice, Pairing } from "../manage/types";
 
@@ -57,6 +68,7 @@ const paired = (d: PairedDevice) => `${d.id} ${d.addedAt}`;
 /** Who may manage this computer's servers from somewhere else. */
 export default function DevicesSettings() {
   const reportError = useStore((s) => s.reportError);
+  const computers = useStore((s) => s.computers);
   const [status, setStatus] = useState<ManageStatus | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -258,7 +270,11 @@ export default function DevicesSettings() {
         ) : (
           <div className={settings.accountList}>
             {status.devices.map((device) => (
-              <div key={device.id} className={settings.accountRow} data-menu>
+              <div
+                key={device.id}
+                className={clsx(settings.accountRow, styles.withSwitch)}
+                data-menu
+              >
                 {device.kind === "phone" ? <Smartphone size={16} /> : <Laptop size={16} />}
                 <span className={settings.accountText}>
                   {device.name}
@@ -274,6 +290,9 @@ export default function DevicesSettings() {
                   <Trash2 size={13} />
                   Remove
                 </button>
+                {device.kind === "computer" && (
+                  <SameInstances id={device.id} name={device.name} turn={api.syncAllow} />
+                )}
               </div>
             ))}
           </div>
@@ -283,6 +302,21 @@ export default function DevicesSettings() {
           is lost or sold.
         </p>
       </section>
+
+      {computers.length > 0 && (
+        <section className={settings.section}>
+          <h2 className={settings.sectionTitle}>Computers you manage from here</h2>
+          <div className={settings.accountList}>
+            {computers.map((computer) => (
+              <div key={computer.id} className={clsx(settings.accountRow, styles.withSwitch)}>
+                <Monitor size={16} />
+                <span className={settings.accountText}>{computer.name}</span>
+                <SameInstances id={computer.id} name={computer.name} turn={api.syncWith} />
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {pairing && (
         <PairDevice
@@ -294,6 +328,56 @@ export default function DevicesSettings() {
       {removing && (
         <RemoveDevice device={removing} onRemoved={setStatus} onClose={() => setRemoving(null)} />
       )}
+    </div>
+  );
+}
+
+/** This end's switch for having the same instances here and on that computer. */
+function SameInstances({
+  id,
+  name,
+  turn,
+}: {
+  id: string;
+  name: string;
+  turn: (id: string, on: boolean) => Promise<SyncStatus>;
+}) {
+  const sync = useStore((s) => s.sync);
+  const setSync = useStore((s) => s.setSync);
+  const reportError = useStore((s) => s.reportError);
+  const [busy, setBusy] = useState(false);
+  const peer = sync.peers.find((p) => p.id === id);
+
+  async function change(on: boolean) {
+    setBusy(true);
+    try {
+      setSync(await turn(id, on));
+    } catch (e) {
+      reportError("Could not change this", e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className={styles.same}>
+      <label className={settings.toggleRow}>
+        <input
+          type="checkbox"
+          checked={peer?.on ?? false}
+          disabled={busy}
+          onChange={(e) => void change(e.target.checked)}
+        />
+        <span>
+          <strong>Same instances on both computers</strong>
+          <span className={settings.toggleHint}>
+            Both show the same instances, with their worlds, mods and settings. Memory, Java and
+            graphics settings stay each computer&apos;s own. It has to be turned on here and on{" "}
+            {name}.
+          </span>
+        </span>
+      </label>
+      {peer?.on && <p className={styles.peer}>{peerLine(peer, sync.instances)}</p>}
     </div>
   );
 }

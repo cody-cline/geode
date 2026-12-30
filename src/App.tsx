@@ -5,6 +5,7 @@ import ContextMenu from "./components/ContextMenu";
 import { ManagedServer } from "./manage/ManagedServer";
 import JoinModal from "./components/JoinModal";
 import OfflinePlayModal from "./components/OfflinePlayModal";
+import OlderCopyModal from "./components/OlderCopyModal";
 import PackLinkModal from "./components/PackLinkModal";
 import Sidebar from "./components/Sidebar";
 import ProgressDock from "./components/ProgressDock";
@@ -90,6 +91,8 @@ export default function App() {
   const closePack = useStore((s) => s.closePack);
   const offlinePlay = useStore((s) => s.offlinePlay);
   const closeOfflinePlay = useStore((s) => s.closeOfflinePlay);
+  const olderCopy = useStore((s) => s.olderCopy);
+  const closeOlderCopy = useStore((s) => s.closeOlderCopy);
   const update = useStore((s) => s.update);
   const closeUpdate = useStore((s) => s.closeUpdate);
   const addComputer = useStore((s) => s.addComputer);
@@ -253,8 +256,11 @@ export default function App() {
           onClose={closeOfflinePlay}
         />
       )}
+      {olderCopy && (
+        <OlderCopyModal key={olderCopy.seq} request={olderCopy} onClose={closeOlderCopy} />
+      )}
       {/* After whatever Geode was opened for, which can be a friend's link. */}
-      {update && !join && !pack && !addComputer && !offlinePlay && (
+      {update && !join && !pack && !addComputer && !offlinePlay && !olderCopy && (
         <UpdateModal status={update} onClose={closeUpdate} />
       )}
       <ContextMenu />

@@ -11,6 +11,8 @@ export default function DeleteInstanceModal({
   instance: Instance;
   onClose: () => void;
 }) {
+  const sync = useStore((s) => s.sync.instances[instance.id]);
+
   async function destroy() {
     const { refreshInstances, toast, navigate, reportError, route } = useStore.getState();
     try {
@@ -45,6 +47,9 @@ export default function DeleteInstanceModal({
         </>
       }
     >
+      {sync && (
+        <p style={{ fontSize: 13, lineHeight: 1.6 }}>It is deleted on {sync.with} too.</p>
+      )}
       {/* The worlds, said out loud, because this screen's neighbour teaches
           the opposite rule. Deleting one world on the Worlds tab zips it
           first and says so, which is a promise a person generalises: they

@@ -47,6 +47,8 @@ test("a job on this instance's worlds holds it, and nobody else's does", () => {
   // Its own launch is a different state with a different word on the button.
   assert.equal(instanceHeld(jobs("launch:survival"), "survival"), false);
   assert.equal(instanceHeld(jobs("server-backup:survival"), "survival"), false);
+  // Play waits for what another computer sends, so it is not off meanwhile.
+  assert.equal(instanceHeld(jobs("sync:survival"), "survival"), false);
 });
 
 test("a job that is over holds nothing, though the store still shows it", () => {
@@ -79,21 +81,28 @@ test("every button that starts the game asks", async () => {
     for (const name of await readdir(at(dir))) {
       if (!name.endsWith(".tsx")) continue;
       const text = await source(dir + name);
-      // The dialog that offers offline play starts the game too, in answer to
-      // a launch that was already let through and failed later.
-      if (!text.includes("launchInstance(") || name === "OfflinePlayModal.tsx") continue;
+      // Two dialogs start the game too, each in answer to a Play that was
+      // already let through.
+      if (!text.includes("launchInstance(") || /^(OfflinePlay|OlderCopy)Modal/.test(name)) continue;
       pressed.push(name);
       const button = text.slice(text.indexOf("void launchInstance("));
       // An attribute on a button, or a field of the right-click menu's entry.
       const disabled = button.match(/disabled(?:=\{|: )([^},]*)/)?.[1] ?? "";
-      const asked = text.match(
-        /const (\w+) = (?:useStore\(\((?:s|st)\) =>[^;]*)?instanceHeld\(/,
-      )?.[1];
-      assert.ok(asked, `${name} starts the game without asking whether the instance is held`);
-      assert.ok(
-        disabled.split("||").some((part) => part.trim() === asked),
-        `${name} asks and then leaves the button on: disabled={${disabled}}`,
-      );
+      // Two reasons the core refuses for: files are being changed here, and
+      // another computer is playing the same instance.
+      for (const [question, off] of [
+        ["instanceHeld", (it) => it],
+        ["playedElsewhere", (it) => `${it} !== undefined`],
+      ]) {
+        const asked = text.match(
+          new RegExp(`const (\\w+) = (?:useStore\\(\\((?:s|st)\\) =>[^;]*)?${question}\\(`),
+        )?.[1];
+        assert.ok(asked, `${name} starts the game without asking ${question}`);
+        assert.ok(
+          disabled.split("||").some((part) => part.trim() === off(asked)),
+          `${name} asks and then leaves the button on: disabled={${disabled}}`,
+        );
+      }
     }
   }
   assert.ok(pressed.length >= 4, `only found ${pressed.join(", ")}`);

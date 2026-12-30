@@ -446,8 +446,8 @@ pub fn bundle(
 /// so what it blocks is one of those threads and never a runtime worker. A
 /// send that fails means the reader has gone, which is what a cancelled
 /// download looks like from in here.
-struct Chunks {
-    tx: mpsc::Sender<std::io::Result<Bytes>>,
+pub(crate) struct Chunks {
+    pub(crate) tx: mpsc::Sender<std::io::Result<Bytes>>,
 }
 
 impl Write for Chunks {
@@ -1236,13 +1236,13 @@ fn verify(
 /// The mirror of [`Chunks`]: `tar` reads synchronously, the body arrives
 /// asynchronously, and this is the one place the two meet. `blocking_recv` is
 /// on a blocking task for the same reason the send is.
-struct Incoming {
+pub(crate) struct Incoming {
     rx: mpsc::Receiver<Bytes>,
     current: Bytes,
 }
 
 impl Incoming {
-    fn new(rx: mpsc::Receiver<Bytes>) -> Self {
+    pub(crate) fn new(rx: mpsc::Receiver<Bytes>) -> Self {
         Self {
             rx,
             current: Bytes::new(),

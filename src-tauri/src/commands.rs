@@ -717,7 +717,11 @@ fn not_while_held(state: &AppState, id: &str) -> Result<()> {
 #[tauri::command]
 pub async fn delete_instance(state: State<'_, AppState>, id: String) -> Result<()> {
     let _held = hold_instance(&state, &id, "stop the game before deleting this instance")?;
-    instance::delete(&state.paths, &id).await
+    // Written down first: gone without that, it would only be fetched again.
+    state.sync.before_delete(&id).await?;
+    instance::delete(&state.paths, &id).await?;
+    state.sync.poke();
+    Ok(())
 }
 
 #[tauri::command]
@@ -4466,6 +4470,7 @@ pub async fn launch_instance(
     id: String,
     account_id: Option<String>,
     offline: bool,
+    anyway: bool,
 ) -> Result<LaunchResult> {
     // Before the first thing that can refuse: whatever an earlier launch left
     // for the window to pick up is not an answer about this one.
@@ -4476,7 +4481,6 @@ pub async fn launch_instance(
     let _claim = state.games.claim_launch(&id)?;
 
     let config = state.config().await;
-    let mut inst = instance::load(&state.paths, &id).await?;
     let progress = Progress::new(crate::desktop::sink(app.clone()), format!("launch:{id}"));
     state.register_cancel(progress.id(), progress.cancel_flag());
 
@@ -4513,6 +4517,21 @@ pub async fn launch_instance(
                     state.offer_offline_play(id.clone(), username);
                 }
             }
+            progress.fail(&e.to_string()).await;
+            return Err(e);
+        }
+    };
+
+    // First of what changes the instance, and it may bring another version, other
+    // mods and the server to update from.
+    let newest = async {
+        state.sync.before_play(&id, anyway, &progress).await?;
+        instance::load(&state.paths, &id).await
+    };
+    let mut inst = match newest.await {
+        Ok(newest) => newest,
+        Err(e) => {
+            state.clear_cancel(progress.id());
             progress.fail(&e.to_string()).await;
             return Err(e);
         }
@@ -5792,6 +5811,32 @@ async fn install_joined(
 // Managing this computer from the owner's other devices
 // ---------------------------------------------------------------------------
 
+/// Which instances are the same on another computer, and how that stands.
+#[tauri::command]
+pub async fn sync_status(state: State<'_, AppState>) -> Result<crate::sync::SyncStatus> {
+    state.sync.status().await
+}
+
+/// Let a computer that manages this one have the same instances.
+#[tauri::command]
+pub async fn sync_allow(
+    state: State<'_, AppState>,
+    device: String,
+    on: bool,
+) -> Result<crate::sync::SyncStatus> {
+    state.sync.allow(&device, on).await
+}
+
+/// Have the same instances as a computer this one manages.
+#[tauri::command]
+pub async fn sync_with(
+    state: State<'_, AppState>,
+    computer: String,
+    on: bool,
+) -> Result<crate::sync::SyncStatus> {
+    state.sync.follow(&computer, on).await
+}
+
 #[tauri::command]
 pub async fn manage_status(
     state: State<'_, AppState>,
@@ -5829,7 +5874,9 @@ pub async fn remove_paired_device(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<crate::manage::service::ManageStatus> {
-    state.manage.remove(&id).await
+    let status = state.manage.remove(&id).await?;
+    state.sync.forget(&id).await?;
+    Ok(status)
 }
 
 #[cfg(test)]
@@ -8315,7 +8362,12 @@ pub async fn add_computer(
 }
 
 #[tauri::command]
-pub async fn forget_computer(computers: State<'_, Computers>, id: String) -> Result<()> {
+pub async fn forget_computer(
+    state: State<'_, AppState>,
+    computers: State<'_, Computers>,
+    id: String,
+) -> Result<()> {
+    state.sync.follow(&id, false).await?;
     computers.forget(&id).await
 }
 

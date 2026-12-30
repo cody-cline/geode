@@ -18,3 +18,21 @@
   background: var(--surface-2);
   color: var(--text-dim);
 }
+
+/* The switch goes under the name, across the whole row. */
+.withSwitch {
+  flex-wrap: wrap;
+}
+
+.same {
+  flex-basis: 100%;
+  padding-top: 9px;
+  border-top: 1px solid var(--border);
+}
+
+/* In line with the words above it, past the checkbox. */
+.peer {
+  margin: 6px 0 0 27px;
+  font-size: 12px;
+  color: var(--text-dim);
+}

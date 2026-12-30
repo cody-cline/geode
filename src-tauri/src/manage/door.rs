@@ -96,6 +96,10 @@ pub struct Device {
     fingerprint: Pin,
     pub added_at: DateTime<Utc>,
     pub last_seen: Option<DateTime<Utc>>,
+    /// Whether it is to have the same instances as this computer: see
+    /// [`crate::sync`].
+    #[serde(default)]
+    pub instances: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,6 +215,12 @@ impl Door {
         self.kept.borrow().knows(shown)
     }
 
+    /// The device that showed this certificate.
+    pub fn device(&self, shown: Pin) -> Option<Device> {
+        let kept = self.kept.borrow();
+        kept.devices.iter().find(|device| device.fingerprint == shown).cloned()
+    }
+
     /// Wait until whoever showed this certificate is not on the list. Over at
     /// once for somebody who is not.
     pub async fn gone(&self, shown: Pin) {
@@ -263,6 +273,20 @@ impl Door {
         if !kept.enabled {
             self.close_window();
         }
+        self.keep(kept).await
+    }
+
+    /// Have a computer on the list get the same instances as this one, or no
+    /// longer. Only from here: no route does this.
+    pub async fn share_instances(&self, id: &str, on: bool) -> Result<()> {
+        let _turn = self.turn.lock().await;
+        let mut kept = self.kept();
+        let device = kept
+            .devices
+            .iter_mut()
+            .find(|device| device.id == id && device.kind == Kind::Computer)
+            .ok_or_else(|| Error::msg("That computer is no longer on the list."))?;
+        device.instances = on;
         self.keep(kept).await
     }
 
@@ -363,6 +387,7 @@ impl Door {
                     fingerprint: shown,
                     added_at: Utc::now(),
                     last_seen: None,
+                    instances: false,
                 };
                 let id = device.id.clone();
                 kept.devices.push(device);
