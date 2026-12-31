@@ -48,7 +48,7 @@ Linux packages: [.deb](https://github.com/cody-cline/geode/releases/latest/downl
 - Scheduled backups and timed commands
 - `server.properties` in plain words
 - Whitelist, ops and bans, with command completion read from the running server
-- Runs headless in Docker, with no desktop at all
+- Runs headless in Docker (`ghcr.io/cody-cline/geoded`), with no desktop at all
 
 <div align="center">
 <img src="docs/images/server.png" width="900" alt="A Paper server running, with its console">

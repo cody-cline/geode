@@ -4,8 +4,9 @@
 # connect to manage them. The container keeps running when nobody is connected —
 # that is the whole point of it.
 #
-# Build from the repository root:
-#   docker build -f container/Dockerfile -t geode/host .
+# GitHub builds it for every release: ghcr.io/cody-cline/geoded. To build it
+# yourself, from the repository root:
+#   docker build -f container/Dockerfile -t geoded .
 
 # --- build -------------------------------------------------------------------
 # Both stages float on a tag, and that is the choice rather than an oversight.

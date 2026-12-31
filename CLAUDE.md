@@ -618,8 +618,9 @@ to ship `ops.json`.
   from `tauri.conf.json`. It asks for the internet and the camera and nothing more,
   and is in no backup, because its data is the key a computer knows it by. Its
   version is the desktop's: `manage.test.mjs` holds all three.
-- **`container/`** — a Dockerfile and compose file for headless hosting. Both
-  build and run the `geoded` binary (`src-tauri/src/bin/geoded.rs`, with
+- **`container/`** — a Dockerfile and compose file for headless hosting. GitHub
+  builds the image for each release (`container.yml`) and keeps it at
+  `ghcr.io/cody-cline/geoded`. It runs the `geoded` binary (`src-tauri/src/bin/geoded.rs`, with
   `src-tauri/src/daemon/`), which reads `GEODE_TOKEN`, `GEODE_LISTEN`,
   `GEODE_MAX_HEAP_MB` and `GEODE_HOME` from the environment, serves REST plus a
   console WebSocket over TLS, and stops its servers properly on SIGTERM. A server that

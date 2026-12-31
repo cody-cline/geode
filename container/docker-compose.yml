@@ -13,10 +13,14 @@
 
 services:
   geode-host:
-    build:
-      context: ..
-      dockerfile: container/Dockerfile
-    image: geode/host
+    # The one GitHub builds for each release. `docker compose pull` and `up -d`
+    # update it: every server is stopped properly first, and the ones that are to
+    # start with the host come back. To build it yourself instead, comment this
+    # out for:
+    #   build:
+    #     context: ..
+    #     dockerfile: container/Dockerfile
+    image: ghcr.io/cody-cline/geoded:latest
     # Brings back the daemon and its listener. A server inside it comes back
     # only if its own "Start it when a headless host starts" is on — nothing
     # is restored on the strength of having happened to be running.

@@ -133,6 +133,14 @@ release has to exist before anything can be attached to it and `tauri-action`
 is what creates it — so a bundle leg failing takes its platform's host binary
 with it.
 
+**`container.yml`** — a workflow of its own, which puts the same host on GitHub
+as an image, `ghcr.io/cody-cline/geoded`, under its version and as `latest`. It
+runs by itself when a release is published, starts the image once to see that it
+answers and only with a token, and pushes it with the run's own
+`GITHUB_TOKEN`, so there is no secret to make. It can be started by hand for
+what is on `main`. x86_64 only. A server at home follows `latest`, so what goes
+there is what its owner gets at the next pull.
+
 The release is a draft on purpose. Somebody signs off before three bundles,
 two of which nobody has launched, go out under a version number.
 
