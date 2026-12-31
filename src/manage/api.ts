@@ -7,6 +7,7 @@ import type {
 } from "../lib/types";
 import type {
   Computer,
+  HostedSettings,
   HostInfo,
   ManageStatus,
   Pairing,
@@ -32,7 +33,7 @@ export const managed = {
   removeDevice: (id: string) => invoke<ManageStatus>("remove_paired_device", { id }),
 };
 
-/** The computers this device manages. The phone app answers these too. */
+/** The computers and hosts this device manages. The phone app answers these too. */
 export const computers = {
   list: () => invoke<Computer[]>("list_computers"),
   /** `name` is what the other computer will call this device. */
@@ -60,6 +61,15 @@ export function serversOn(id: string) {
     host: () => ask<HostInfo>(id, "GET", "/v1/host"),
     list: () => ask<RemoteServer[]>(id, "GET", "/v1/servers"),
     get: (server: string) => ask<RemoteServer>(id, "GET", at(server)),
+    /** Answered before its software is there, which its console tells of. */
+    create: (name: string, kind: string, mcVersion: string) =>
+      ask<RemoteServer>(id, "POST", "/v1/servers", { name, kind, mcVersion }),
+    install: (server: string) => ask<void>(id, "POST", at(server, "/install")),
+    acceptEula: (server: string) => ask<RemoteServer>(id, "POST", at(server, "/eula")),
+    /** Only what is named changes. */
+    change: (server: string, settings: Partial<HostedSettings>) =>
+      ask<RemoteServer>(id, "PATCH", at(server), { settings }),
+    remove: (server: string) => ask<void>(id, "DELETE", at(server)),
     start: (server: string) => ask<void>(id, "POST", at(server, "/start")),
     stop: (server: string) => ask<void>(id, "POST", at(server, "/stop")),
     kill: (server: string) => ask<void>(id, "POST", at(server, "/kill")),

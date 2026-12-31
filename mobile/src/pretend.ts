@@ -12,12 +12,13 @@ import type { PlayerListEntry, PlayerListId, PlayerLists, ServerLine } from "../
 export function pretend() {
   const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
   const computers = new URLSearchParams(location.search).get("pretend") === "empty" ? [] : [
-    { id: "pc", name: "Workshop PC", removed: false },
-    { id: "attic", name: "Attic", removed: false },
-    { id: "old", name: "Old laptop", removed: true },
+    { id: "pc", name: "Workshop PC", removed: false, host: false },
+    { id: "attic", name: "Attic", removed: false, host: false },
+    { id: "old", name: "Old laptop", removed: true, host: false },
   ];
   const server = (id: string, name: string, kind: string, mcVersion: string, running = false): RemoteServer => ({
-    id, name, kind, mcVersion, running, installed: id !== "new",
+    id, name, kind, mcVersion, running, installed: id !== "new", eulaAccepted: true,
+    settings: { memoryMb: 4096, autoRestart: false, startWithHost: false },
   });
   const servers = [
     server("survival", "Survival", "paper", "1.21.11", true),
@@ -159,7 +160,7 @@ export function pretend() {
         case "add_computer":
           await wait(900);
           if (args.password !== "password") throw "That password or link is not right. Open a new one on the computer and try again.";
-          computers.push({ id: "pc", name: "Workshop PC", removed: false });
+          computers.push({ id: "pc", name: "Workshop PC", removed: false, host: false });
           return computers.at(-1);
         case "forget_computer":
           computers.splice(computers.findIndex((c) => c.id === args.id), 1);

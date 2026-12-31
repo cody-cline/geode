@@ -559,6 +559,16 @@ provider's does not help. Nobody has used this between two networks.
 
 ### The device's end: `manage/client.rs`
 
+A `geoded` host answers the same routes, so it is in the same list
+(`Computers::list`), its servers are run from the same screens in `src/manage/`,
+and `Computer.host` says which of the two something is. Only how it is reached
+differs, and that stays `remote.rs`'s: one address, its token, no pairing. A host
+has no window, so the screens do for one what they leave to the window of a
+paired computer (`HostPane.tsx`): memory, starting with the host, deleting, and
+making a server in the first place. Instances are kept the same with paired
+computers only (`Computers::paired`).
+
+
 What the window and the phone app (`mobile/`) ask another computer with. It is a
 plain API with no Tauri in it, and the commands over it are one line each.
 

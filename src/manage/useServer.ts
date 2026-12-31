@@ -133,8 +133,15 @@ export function useServer(computerId: string, serverId: string) {
             else now[job.id] = job;
             return now;
           });
-          // The one job whose answer comes this way only: asking for a backup
-          // is answered before there is one.
+          // Its software is there now, or is not going to be.
+          if (job.done && job.id === `server:${serverId}`) {
+            void load();
+            if (job.error) {
+              toast({ kind: "error", title: "Could not install the server", body: job.error });
+            }
+          }
+          // The other job whose answer comes this way only: asking for a
+          // backup is answered before there is one.
           if (job.done && job.id === `server-backup:${serverId}`) {
             setBackupsChanged((n) => n + 1);
             toast(

@@ -848,6 +848,7 @@ function AccountsSettings() {
 function HostSettings() {
   const toast = useStore((s) => s.toast);
   const reportError = useStore((s) => s.reportError);
+  const refreshComputers = useStore((s) => s.refreshComputers);
 
   const [hosts, setHosts] = useState<RemoteHost[] | null>(null);
   /**
@@ -896,13 +897,18 @@ function HostSettings() {
         return;
       }
       setHosts(added.hosts);
+      void refreshComputers().catch(() => {});
       // Cleared the moment it is saved: nothing here ever reads a token back,
       // and a field still holding one is a field that can be read over a
       // shoulder.
       setName("");
       setAddress("");
       setToken("");
-      toast({ kind: "success", title: "Host added" });
+      toast({
+        kind: "success",
+        title: "Host added",
+        body: "Its servers are on the Servers screen, under its name.",
+      });
     } catch (e) {
       reportError("Could not save that host", e);
     } finally {
@@ -914,6 +920,7 @@ function HostSettings() {
     setBusy(true);
     try {
       setHosts(await api.forgetRemoteHost(host.id));
+      void refreshComputers().catch(() => {});
       toast({
         kind: "info",
         title: `Forgot ${host.name}`,
@@ -934,7 +941,7 @@ function HostSettings() {
       </p>
 
       <section className={styles.section}>
-        <h2 className={styles.sectionTitle}>Hosts you can send a server to</h2>
+        <h2 className={styles.sectionTitle}>Hosts whose servers you run from here</h2>
 
         {hosts === null ? (
           <div className={styles.loading}>

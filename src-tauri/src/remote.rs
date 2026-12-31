@@ -375,13 +375,30 @@ fn builder() -> reqwest::ClientBuilder {
 /// ends the connection before a request goes out unless the host is still who
 /// it was when it was added.
 pub(crate) fn client(host: &Host) -> Result<reqwest::Client> {
+    over(host, builder())
+}
+
+/// [`client`], for a host that may say nothing for as long as something takes:
+/// putting a large world back is answered when it is done. One that has gone is
+/// noticed long before, by TCP.
+pub(crate) fn patient_client(host: &Host) -> Result<reqwest::Client> {
+    let seconds = std::time::Duration::from_secs;
+    let builder = builder()
+        .read_timeout(seconds(30 * 60))
+        .tcp_keepalive(seconds(15))
+        .tcp_keepalive_interval(seconds(5))
+        .tcp_keepalive_retries(3);
+    over(host, builder)
+}
+
+fn over(host: &Host, builder: reqwest::ClientBuilder) -> Result<reqwest::Client> {
     // Asked again, because `hosts.json` is a file somebody can edit.
     if base(&host.address)?.starts_with("http://") {
         // A proxy this computer is set to use is another computer.
-        return Ok(builder().no_proxy().build()?);
+        return Ok(builder.no_proxy().build()?);
     }
     let trust = host.pin.map_or(Trust::Domain, Trust::Pinned);
-    Ok(TrustedClient::over(builder(), trust)?.client)
+    Ok(TrustedClient::over(builder, trust)?.client)
 }
 
 /// A server on a host, as the app lists it.
@@ -604,11 +621,21 @@ fn query(mode: Mode) -> &'static str {
 /// Send a request with the host's token, and turn anything but success into
 /// something a person can read.
 async fn asked(host: &Host, request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
-    let sent = request
-        .header(reqwest::header::AUTHORIZATION, format!("Bearer {}", host.token))
-        .send()
-        .await;
+    let sent = with_token(host, request).send().await;
     refusal_or(host, sent).await
+}
+
+/// Send a request with the host's token. What comes back is the host's own
+/// answer, which can still be that it refuses.
+pub(crate) async fn send(
+    host: &Host,
+    request: reqwest::RequestBuilder,
+) -> Result<reqwest::Response> {
+    let_in(host, with_token(host, request).send().await)
+}
+
+fn with_token(host: &Host, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    request.header(reqwest::header::AUTHORIZATION, format!("Bearer {}", host.token))
 }
 
 /// Read a host's answer whole, up to [`MAX_ANSWER`], and make sense of it.
@@ -643,20 +670,12 @@ fn a_line_of(said: &str) -> String {
     line.chars().take(MAX_SAID).collect()
 }
 
-/// One place where a host's answer becomes this app's error.
-///
-/// A host's own refusals are written for the person holding its token, so they
-/// are passed through rather than replaced — but said to be the host's, because
-/// "stop the server before transferring it" means a different machine here than
-/// it does there.
-async fn refusal_or(
+/// An answer from a host that took the token.
+fn let_in(
     host: &Host,
     sent: std::result::Result<reqwest::Response, reqwest::Error>,
 ) -> Result<reqwest::Response> {
     let answer = sent.map_err(|e| unreachable(host, e))?;
-    if answer.status().is_success() {
-        return Ok(answer);
-    }
     let status = answer.status();
     // A host says nothing at all about why a token was refused, by design, so
     // this is the one case where the status has to be translated rather than
@@ -685,6 +704,24 @@ async fn refusal_or(
             a_line_of(&elsewhere)
         )));
     }
+    Ok(answer)
+}
+
+/// One place where a host's answer becomes this app's error.
+///
+/// A host's own refusals are written for the person holding its token, so they
+/// are passed through rather than replaced — but said to be the host's, because
+/// "stop the server before transferring it" means a different machine here than
+/// it does there.
+async fn refusal_or(
+    host: &Host,
+    sent: std::result::Result<reqwest::Response, reqwest::Error>,
+) -> Result<reqwest::Response> {
+    let answer = let_in(host, sent)?;
+    if answer.status().is_success() {
+        return Ok(answer);
+    }
+    let status = answer.status();
     #[derive(Deserialize)]
     struct Refusal {
         error: String,

@@ -201,6 +201,9 @@ struct ServerState {
     server: server::Server,
     running: bool,
     installed: bool,
+    /// Whether Minecraft's EULA has to be accepted for it at all, which its kind
+    /// settles.
+    needs_eula: bool,
 }
 
 impl ServerState {
@@ -208,6 +211,7 @@ impl ServerState {
         Self {
             running: host.state.servers.is_running(&server.id),
             installed: server.is_installed(),
+            needs_eula: server.kind.needs_eula(),
             server,
         }
     }

@@ -169,6 +169,42 @@
   border-top: 1px solid var(--border);
 }
 
+.hostPane {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--border);
+}
+
+.hostPane h2 {
+  font-size: 14px;
+}
+
+.memory {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.memory > label {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.memory > input {
+  width: 130px;
+}
+
+.hostSwitch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
 /* What is said in place of a list, or beside it ------------------------------- */
 
 .quiet {

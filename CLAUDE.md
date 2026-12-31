@@ -545,7 +545,7 @@ tools/                  geode-probe.jar, and a portable git for BuildTools
 each, written owner-only like `accounts.json` — 0600 on Unix, which a test
 watches for; on Windows an access list naming this account, Local System and
 Administrators with inheritance off, which CI's Windows runner tests and nobody
-has checked by hand on an installed copy (`auth/store/winacl.rs`); `remote.rs` is the only thing that reads it, and no
+has checked by hand on an installed copy (`auth/store/winacl.rs`); `remote.rs` is the only thing that opens it, and no
 token ever crosses the IPC boundary. Beside each token is the fingerprint of
 the one certificate that host may show, unless a public authority vouches for
 it (a proxy's, which gets renewed). Both are settled when the host is added,

@@ -51,6 +51,7 @@ export default function TransferServerModal({
   const toast = useStore((s) => s.toast);
   const reportError = useStore((s) => s.reportError);
   const refreshServers = useStore((s) => s.refreshServers);
+  const refreshComputers = useStore((s) => s.refreshComputers);
   const navigate = useStore((s) => s.navigate);
 
   const [hosts, setHosts] = useState<RemoteHost[] | null>(null);
@@ -178,6 +179,7 @@ export default function TransferServerModal({
           ? await api.sendServerToHost(chosen.id, id, mode)
           : await api.bringServerFromHost(chosen.id, id, mode);
       await refreshServers();
+      void refreshComputers().catch(() => {});
       toast({
         kind: "success",
         title:
@@ -204,6 +206,7 @@ export default function TransferServerModal({
     mode,
     navigate,
     onClose,
+    refreshComputers,
     refreshServers,
     reportError,
     toast,

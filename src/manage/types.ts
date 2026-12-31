@@ -4,14 +4,16 @@
  * in this folder run in both. A hand-written mirror of the Rust in
  * `src-tauri/src/manage/`: change one and change the other.
  */
-import type { OnlinePlayers, PlayerLists, ServerLine } from "../lib/types";
+import type { OnlinePlayers, PlayerLists, ServerLine, ServerSettings } from "../lib/types";
 
-/** A computer this device is paired with. */
+/** A computer this device is paired with, or a `geoded` host it has the token of. */
 export interface Computer {
   id: string;
   name: string;
   /** It has taken this device off its list. False again once it answers. */
   removed: boolean;
+  /** A host. There is no window there, so what one is for has to be done from here. */
+  host: boolean;
 }
 
 /** Somebody else's device, as the computer it is paired with lists it. */
@@ -57,14 +59,21 @@ export interface Pairing {
   expiresAt: string;
 }
 
-/** `GET /v1/servers`, as `daemon/api.rs` writes it: a server's whole record and two facts about it. */
+/** Of a server's settings, the ones changed from here when it is on a host. */
+export type HostedSettings = Pick<ServerSettings, "memoryMb" | "autoRestart" | "startWithHost">;
+
+/** `GET /v1/servers`, as `daemon/api.rs` writes it: a server's whole record and three facts about it. */
 export interface RemoteServer {
   id: string;
   name: string;
   kind: string;
   mcVersion: string;
+  settings: HostedSettings;
+  eulaAccepted: boolean;
   running: boolean;
   installed: boolean;
+  /** Not said by a Geode older than 0.1.5. */
+  needsEula?: boolean;
 }
 
 /** `GET /v1/servers/{id}/players`. `online` is null while it is stopped or cannot be asked. */

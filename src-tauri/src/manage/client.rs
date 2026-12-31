@@ -16,6 +16,13 @@
 //! used until it stops answering ([`race`]). Each time a computer is found it
 //! is asked where else it can be reached, which is how a new address outside is
 //! learnt while the device is at home.
+//!
+//! # The hosts
+//!
+//! A `geoded` host answers the same routes, so its servers are run from the
+//! same screens, and it is in [`Computers::list`] with the rest. Only how it is
+//! reached is another matter, and [`crate::remote`]'s: one address, a token
+//! instead of this device's certificate, and no pairing.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -34,6 +41,7 @@ use tokio_tungstenite::tungstenite::protocol::{Message, Role, WebSocketConfig};
 use crate::error::{Error, Result};
 use crate::events::{emit, EventSink};
 use crate::paths::Paths;
+use crate::remote::{self, Host, Hosts};
 use crate::share::identity::Identity;
 use crate::share::link::Pin;
 use crate::share::trust::device_tls;
@@ -110,6 +118,8 @@ pub struct ComputerView {
     pub id: String,
     pub name: String,
     pub removed: bool,
+    /// A `geoded` host, which has a token and is not paired with.
+    pub host: bool,
 }
 
 impl Computer {
@@ -118,6 +128,7 @@ impl Computer {
             id: self.id.clone(),
             name: self.name.clone(),
             removed: self.removed,
+            host: false,
         }
     }
 }
@@ -271,8 +282,28 @@ impl Computers {
         }))
     }
 
+    /// Every machine whose servers are run from here.
     pub async fn list(&self) -> Result<Vec<ComputerView>> {
+        let mut all = self.paired().await?;
+        let hosts = Hosts::load(&self.0.paths).await?.hosts;
+        all.extend(hosts.into_iter().map(|host| ComputerView {
+            id: host.id,
+            name: host.name,
+            removed: false,
+            host: true,
+        }));
+        Ok(all)
+    }
+
+    /// The ones with Geode open on them, which is what instances are kept the
+    /// same with.
+    pub async fn paired(&self) -> Result<Vec<ComputerView>> {
         Ok(self.known().await?.computers.iter().map(Computer::view).collect())
+    }
+
+    async fn host(&self, id: &str) -> Result<Option<Host>> {
+        let hosts = Hosts::load(&self.0.paths).await?.hosts;
+        Ok(hosts.into_iter().find(|host| host.id == id))
     }
 
     /// Pair with the computer a link is for. `name` is what it will call this
@@ -348,11 +379,15 @@ impl Computers {
     /// Forget a computer. Its servers are untouched, and it still lists this
     /// device until somebody removes it there.
     pub async fn forget(&self, id: &str) -> Result<()> {
-        let _held = self.0.file.lock().await;
-        let mut known = self.known().await?;
-        known.computers.retain(|computer| computer.id != id);
-        self.save(&known).await?;
-        self.lines().remove(id);
+        if self.host(id).await?.is_some() {
+            remote::forget(&self.0.paths, id).await?;
+        } else {
+            let _held = self.0.file.lock().await;
+            let mut known = self.known().await?;
+            known.computers.retain(|computer| computer.id != id);
+            self.save(&known).await?;
+            self.lines().remove(id);
+        }
         self.consoles().retain(|(computer, _), _| computer != id);
         Ok(())
     }
@@ -365,8 +400,17 @@ impl Computers {
             .find(|known| known.as_str() == method)
             .ok_or_else(|| Error::msg(format!("'{method}' is not a way to ask a computer something")))?;
         let path = route(path)?;
-        let (computer, line) = self.line(id).await?;
         let (reading, mut once_more) = (method == Method::GET, true);
+        if let Some(host) = self.host(id).await? {
+            let mut request = remote::patient_client(&host)?
+                .request(method, format!("{}{path}", host.address))
+                .timeout(if reading { READ_WITHIN } else { DO_WITHIN });
+            if let Some(body) = &body {
+                request = request.json(body);
+            }
+            return Ok(answered(&host.name, remote::send(&host, request).await?).await?);
+        }
+        let (computer, line) = self.line(id).await?;
         loop {
             let address = self.reach(&computer, &line).await?;
             let mut request = line
@@ -489,7 +533,7 @@ impl Computers {
 
     /// Pass a console on until it ends, and say why it did.
     async fn listen(&self, id: &str, server: &str, wait: &mut Duration) -> Trouble {
-        let (computer, mut socket) = match self.console(id, server).await {
+        let (name, mut socket) = match self.console(id, server).await {
             Ok(open) => open,
             Err(trouble) => return trouble,
         };
@@ -501,7 +545,7 @@ impl Computers {
             topic: String,
             payload: Value,
         }
-        let lost = || Trouble::passing(format!("The connection to {} was lost.", computer.name));
+        let lost = || Trouble::passing(format!("The connection to {name} was lost."));
         let mut ping = tokio::time::interval(PING_EVERY);
         ping.tick().await;
         let mut heard = true;
@@ -533,49 +577,48 @@ impl Computers {
         &self,
         id: &str,
         server: &str,
-    ) -> Result<(Computer, tokio_tungstenite::WebSocketStream<reqwest::Upgraded>), Trouble> {
-        let (computer, line) = self.line(id).await?;
-        let address = self.reach(&computer, &line).await?;
-        let mut key = [0u8; 16];
-        getrandom::fill(&mut key).expect("the OS always has randomness");
-        let sent = line
-            .http
-            .get(format!("https://{address}/v1/servers/{server}/console"))
-            .header(CONNECTION, "upgrade")
-            .header(UPGRADE, "websocket")
-            .header(SEC_WEBSOCKET_VERSION, "13")
-            .header(SEC_WEBSOCKET_KEY, base64::engine::general_purpose::STANDARD.encode(key))
-            .timeout(READ_WITHIN)
-            .send()
-            .await;
-        let answer = match sent {
-            Ok(answer) => answer,
-            Err(_) => {
+    ) -> Result<(String, tokio_tungstenite::WebSocketStream<reqwest::Upgraded>), Trouble> {
+        let path = format!("/v1/servers/{server}/console");
+        let (name, answer) = if let Some(host) = self.host(id).await? {
+            let request = remote::patient_client(&host)?.get(format!("{}{path}", host.address));
+            let answer = remote::send(&host, as_a_socket(request))
+                .await
+                .map_err(|e| Trouble::passing(e.to_string()))?;
+            (host.name, answer)
+        } else {
+            let (computer, line) = self.line(id).await?;
+            let address = self.reach(&computer, &line).await?;
+            let request = line.http.get(format!("https://{address}{path}"));
+            let Ok(answer) = as_a_socket(request).send().await else {
                 // The next try finds it again, or finds out why not.
                 line.lost(&address).await;
                 return Err(Trouble::passing(format!("{} did not answer.", computer.name)));
+            };
+            if answer.status() == StatusCode::UNAUTHORIZED {
+                self.learn(&computer.id, |computer| computer.removed = true).await;
             }
+            (computer.name, answer)
         };
         if answer.status() != StatusCode::SWITCHING_PROTOCOLS {
             // A server that is gone stays gone. The rest can pass.
             let lasting =
                 answer.status().is_client_error() && answer.status() != StatusCode::UNAUTHORIZED;
-            return Err(match self.answer(&computer, answer).await {
-                Ok(_) => Trouble::lasting(format!("{} has no console there.", computer.name)),
+            return Err(match answered(&name, answer).await {
+                Ok(_) => Trouble::lasting(format!("{name} has no console there.")),
                 Err(trouble) => Trouble { lasting, ..trouble },
             });
         }
         let upgraded = answer
             .upgrade()
             .await
-            .map_err(|_| Trouble::passing(format!("{} did not answer.", computer.name)))?;
+            .map_err(|_| Trouble::passing(format!("{name} did not answer.")))?;
         let limits = WebSocketConfig::default()
             .max_message_size(Some(MAX_MESSAGE))
             .max_frame_size(Some(MAX_MESSAGE));
         let socket =
             tokio_tungstenite::WebSocketStream::from_raw_socket(upgraded, Role::Client, Some(limits))
                 .await;
-        Ok((computer, socket))
+        Ok((name, socket))
     }
 
     fn pass_on(&self, id: &str, server: &str, topic: &str, payload: Value) {
@@ -710,6 +753,18 @@ impl Computers {
     fn consoles(&self) -> std::sync::MutexGuard<'_, HashMap<(String, String), Watching>> {
         self.0.consoles.lock().unwrap_or_else(|p| p.into_inner())
     }
+}
+
+/// A request that asks for the connection to be a WebSocket from then on.
+fn as_a_socket(request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    let mut key = [0u8; 16];
+    getrandom::fill(&mut key).expect("the OS always has randomness");
+    request
+        .header(CONNECTION, "upgrade")
+        .header(UPGRADE, "websocket")
+        .header(SEC_WEBSOCKET_VERSION, "13")
+        .header(SEC_WEBSOCKET_KEY, base64::engine::general_purpose::STANDARD.encode(key))
+        .timeout(READ_WITHIN)
 }
 
 /// The first of `addresses` to show the right certificate, or one where
@@ -1340,5 +1395,64 @@ mod tests {
         let so_far = passed_on(&events).len();
         tokio::time::sleep(FIRST_WAIT * 2).await;
         assert_eq!(passed_on(&events).len(), so_far);
+    }
+
+    /// A `geoded` host is run from here the way a paired computer is, with its
+    /// token and nothing else.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hosts_servers_are_run_like_a_paired_computers() {
+        use crate::daemon::serve::tests::{host, started_over, TOKEN};
+
+        let (scratch, there) = (Scratch::new("manage-client"), Scratch::new("manage-client-host"));
+        let identity = Identity::for_host(&there.paths).await.unwrap();
+        let geoded = host(&there);
+        let listening = started_over(geoded.clone(), Some(identity.server_config().unwrap())).await;
+        let address = format!("{} {}", listening.local_addr, identity.pin().to_hex());
+        let add = |token: String| {
+            remote::add(&scratch.paths, "The cupboard".into(), address.clone(), token)
+        };
+        add(TOKEN.into()).await.unwrap();
+
+        let events = Arc::new(Recorder::default());
+        let computers = Computers::new(scratch.paths.clone(), Some(events.clone()));
+        let listed = computers.list().await.unwrap();
+        assert_eq!((listed[0].name.as_str(), listed[0].host), ("The cupboard", true));
+        // Instances are kept the same with a Geode somebody plays in.
+        assert!(computers.paired().await.unwrap().is_empty());
+
+        let id = listed[0].id.as_str();
+        let ask = |method: &'static str, path: &'static str, body| computers.ask(id, method, path, body);
+        crate::server::create(
+            &there.paths,
+            "Survival".into(),
+            crate::server::ServerKind::Paper,
+            "1.21.1".into(),
+        )
+        .await
+        .unwrap();
+        let servers = ask("GET", "/v1/servers", None).await.unwrap();
+        assert_eq!((&servers[0]["id"], &servers[0]["needsEula"]), (&json!("survival"), &json!(true)));
+        let more = json!({ "settings": { "memoryMb": 3072, "startWithHost": true } });
+        let after = ask("PATCH", "/v1/servers/survival", Some(more)).await.unwrap();
+        assert_eq!(after["settings"]["memoryMb"], 3072);
+        // Why not, in the host's own words.
+        let said = ask("POST", "/v1/servers/survival/start", None).await.unwrap_err().to_string();
+        assert!(said.contains("no jar yet"), "{said}");
+
+        computers.open_console(id, "survival").unwrap();
+        until(&events, "it open", |passed| opened(passed) == 1).await;
+        let line = json!({ "serverId": "survival", "line": "Done!", "stderr": false });
+        geoded.sink.emit("geode://server-log", line);
+        until(&events, "the line", heard("Done!")).await;
+
+        // The token was changed over there.
+        add(format!("{TOKEN}-not")).await.unwrap();
+        let said = ask("GET", "/v1/servers", None).await.unwrap_err().to_string();
+        assert!(said.contains("did not accept the token"), "{said}");
+
+        computers.forget(id).await.unwrap();
+        assert!(computers.list().await.unwrap().is_empty());
+        assert!(Hosts::load(&scratch.paths).await.unwrap().hosts.is_empty());
+        listening.stop().await;
     }
 }

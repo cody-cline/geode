@@ -68,7 +68,9 @@ const paired = (d: PairedDevice) => `${d.id} ${d.addedAt}`;
 /** Who may manage this computer's servers from somewhere else. */
 export default function DevicesSettings() {
   const reportError = useStore((s) => s.reportError);
-  const computers = useStore((s) => s.computers);
+  const all = useStore((s) => s.computers);
+  // A host has no instances to keep the same.
+  const computers = all.filter((computer) => !computer.host);
   const [status, setStatus] = useState<ManageStatus | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);

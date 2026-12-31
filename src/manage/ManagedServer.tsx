@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import clsx from "clsx";
-import { ArrowLeft, Loader2, Play, Square, WifiOff } from "lucide-react";
+import { ArrowLeft, Download, Loader2, Play, Square, WifiOff } from "lucide-react";
 
 import { titleCase } from "../lib/format";
 import { rovingKey } from "../lib/rovingFocus";
@@ -9,6 +9,7 @@ import Properties, { type PropertiesAt } from "../views/server/Properties";
 import { Ask, type Question } from "./Ask";
 import { BackupsTab } from "./BackupsTab";
 import { ConsoleTab } from "./ConsoleTab";
+import { HostPane } from "./HostPane";
 import { PlayersTab } from "./PlayersTab";
 import { State, stopQuestion } from "./State";
 import { Trouble } from "./Trouble";
@@ -38,6 +39,8 @@ export function ManagedServer({
   onBack: () => void;
 }) {
   const reportError = useStore((s) => s.reportError);
+  /** Where it is, when that is a host. */
+  const host = useStore((s) => s.computers.find((c) => c.id === computerId && c.host));
   const { on, server, problem, away, rows, jobs, backupsChanged, reading, load } =
     useServer(computerId, serverId);
   const [tab, setTab] = useState<Tab>("console");
@@ -98,6 +101,34 @@ export function ManagedServer({
     }
   }
 
+  /** Asked here, because nobody can be asked where the server is. */
+  const start = () => {
+    if (!server.needsEula || server.eulaAccepted) return void become(true);
+    setAsking({
+      title: "Accept Minecraft's EULA?",
+      body: "Running a Minecraft server means agreeing to Mojang's End User Licence Agreement, which is at aka.ms/MinecraftEULA. This is asked once for each server.",
+      verb: "Accept and start",
+      agreeing: true,
+      go: async () => {
+        try {
+          await on.acceptEula(serverId);
+        } catch (e) {
+          return reportError("Could not accept the EULA", e);
+        }
+        void load();
+        void become(true);
+      },
+    });
+  };
+
+  async function install() {
+    try {
+      await on.install(serverId);
+    } catch (e) {
+      reportError("Could not install the server", e);
+    }
+  }
+
   const kill = () =>
     setAsking({
       title: `End ${server.name} now?`,
@@ -153,11 +184,20 @@ export function ManagedServer({
             )}
             Stop
           </button>
+        ) : !server.installed ? (
+          <button
+            className="btn btn-primary"
+            disabled={job !== undefined}
+            onClick={() => void install()}
+          >
+            {job ? <Loader2 size={14} className="spin" /> : <Download size={14} />}
+            {job ? "Installing" : "Install"}
+          </button>
         ) : (
           <button
             className="btn btn-primary"
-            disabled={going !== undefined || restoring || !server.installed}
-            onClick={() => void become(true)}
+            disabled={going !== undefined || restoring}
+            onClick={start}
           >
             {going === undefined ? (
               <Play size={14} fill="currentColor" />
@@ -226,6 +266,16 @@ export function ManagedServer({
               restoring={restoring}
               changed={backupsChanged}
             />
+          ) : host ? (
+            <HostPane
+              on={on}
+              hostName={host.name}
+              server={server}
+              onChanged={load}
+              onDeleted={onBack}
+            >
+              <Properties server={server} at={at} />
+            </HostPane>
           ) : (
             <Properties server={server} at={at} />
           )}

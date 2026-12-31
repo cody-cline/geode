@@ -514,6 +514,7 @@ function ComputerServers({ computer, search }: { computer: OtherComputer; search
   const openAddComputer = useStore((s) => s.openAddComputer);
   const [keyed, setKeyed] = useState<string | null>(null);
   const [forgetting, setForgetting] = useState(false);
+  const [creating, setCreating] = useState(false);
   /** What each kind of server is called, by the id a computer sends. */
   const [kinds, setKinds] = useState<Record<string, string>>({});
 
@@ -539,6 +540,11 @@ function ComputerServers({ computer, search }: { computer: OtherComputer; search
         {computer.removed && (
           <button className="btn btn-sm" onClick={() => openAddComputer()}>
             Pair it again
+          </button>
+        )}
+        {computer.host && (
+          <button className="btn btn-sm" onClick={() => setCreating(true)}>
+            New server
           </button>
         )}
         <button className="btn btn-sm btn-ghost" onClick={() => setForgetting(true)}>
@@ -579,6 +585,16 @@ function ComputerServers({ computer, search }: { computer: OtherComputer; search
         </div>
       )}
 
+      {creating && (
+        <NewServerModal
+          on={computer}
+          onClose={() => setCreating(false)}
+          onCreated={(server) => {
+            setCreating(false);
+            open(server.id);
+          }}
+        />
+      )}
       {forgetting && <ForgetComputer computer={computer} onClose={() => setForgetting(false)} />}
     </section>
   );
@@ -672,8 +688,8 @@ function ForgetComputer({ computer, onClose }: { computer: OtherComputer; onClos
       }
     >
       <p>
-        Nothing changes on it, and its servers keep running. To see them here again, pair the two
-        again.
+        Nothing changes on it, and its servers keep running. To see them here again,{" "}
+        {computer.host ? "add it again in Settings, with its token" : "pair the two again"}.
       </p>
     </Modal>
   );
