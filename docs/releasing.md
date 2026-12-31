@@ -141,6 +141,22 @@ answers and only with a token, and pushes it with the run's own
 what is on `main`. x86_64 only. A server at home follows `latest`, so what goes
 there is what its owner gets at the next pull.
 
+**The phone app** is not built by any of these. It is built on the owner's PC,
+with the Android SDK, and `scripts/sign-phone.sh` signs it with a key that is
+nowhere else, for the same reason `geode.key` is not on GitHub, and puts it on
+the release as `Geode-android.apk`:
+
+```bash
+cd mobile && npm run tauri android build -- --apk --target aarch64 --target x86_64
+scripts/sign-phone.sh v0.2.0
+```
+
+It works on a published release as well as on a draft, because no phone updates
+itself from here. The key is `~/.tauri/geode-android.jks` and the first run makes
+it. Keep a copy: Android takes an update only from the same key, and removing the
+app instead means pairing the phone again. The README's link names a version, so
+move it by hand.
+
 The release is a draft on purpose. Somebody signs off before three bundles,
 two of which nobody has launched, go out under a version number.
 
