@@ -15,7 +15,7 @@ Knowing which of these a change belongs to is most of navigating this codebase.
 | Thing | Rust | What it is |
 |---|---|---|
 | **Instances** | `instance/`, `install/`, `launch/`, `meta/`, `auth/`, `java.rs` | A playable client: a Minecraft version, a loader, mods, worlds. Installed, then launched as a JVM. |
-| **Servers** | `server/` (17 files) | A server Geode installs, runs, and talks to over stdin. 14 kinds (`ServerKind`), backups, scheduled tasks, `server.properties`, the whitelist, ops and bans, a command probe. |
+| **Servers** | `server/` (18 files) | A server Geode installs, runs, and talks to over stdin, here or on a `geoded` host (`hosts.rs`). 14 kinds (`ServerKind`), backups, scheduled tasks, `server.properties`, the whitelist, ops and bans, a command probe. |
 | **Plans** | `plan/` | A *versionless* list of mods. You collect mods first; the resolver works out afterwards which loader and Minecraft version can run all of them. A mod can be held to one version by hand, and then only that file counts. |
 | **Shares** | `share/` (16 files), `deeplink.rs` | Three shapes: a `.geodepack` file you hand over, a server serving its pack to its own players over TLS (`geode://join`), and a pack the sharer uploaded wherever they already put files, whose `geode://pack?url=…&h=…` carries the address and the SHA-256 and nothing else (`share/packlink.rs`). Both kinds of link are handed out behind a web address, whose page (the repository `geode-join`) opens them and is never sent what is in them. Geode hosts nothing and holds no account anywhere. Carries provider content **by reference**, not by copying bytes. |
 
@@ -38,7 +38,7 @@ cargo test --lib           # unit tests — offline, fast, the ones that gate a 
 cargo clippy --all-targets # expected to be clean; treat a warning as a failure
 ```
 
-`npm test` runs `node --test src/lib/*.test.mjs` — today that is nineteen
+`npm test` runs `node --test src/lib/*.test.mjs` — today that is twenty
 files, `src/lib/share.test.mjs`, `src/lib/sync.test.mjs`, `src/lib/manage.test.mjs`, `src/lib/blocked.test.mjs`,
 `src/lib/pack-update.test.mjs`, `src/lib/update.test.mjs`,
 `src/lib/types.test.mjs`, `src/lib/retarget.test.mjs`,
@@ -46,8 +46,8 @@ files, `src/lib/share.test.mjs`, `src/lib/sync.test.mjs`, `src/lib/manage.test.m
 `src/lib/contrast.test.mjs`, `src/lib/mcversion.test.mjs`,
 `src/lib/serverConsole.test.mjs`, `src/lib/boundary.test.mjs`,
 `src/lib/glossary.test.mjs`, `src/lib/richtext.test.mjs`,
-`src/lib/plan.test.mjs`, `src/lib/held.test.mjs` and
-`src/lib/row-menu.test.mjs`. Thirteen of those are
+`src/lib/plan.test.mjs`, `src/lib/held.test.mjs`,
+`src/lib/row-menu.test.mjs` and `src/lib/where.test.mjs`. Fourteen of those are
 worth knowing apart. `types.test.mjs` is the only check anywhere that
 `types.ts` really mirrors the Rust struct it claims to — it reads the text of
 `types.ts` and `Settings.tsx` and asserts that the `close_to_tray` field
@@ -141,7 +141,8 @@ again. `held.test.mjs` runs the one that turns Play and Start off while Geode
 is copying or restoring the files behind them, and reads the job ids and the
 buttons to check they ask it. `row-menu.test.mjs` runs what a right-click on a
 row offers, which is that row's own buttons, and fails when a list draws rows
-with neither `data-row` nor `data-menu` on them. The rest check
+with neither `data-row` nor `data-menu` on them. `where.test.mjs` reads what a server's
+page asks for and fails when a host could not do it. The rest check
 their invariants by reading the `.tsx` or `.css` that holds them, because
 there is no DOM or React renderer under `npm test`. Everything else on the frontend is
 gated by `tsc` alone, which is strict (`noUnusedLocals`,
@@ -203,12 +204,15 @@ reads Sinytra Connector's real files for exactly this reason. The same trap in
 reverse: a server kind's mod loader is a fact about that software, not a guess
 (Banner is Fabric-based, not NeoForge — `ServerKind::mod_loader`).
 
-**`commands.rs` stays thin: validate, delegate, return.** 188 of the 189
+**`commands.rs` stays thin: validate, delegate, return.** 192 of the 193
 `#[tauri::command]` functions live there (the odd one out is
 `deeplink::take_pending_join`), and logic belongs in the module that owns it so
 the headless path can reach it too. A new command must be added in **two**
 places — its file and the `generate_handler!` list in `lib.rs`. Nothing enforces
 that they agree, and a command missing from the list simply fails at runtime.
+What is done to a server goes in `server/control.rs`, and in the `calls!` list
+there: a host does the same by name, and a server is the same to its owner
+wherever it runs. Only its label says where.
 
 **Error text is user-facing copy.** `Error` serialises to its `Display` string
 for the frontend, so write variants a person can read, not a debug dump. Use

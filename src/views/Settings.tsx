@@ -33,6 +33,7 @@ import { rovingKey } from "../lib/rovingFocus";
 import { DEFAULT_SHARE_PORT, parsePort } from "../lib/share";
 import { RELEASES_URL, panelHint, panelLine, skippedToast } from "../lib/update";
 import { useStore } from "../lib/store";
+import type { KnownHost } from "../lib/store";
 import StatusNote from "../components/StatusNote";
 import type {
   AppInfo,
@@ -196,7 +197,9 @@ export default function Settings() {
           {tab === "appearance" && <Appearance update={update} />}
           {tab === "java" && <JavaSettings update={update} />}
           {tab === "accounts" && <AccountsSettings />}
-          {tab === "sharing" && <SharingSettings />}
+          {tab === "sharing" && (
+            <SharingOf initial={route.view === "settings" ? (route.host ?? null) : null} />
+          )}
           {tab === "hosts" && <HostSettings />}
           {tab === "devices" && <DevicesSettings />}
           {tab === "help" && <Glossary />}
@@ -846,9 +849,9 @@ function AccountsSettings() {
  * boundary has no token field at all.
  */
 function HostSettings() {
+  const refreshHosts = useStore((s) => s.refreshHosts);
   const toast = useStore((s) => s.toast);
   const reportError = useStore((s) => s.reportError);
-  const refreshComputers = useStore((s) => s.refreshComputers);
 
   const [hosts, setHosts] = useState<RemoteHost[] | null>(null);
   /**
@@ -897,7 +900,7 @@ function HostSettings() {
         return;
       }
       setHosts(added.hosts);
-      void refreshComputers().catch(() => {});
+      void refreshHosts().catch(() => {});
       // Cleared the moment it is saved: nothing here ever reads a token back,
       // and a field still holding one is a field that can be read over a
       // shoulder.
@@ -907,7 +910,7 @@ function HostSettings() {
       toast({
         kind: "success",
         title: "Host added",
-        body: "Its servers are on the Servers screen, under its name.",
+        body: "Its servers are with yours now, and a new server can be made on it.",
       });
     } catch (e) {
       reportError("Could not save that host", e);
@@ -920,7 +923,7 @@ function HostSettings() {
     setBusy(true);
     try {
       setHosts(await api.forgetRemoteHost(host.id));
-      void refreshComputers().catch(() => {});
+      void refreshHosts().catch(() => {});
       toast({
         kind: "info",
         title: `Forgot ${host.name}`,
@@ -941,7 +944,7 @@ function HostSettings() {
       </p>
 
       <section className={styles.section}>
-        <h2 className={styles.sectionTitle}>Hosts whose servers you run from here</h2>
+        <h2 className={styles.sectionTitle}>Hosts your servers can run on</h2>
 
         {hosts === null ? (
           <div className={styles.loading}>
@@ -1117,14 +1120,52 @@ function HostSettings() {
   );
 }
 
-function SharingSettings() {
-  const config = useStore((s) => s.config)!;
+/** Each computer servers run on shares them by itself, so has its own of these. */
+function SharingOf({ initial }: { initial: string | null }) {
+  const hosts = useStore((s) => s.hosts);
+  const ours = useStore((s) => s.config)!.share;
+  const [at, setAt] = useState(initial);
+  const host = hosts.find((h) => h.id === at) ?? null;
+  const saved = host ? host.share?.settings : ours;
+  return (
+    <>
+      {hosts.length > 0 && (
+        <div className={styles.field}>
+          <label className="label" htmlFor="sharing-of">
+            Servers on
+          </label>
+          <select
+            id="sharing-of"
+            className="select"
+            value={host?.id ?? ""}
+            onChange={(e) => setAt(e.target.value || null)}
+          >
+            <option value="">This computer</option>
+            {hosts.map((h) => (
+              <option key={h.id} value={h.id}>
+                {h.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+      {saved ? (
+        <SharingSettings key={host?.id ?? ""} host={host} saved={saved} />
+      ) : (
+        <p className="hint">{host?.problem ?? `Asking ${host?.name}…`}</p>
+      )}
+    </>
+  );
+}
+
+function SharingSettings({ host, saved }: { host: KnownHost | null; saved: ShareSettings }) {
   const loadConfig = useStore((s) => s.loadConfig);
+  const refreshHosts = useStore((s) => s.refreshHosts);
+  const there = host?.name ?? "this computer";
   const setShareStatus = useStore((s) => s.setShareStatus);
   const toast = useStore((s) => s.toast);
   const reportError = useStore((s) => s.reportError);
 
-  const saved = config.share;
   const [port, setPort] = useState(String(saved.port));
   const [mapping, setMapping] = useState(saved.mapping);
   const [address, setAddress] = useState(saved.publicAddress ?? "");
@@ -1147,12 +1188,22 @@ function SharingSettings() {
     if (parsedPort === null) return;
     setSaving(true);
     try {
-      setShareStatus(
-        await api.setShareSettings({ port: parsedPort, mapping, publicAddress }),
-      );
-      await loadConfig();
+      const now = await api.setShareSettings(host?.id ?? null, {
+        port: parsedPort,
+        mapping,
+        publicAddress,
+      });
+      if (host) {
+        await refreshHosts();
+      } else {
+        setShareStatus(now);
+        await loadConfig();
+      }
       // Show what was stored, which the backend may have tidied.
-      const stored = useStore.getState().config?.share;
+      const state = useStore.getState();
+      const stored = host
+        ? state.hosts.find((h) => h.id === host.id)?.share?.settings
+        : state.config?.share;
       if (stored) reset(stored);
       toast({ kind: "success", title: "Sharing settings saved" });
     } catch (e) {
@@ -1167,7 +1218,7 @@ function SharingSettings() {
       <div className={styles.form}>
         <p className={styles.saveModel}>
           Nothing on this screen changes until you press Save. The port, the
-          router and the address are one route to this computer between them,
+          router and the address are one route to {there} between them,
           so they are written together or not at all.
         </p>
 
@@ -1232,7 +1283,7 @@ function SharingSettings() {
               <strong>Set it up myself</strong>
               <span className={styles.toggleHint}>
                 Geode changes nothing on the router. Forward TCP port{" "}
-                {parsedPort ?? saved.port} to this computer, or run a tunnel to
+                {parsedPort ?? saved.port} to {there}, or run a tunnel to
                 it. Geode still asks the router what its public address is, and
                 links use it when it really is a public one; when the router will
                 not say, set the public address below.
@@ -1260,13 +1311,13 @@ function SharingSettings() {
               Leave it empty to use the address your router reports. Set it when
               players reach you another way: a domain pointed at your router, or
               a TCP tunnel&apos;s host and port, such as playit.gg gives you.
-              Both are still checked against this computer&apos;s certificate,
+              Both are still checked against {there}&apos;s certificate,
               and a TCP tunnel only has to pass the connection through, so it is
               the simpler of the tunnels to set up.
             </p>
             {/* The question is said up front and the answer is folded behind
                 it, because a tunnel set up the usual way fails for every
-                player while nothing on this computer looks wrong — and that
+                player while nothing on {there} looks wrong — and that
                 is a reason to put the question where the person setting one
                 up will meet it, not a reason to put a certificate authority
                 in front of somebody who opened this tab to read their port.

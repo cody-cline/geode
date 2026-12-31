@@ -444,8 +444,11 @@ export interface WorldBackup {
 }
 
 export interface Server {
+  /** `name@host` for one on a host: see `where.ts`. */
   id: string;
   name: string;
+  /** The host it is on. Left out for one on this computer. */
+  host?: string;
   /** File name of an uploaded image, inside the server's media folder. */
   icon?: string | null;
   banner?: string | null;

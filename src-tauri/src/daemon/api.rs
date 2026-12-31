@@ -152,6 +152,7 @@ use crate::server::transfer::{self, Mode};
 use crate::server::{self, ServerKind};
 
 use super::token::Token;
+use super::whole;
 use super::{console, serve, Guard, Host};
 
 /// Boxed rather than [`Full`], because one route streams a whole server out and
@@ -201,9 +202,6 @@ struct ServerState {
     server: server::Server,
     running: bool,
     installed: bool,
-    /// Whether Minecraft's EULA has to be accepted for it at all, which its kind
-    /// settles.
-    needs_eula: bool,
 }
 
 impl ServerState {
@@ -211,7 +209,6 @@ impl ServerState {
         Self {
             running: host.state.servers.is_running(&server.id),
             installed: server.is_installed(),
-            needs_eula: server.kind.needs_eula(),
             server,
         }
     }
@@ -346,13 +343,20 @@ pub(super) async fn respond(
     // route below can forget to — the same reason `backup::resolve` is the one
     // place a backup name is checked. Something that could not be an id names
     // nothing, and is refused exactly as an unknown route is.
+    let everything = host.app.as_ref().zip(whole::Route::of(&method, &segments));
     let id = match segments.get(2) {
         None => String::new(),
+        // The name of what to do stands there instead.
+        Some(_) if matches!(everything, Some((_, whole::Route::Do(_)))) => String::new(),
         Some(raw) => match server_id(raw) {
             Some(id) => id,
             None => return not_found(),
         },
     };
+
+    if let Some((app, route)) = everything {
+        return whole::respond(host, app, route, id, request).await;
+    }
 
     // Answered before the body is taken, because this is the one route that
     // needs the connection itself rather than what was sent on it.
@@ -366,7 +370,7 @@ pub(super) async fn respond(
         if let Err(e) = server::load(&host.state.paths, &id).await {
             return refused(e);
         }
-        return console::open(host, id, place.shown(), &mut request);
+        return console::open(host, Some(id), place.shown(), &mut request);
     }
 
     // Also before the body is taken, and for the opposite reason: a whole
@@ -836,7 +840,7 @@ fn merged_settings(
 /// to the server until it has: a thread writing or removing files cannot be
 /// dropped along with the request that began it, and used to go on with the
 /// server let go of and free to be started.
-async fn to_the_end<T: Send + 'static>(
+pub(super) async fn to_the_end<T: Send + 'static>(
     work: impl std::future::Future<Output = crate::error::Result<T>> + Send + 'static,
 ) -> crate::error::Result<T> {
     tokio::spawn(work).await.unwrap_or_else(|e| {
@@ -1359,7 +1363,7 @@ pub fn json<T: Serialize>(status: StatusCode, value: &T) -> Response<Body> {
 }
 
 /// One buffer of bytes, as the boxed body everything here returns.
-fn whole(bytes: Vec<u8>) -> Body {
+pub(super) fn whole(bytes: Vec<u8>) -> Body {
     Full::new(Bytes::from(bytes))
         .map_err(|never| match never {})
         .boxed()
@@ -2962,6 +2966,13 @@ mod tests {
         }
         let kept = crate::server::load(&computer.scratch.paths, "survival").await.unwrap().settings;
         assert_eq!((kept.memory_mb, kept.allow_unsandboxed, kept.allow_home_network), (2048, false, false));
+
+        // Nor is there a way round that: everything by its name is `geoded`'s.
+        let args = r#"{"id":"survival","patch":{"settings":{"allowUnsandboxed":true}}}"#;
+        for (method, path) in [("POST", "/v1/do/update_server"), ("GET", "/v1/events")] {
+            let answer = device.ask(at, method, path, args).unwrap();
+            assert!(answer.starts_with("HTTP/1.1 404 "), "{answer}");
+        }
 
         // Sharing has to hear of a server that is gone.
         let gone = device.ask(at, "DELETE", "/v1/servers/survival", "").unwrap();

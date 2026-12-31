@@ -48,6 +48,7 @@ import ShareTab from "./server/ShareTab";
 import ShareMenu from "../components/ShareMenu";
 import type { ShareItem } from "../components/ShareMenu";
 import StatusNote from "../components/StatusNote";
+import Where from "../components/Where";
 import { openFolder, sayMoved } from "../lib/actions";
 import { api, errorMessage } from "../lib/api";
 import {
@@ -572,6 +573,7 @@ export default function ServerView({ id }: { id: string }) {
         <div className={styles.headText}>
           <h1 className={styles.name}>{server.name}</h1>
           <div className={styles.meta}>
+            <Where server={server} />
             <span className="badge badge-accent">{server.kindName}</span>
             <span>Minecraft {server.mcVersion}</span>
             {server.build && <span className="badge">build {server.build}</span>}
@@ -619,10 +621,12 @@ export default function ServerView({ id }: { id: string }) {
         </div>
 
         <div className={styles.actions}>
-          <button className="btn" onClick={() => void openFolder("server", id)}>
-            <FolderOpen size={15} />
-            Folder
-          </button>
+          {!server.host && (
+            <button className="btn" onClick={() => void openFolder("server", id)}>
+              <FolderOpen size={15} />
+              Folder
+            </button>
+          )}
           {server.hasWorld && <ShareMenu items={shareItems} />}
           {server.running ? (
             <button
@@ -1348,6 +1352,8 @@ function SettingsTab({ server }: { server: Server }) {
    */
   const [systemMemory, setSystemMemory] = useState<number | null>(null);
   useEffect(() => {
+    // Of this computer, which is no limit for a server on another.
+    if (server.host) return;
     let cancelled = false;
     api
       .systemMemoryMb()
@@ -1643,7 +1649,7 @@ function SettingsTab({ server }: { server: Server }) {
           title={server.running ? "Stop it before transferring it" : undefined}
         >
           <Upload size={14} />
-          Move or copy to a host
+          {server.host ? "Move or copy to this computer" : "Move or copy to a host"}
         </button>
 
         <p className={styles.pending} style={{ marginTop: 20 }}>
@@ -1664,7 +1670,7 @@ function SettingsTab({ server }: { server: Server }) {
 
       {transferring && (
         <TransferServerModal
-          direction="push"
+          direction={server.host ? "pull" : "push"}
           server={server}
           onClose={() => setTransferring(false)}
         />

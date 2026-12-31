@@ -14,6 +14,8 @@
 //! GEODE_PLAIN_HTTP    1 to serve it unencrypted, for a proxy of your own that
 //!                     does the encrypting. Unset means TLS.
 //! GEODE_MAX_HEAP_MB   ceiling on one server's heap. Unset means no ceiling.
+//! GEODE_LOCAL_ADDRESS this computer's address at home, for players there. Only a
+//!                     container needs it. Read by `share/portmap.rs`.
 //! GEODE_HOME          where everything lives. Read by `paths.rs`, not here.
 //! ```
 

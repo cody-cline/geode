@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import clsx from "clsx";
 import {
   ArrowLeft,
+  ArrowRightLeft,
   Copy,
   ExternalLink,
   FolderOpen,
@@ -25,6 +26,7 @@ import DeleteServerModal from "./DeleteServerModal";
 import ExportModal from "./ExportModal";
 import RenameModal from "./RenameModal";
 import StopGameModal from "./StopGameModal";
+import TransferServerModal from "./TransferServerModal";
 import { duplicateInstance, launchInstance, openFolder, toggleServer } from "../lib/actions";
 import { HELD_SAYS, RESTORING_SAYS, instanceHeld, serverRestoring } from "../lib/held";
 import { ROWS, itemsFrom } from "../lib/rowMenu";
@@ -42,7 +44,7 @@ type Entry = "rule" | (MenuItem & { icon?: ReactNode });
 type Asking =
   | { kind: "accounts" }
   | { kind: "stop" | "export" | "delete" | "rename"; view: "instance"; thing: Instance }
-  | { kind: "delete" | "rename"; view: "server"; thing: Server };
+  | { kind: "delete" | "rename" | "move"; view: "server"; thing: Server };
 
 const EDGE = 8;
 
@@ -106,7 +108,7 @@ function instanceItems(instance: Instance, ask: (a: Asking) => void): Entry[] {
 }
 
 function serverItems(server: Server, ask: (a: Asking) => void): Entry[] {
-  const { progress, route, navigate } = useStore.getState();
+  const { progress, route, navigate, hosts } = useStore.getState();
   const { id, running } = server;
   const about = { view: "server", thing: server } as const;
   const restoring = serverRestoring(progress, id);
@@ -131,7 +133,20 @@ function serverItems(server: Server, ask: (a: Asking) => void): Entry[] {
     ...(here ? [] : [{ label: "Open", icon: <SquareArrowOutUpRight size={14} />, run: () => navigate({ view: "server", id }) }]),
     "rule",
     { label: "Rename…", icon: <Pencil size={14} />, run: () => ask({ kind: "rename", ...about }) },
-    { label: "Open folder", icon: <FolderOpen size={14} />, run: () => void openFolder("server", id) },
+    ...(server.host
+      ? []
+      : [{ label: "Open folder", icon: <FolderOpen size={14} />, run: () => void openFolder("server", id) }]),
+    ...(hosts.length > 0
+      ? [
+          {
+            label: server.host ? "Move to this computer…" : "Move to another computer…",
+            icon: <ArrowRightLeft size={14} />,
+            disabled: running,
+            note: running ? "Stop the server first" : undefined,
+            run: () => ask({ kind: "move", ...about }),
+          },
+        ]
+      : []),
     ...(server.hasWorld
       ? [{ label: "Sharing", icon: <Share2 size={14} />, run: () => openTab("server", id, "share") }]
       : []),
@@ -379,6 +394,13 @@ export default function ContextMenu() {
       {asking?.kind === "export" && <ExportModal instance={asking.thing} onClose={done} />}
       {asking?.kind === "rename" && (
         <RenameModal view={asking.view} thing={asking.thing} onClose={done} />
+      )}
+      {asking?.kind === "move" && (
+        <TransferServerModal
+          direction={asking.thing.host ? "pull" : "push"}
+          server={asking.thing}
+          onClose={done}
+        />
       )}
       {asking?.kind === "delete" &&
         (asking.view === "instance" ? (

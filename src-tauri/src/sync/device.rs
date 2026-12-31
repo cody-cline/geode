@@ -213,7 +213,7 @@ impl Device {
     /// The name of the computer whose instances these are too.
     pub async fn with(&self, app: &App) -> Option<String> {
         let id = self.kept().with?;
-        let known = app.computers.paired().await.unwrap_or_default();
+        let known = app.computers.list().await.unwrap_or_default();
         Some(known.into_iter().find(|computer| computer.id == id).map_or_else(
             || "the other computer".to_string(),
             |computer| computer.name,
@@ -240,7 +240,7 @@ impl Device {
     }
 
     pub async fn follow(&self, app: &App, id: &str, on: bool) -> Result<()> {
-        let known = app.computers.paired().await?;
+        let known = app.computers.list().await?;
         if on && !known.iter().any(|computer| computer.id == id) {
             return Err(Error::msg("That computer is no longer in your list. Add it again."));
         }
@@ -973,7 +973,7 @@ impl Device {
         let (kept, list) = (self.kept(), self.list.borrow().clone());
         let problem = lock(&self.problem).clone();
         let last = kept.pairs.iter().filter_map(|pair| pair.step).max();
-        let known = app.computers.paired().await?;
+        let known = app.computers.list().await?;
         let name = self.with(app).await.unwrap_or_default();
         let peers = known.into_iter().map(|computer| {
             let on = kept.with.as_ref() == Some(&computer.id);

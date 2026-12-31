@@ -26,9 +26,9 @@ export default function AddComputerModal({
   return (
     <Modal title="Add a computer" onClose={onClose} width={460}>
       <AddComputerForm link={link} suggestedName={name} onAdded={onAdded} />
-      {/* The other kind of machine, for whoever looks for it here. */}
+      {/* The other kind of computer, for whoever looks for it here. */}
       <p className="hint">
-        Is it a host, which runs Geode with no window?{" "}
+        Does it run Geode with no window?{" "}
         <button
           className="btn btn-sm"
           onClick={() => {
@@ -36,7 +36,7 @@ export default function AddComputerModal({
             navigate({ view: "settings", tab: "hosts" });
           }}
         >
-          Add a host
+          Add it as a host
         </button>
       </p>
     </Modal>

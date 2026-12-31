@@ -19,12 +19,13 @@ import NewServerModal from "../components/NewServerModal";
 import { actionHint } from "../lib/shortcuts";
 import { useActionShortcut } from "../lib/useActionShortcut";
 import TransferServerModal from "../components/TransferServerModal";
+import Where from "../components/Where";
 import { api } from "../lib/api";
 import { hashHue, relativeTime } from "../lib/format";
 import { RESTORING_SAYS, serverRestoring } from "../lib/held";
 import { OLD_ADDRESS_LABEL, linksPointAtOldAddress } from "../lib/share";
 import { term } from "../lib/glossary";
-import { useStore } from "../lib/store";
+import { shareStatusOf, useStore } from "../lib/store";
 import type { OtherComputer } from "../lib/store";
 import type { Server } from "../lib/types";
 import { computers as otherComputers } from "../manage/api";
@@ -46,6 +47,7 @@ export default function Servers() {
   const refreshServers = useStore((s) => s.refreshServers);
   const navigate = useStore((s) => s.navigate);
   const computers = useStore((s) => s.computers);
+  const hosts = useStore((s) => s.hosts);
   const openAddComputer = useStore((s) => s.openAddComputer);
 
   const [search, setSearch] = useState("");
@@ -280,6 +282,15 @@ export default function Servers() {
           </div>
         )}
 
+        {hosts.map(
+          (host) =>
+            host.problem !== null && (
+              <p key={host.id} className="hint">
+                {host.problem}
+              </p>
+            ),
+        )}
+
         {computers.map((computer) => (
           <ComputerServers key={computer.id} computer={computer} search={search} />
         ))}
@@ -329,7 +340,7 @@ function ServerCard({
       s.progress[`server-install:${server.id}`],
   );
   const restoring = useStore((s) => serverRestoring(s.progress, server.id));
-  const shareStatus = useStore((s) => s.shareStatus);
+  const shareStatus = useStore((s) => shareStatusOf(s, server));
 
   const [busy, setBusy] = useState(false);
   const hue = hashHue(server.id);
@@ -406,6 +417,7 @@ function ServerCard({
               {server.mcVersion} · {server.kindName}
             </span>
             <span className={styles.cardStats}>
+              <Where server={server} />
               {contentCount > 0 && (
                 <span className={styles.stat}>
                   {contentCount} item{contentCount === 1 ? "" : "s"}
@@ -514,7 +526,6 @@ function ComputerServers({ computer, search }: { computer: OtherComputer; search
   const openAddComputer = useStore((s) => s.openAddComputer);
   const [keyed, setKeyed] = useState<string | null>(null);
   const [forgetting, setForgetting] = useState(false);
-  const [creating, setCreating] = useState(false);
   /** What each kind of server is called, by the id a computer sends. */
   const [kinds, setKinds] = useState<Record<string, string>>({});
 
@@ -540,11 +551,6 @@ function ComputerServers({ computer, search }: { computer: OtherComputer; search
         {computer.removed && (
           <button className="btn btn-sm" onClick={() => openAddComputer()}>
             Pair it again
-          </button>
-        )}
-        {computer.host && (
-          <button className="btn btn-sm" onClick={() => setCreating(true)}>
-            New server
           </button>
         )}
         <button className="btn btn-sm btn-ghost" onClick={() => setForgetting(true)}>
@@ -585,16 +591,6 @@ function ComputerServers({ computer, search }: { computer: OtherComputer; search
         </div>
       )}
 
-      {creating && (
-        <NewServerModal
-          on={computer}
-          onClose={() => setCreating(false)}
-          onCreated={(server) => {
-            setCreating(false);
-            open(server.id);
-          }}
-        />
-      )}
       {forgetting && <ForgetComputer computer={computer} onClose={() => setForgetting(false)} />}
     </section>
   );
@@ -688,8 +684,8 @@ function ForgetComputer({ computer, onClose }: { computer: OtherComputer; onClos
       }
     >
       <p>
-        Nothing changes on it, and its servers keep running. To see them here again,{" "}
-        {computer.host ? "add it again in Settings, with its token" : "pair the two again"}.
+        Nothing changes on it, and its servers keep running. To see them here again, pair the two
+        again.
       </p>
     </Modal>
   );

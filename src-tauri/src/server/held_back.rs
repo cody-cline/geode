@@ -1087,18 +1087,32 @@ mod tests {
     }
 
     /// Nothing a server, a player or an operator can reach lets a file through:
-    /// the app's one command does, once a dialog outside the window has said
-    /// yes, and a host has no way to at all.
+    /// the app does, once a dialog outside its window has said yes, for a server
+    /// here and for one on a host. A host itself asks nobody, and does it for the
+    /// holder of its token, which no sandbox lets a server read. A device paired
+    /// with the app has no way to at all.
     #[test]
     fn only_a_yes_outside_the_window_lets_a_file_through() {
-        let commands = include_str!("../commands.rs");
-        assert_eq!(commands.matches("held_back::allow(").count(), 1);
-        let command = commands.split("pub async fn allow_server_held_back(").nth(1).unwrap();
-        let asked = command.find("crate::desktop::ask_to(").unwrap();
-        assert!(asked < command.find("held_back::allow(").unwrap());
+        assert_eq!(include_str!("control.rs").matches("held_back::allow(").count(), 1);
 
-        let host = [include_str!("../daemon/api.rs"), include_str!("../daemon/mod.rs")].concat();
+        let commands = include_str!("../commands.rs");
+        assert!(!commands.contains("held_back::allow("));
+        for (command, does) in [
+            ("pub async fn allow_server_held_back(", "control::allow_server_held_back("),
+            ("pub async fn do_on_host(", "hosts.ask(&host, &command, args)"),
+        ] {
+            let command = commands.split(command).nth(1).unwrap();
+            let asked = command.find("crate::desktop::ask_to(").unwrap();
+            assert!(asked < command.find(does).unwrap());
+        }
+
+        assert!(!include_str!("../daemon/api.rs").contains("held_back"));
+        let host = include_str!("../daemon/mod.rs");
         assert!(!host.contains("held_back"));
+        // Everything by its name, which only `geoded` does.
+        assert_eq!(host.matches("app: Some(").count(), 1);
+        let geoded = host.split("pub fn new(").nth(1).unwrap().split("pub fn over(").next().unwrap();
+        assert!(geoded.contains("Guard::Token(token)") && geoded.contains("app: Some("));
     }
 
     /// A backup taken while the server ran holds what it had put there, and

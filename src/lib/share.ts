@@ -630,6 +630,18 @@ export interface StatusLine {
   detail: string;
 }
 
+/**
+ * What this file says of this computer, said of the host a server is on. A host
+ * has no window to keep open.
+ */
+export function saidOf(host: string | undefined, text: string): string {
+  if (host === undefined) return text;
+  return text
+    .replaceAll("so keep Geode open and this server shared", "so keep this server shared")
+    .replaceAll("this computer", host)
+    .replaceAll("This computer", host);
+}
+
 /** Somebody else's words — an OS error, a router's — ended with one full stop. */
 export function sentence(text: string): string {
   const trimmed = text.trim();

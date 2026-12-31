@@ -110,8 +110,8 @@ test("every button that starts the game asks", async () => {
 
 test("a server is not offered a start while a backup is going back over it", async () => {
   // The id is the core's to choose, so it is read off the core.
-  const commands = await source("../../src-tauri/src/commands.rs");
-  const id = commands.match(/format!\("(server-restore:\{id\})"\)/)?.[1].replace("{id}", "smp");
+  const control = await source("../../src-tauri/src/server/control.rs");
+  const id = control.match(/format!\("(server-restore:\{id\})"\)/)?.[1].replace("{id}", "smp");
   assert.ok(id, "restoring a server backup no longer reports a job this can name");
   const map = jobs(id);
   assert.equal(serverRestoring(map, "smp"), true);

@@ -46,7 +46,7 @@ export const GLOSSARY: Term[] = [
   {
     term: "Server",
     short:
-      "A server running on this machine: anyone on your own network can join it, and friends further away once its port is open to the internet.",
+      "A server you run, on this computer or on another one of yours: anyone on your own network can join it, and friends further away once its port is open to the internet.",
     more: "Geode downloads the software, sets it up, and gives you a console to start and stop it from.",
     seeAlso: "Servers",
   },

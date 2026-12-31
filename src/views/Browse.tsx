@@ -604,7 +604,12 @@ export default function Browse({
     }
   }
 
-  async function hostPack(project: Project, kind: string, versionId?: string) {
+  async function hostPack(
+    project: Project,
+    kind: string,
+    host: string | null,
+    versionId?: string,
+  ) {
     began(project.id);
     try {
       const report = await api.createServerFromModpack(
@@ -612,6 +617,7 @@ export default function Browse({
         project.id,
         kind,
         versionId,
+        host,
       );
       await refreshServers();
       toast({
@@ -1865,10 +1871,10 @@ export default function Browse({
           project={askPackServer.project}
           versionId={askPackServer.versionId}
           onClose={() => setAskPackServer(null)}
-          onChoose={(kind) => {
+          onChoose={(kind, host) => {
             const { project, versionId } = askPackServer;
             setAskPackServer(null);
-            void hostPack(project, kind, versionId);
+            void hostPack(project, kind, host, versionId);
           }}
         />
       )}

@@ -34,6 +34,7 @@ export default function Sidebar() {
   const instances = useStore((s) => s.instances);
   const instancesError = useStore((s) => s.instancesError);
   const servers = useStore((s) => s.servers);
+  const hosts = useStore((s) => s.hosts);
   const serversError = useStore((s) => s.serversError);
   const computers = useStore((s) => s.computers);
   const openAddComputer = useStore((s) => s.openAddComputer);
@@ -236,7 +237,14 @@ export default function Sidebar() {
               }}
               size={22}
             />
-            <span className={styles.instanceName}>{server.name}</span>
+            <span className={styles.instanceName}>
+              {server.name}
+              {hosts.length > 0 && (
+                <span className={styles.where}>
+                  {hosts.find((host) => host.id === server.host)?.name ?? "This computer"}
+                </span>
+              )}
+            </span>
             {server.running && (
               <Play
                 size={12}
@@ -246,7 +254,12 @@ export default function Sidebar() {
             )}
             {/* Beside the running dot rather than instead of it: a server can
                 be up and still be handing out an address it has moved off. */}
-            {linksPointAtOldAddress(shareStatus, server.lastLinkAddress) && (
+            {linksPointAtOldAddress(
+              server.host
+                ? (hosts.find((host) => host.id === server.host)?.share?.status ?? null)
+                : shareStatus,
+              server.lastLinkAddress,
+            ) && (
               <span
                 className={styles.staleLink}
                 role="img"

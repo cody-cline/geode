@@ -47,7 +47,7 @@
 /// of what moving the token out of the environment took away. It is the name
 /// of where the credential is, which is worth no more to a mod than the
 /// credential and no less.
-pub const GEODES_OWN: [&str; 7] = [
+pub const GEODES_OWN: [&str; 8] = [
     "GEODE_TOKEN",
     "GEODE_TOKEN_FILE",
     "GEODE_LISTEN",
@@ -55,6 +55,7 @@ pub const GEODES_OWN: [&str; 7] = [
     "GEODE_MAX_HEAP_MB",
     "GEODE_CURSEFORGE_KEY",
     "GEODE_CLIENT_ID",
+    "GEODE_LOCAL_ADDRESS",
 ];
 
 /// Take Geode's own variables off a command that is about to run code Geode

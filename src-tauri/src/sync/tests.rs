@@ -130,14 +130,19 @@ async fn until(what: &str, is: impl Fn() -> bool) {
 /// A PC and a laptop that are paired, with nothing turned on.
 async fn paired(pc: &Scratch, laptop: &Scratch) -> (Computer, Computer) {
     let (pc, laptop) = (Computer::on(pc).await, Computer::on(laptop).await);
-    // Another test may be given the same one in the moment it is free.
-    let port = {
-        let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        held.local_addr().unwrap().port()
-    };
-    let on = Change { enabled: Some(true), password: Some(PASSWORD.into()), port: Some(port) };
-    let status = pc.state.manage.set(on).await.unwrap();
-    assert!(status.listening, "{status:?}");
+    // Another test may be given the same port in the moment it is free.
+    for left in (0..5).rev() {
+        let port = {
+            let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            held.local_addr().unwrap().port()
+        };
+        let on = Change { enabled: Some(true), password: Some(PASSWORD.into()), port: Some(port) };
+        let status = pc.state.manage.set(on).await.unwrap();
+        if status.listening {
+            break;
+        }
+        assert!(left > 0, "{status:?}");
+    }
     let link = pc.state.manage.pair().await.unwrap().link;
     laptop.computers.add(&link, PASSWORD, "Laptop").await.unwrap();
     (pc, laptop)

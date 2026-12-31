@@ -21,6 +21,7 @@ import { coverageLine, coversWhole } from "../components/ReplanModal";
 import type { PlanSource } from "../components/PlanSourceTabs";
 import ProjectPanel from "../components/ProjectPanel";
 import Browse from "./Browse";
+import { RunsOn } from "../components/Where";
 import { api, errorMessage } from "../lib/api";
 import { providerLabel, releaseDates, titleCase } from "../lib/format";
 import {
@@ -121,6 +122,8 @@ export default function PlanView({ id }: { id: string }) {
   const [addSource, setAddSource] = useState<PlanSource>("mods");
   const [building, setBuilding] = useState(false);
   const [buildingServer, setBuildingServer] = useState(false);
+  /** Where a server built from this runs. */
+  const [host, setHost] = useState<string | null>(null);
   const [name, setName] = useState("");
 
   // Adding takes over the view, so back should come out of it rather than
@@ -392,6 +395,7 @@ export default function PlanView({ id }: { id: string }) {
         plan.id,
         target.loader,
         target.gameVersion,
+        host,
         `${plan.name} server`,
       );
       await refreshServers();
@@ -890,6 +894,7 @@ export default function PlanView({ id }: { id: string }) {
                 )}
                 Build as a server
               </button>
+              <RunsOn value={host} onChange={setHost} />
             </div>
           )}
         </aside>

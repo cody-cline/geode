@@ -9,12 +9,11 @@ import {
 } from "lucide-react";
 
 import Modal from "./Modal";
+import { RunsOn } from "./Where";
 import { api, errorMessage } from "../lib/api";
 import { rovingKey } from "../lib/rovingFocus";
 import { useStore } from "../lib/store";
-import type { GitStatus, ServerKindInfo } from "../lib/types";
-import { serversOn } from "../manage/api";
-import type { Computer } from "../manage/types";
+import type { GitStatus, Server, ServerKindInfo } from "../lib/types";
 
 import styles from "./NewServerModal.module.css";
 
@@ -112,18 +111,14 @@ const GROUP_NOTE: Record<Group, string | null> = {
 const USUAL = "paper";
 
 export default function NewServerModal({
-  on,
   onClose,
   onCreated,
 }: {
-  /** The host to make it on, or this computer when there is none. */
-  on?: Computer;
   onClose: () => void;
-  onCreated: (server: { id: string }) => void;
+  onCreated: (server: Server) => void;
 }) {
   const reportError = useStore((s) => s.reportError);
   const refreshServers = useStore((s) => s.refreshServers);
-  const refreshComputers = useStore((s) => s.refreshComputers);
 
   const [kinds, setKinds] = useState<ServerKindInfo[] | null>(null);
   /**
@@ -135,6 +130,9 @@ export default function NewServerModal({
    */
   const [kindsProblem, setKindsProblem] = useState<string | null>(null);
   const [kind, setKind] = useState(USUAL);
+  const [host, setHost] = useState<string | null>(null);
+  const hosts = useStore((s) => s.hosts);
+  const there = hosts.find((h) => h.id === host)?.name;
   const [versions, setVersions] = useState<string[] | null>(null);
   /** Why the version list could not be read, when it could not. */
   const [versionsProblem, setVersionsProblem] = useState<string | null>(null);
@@ -165,8 +163,8 @@ export default function NewServerModal({
   const [gitProblem, setGitProblem] = useState<string | null>(null);
 
   useEffect(() => {
-    // A host is built with Git, and this could only ask about this computer.
-    if (kind !== "spigot" || on || git?.present) return;
+    // A host comes with Git, and only this computer can be asked here.
+    if (kind !== "spigot" || host !== null || git?.present) return;
     let cancelled = false;
     api
       .gitStatus()
@@ -182,7 +180,7 @@ export default function NewServerModal({
     return () => {
       cancelled = true;
     };
-  }, [kind, on, git?.present]);
+  }, [kind, host, git?.present]);
 
   async function checkGit() {
     try {
@@ -207,7 +205,7 @@ export default function NewServerModal({
     }
   }
 
-  const gitMissing = kind === "spigot" && git !== null && !git.present;
+  const gitMissing = kind === "spigot" && host === null && git !== null && !git.present;
 
   const loadKinds = useCallback(() => {
     setKindsProblem(null);
@@ -299,14 +297,8 @@ export default function NewServerModal({
 
   async function create() {
     setBusy(true);
-    const called = name.trim() || suggested;
     try {
-      if (on) {
-        const server = await serversOn(on.id).create(called, kind, version);
-        void refreshComputers().catch(() => {});
-        return onCreated(server);
-      }
-      const server = await api.createServer(called, kind, version);
+      const server = await api.createServer(host, name.trim() || suggested, kind, version);
       await refreshServers();
       onCreated(server);
     } catch (e) {
@@ -320,7 +312,7 @@ export default function NewServerModal({
 
   return (
     <Modal
-      title={on ? `New server on ${on.name}` : "New server"}
+      title="New server"
       subtitle="Pick the software, then the version it runs."
       onClose={onClose}
       width={520}
@@ -444,6 +436,7 @@ export default function NewServerModal({
           </div>
 
             <div className={styles.row}>
+              <RunsOn value={host} onChange={setHost} />
               <div className={styles.field}>
                 <label className="label" htmlFor="server-version">
                   {chosen?.isProxy ? "Version" : "Minecraft version"}
@@ -541,7 +534,7 @@ export default function NewServerModal({
                 <p>
                   Anyone on this network can join as soon as the server is
                   running. Anyone further away needs Minecraft&apos;s port
-                  forwarded to {on ? on.name : "this computer"} on your router, or handed to a
+                  forwarded to {there ?? "this computer"} on your router, or handed to a
                   tunnel such as playit.gg — the port Geode opens on your
                   router carries packs, not the game. Nothing here can test it
                   from outside, so the first real check is a friend connecting.
@@ -564,7 +557,7 @@ export default function NewServerModal({
                 beforehand is the difference between waiting and wondering. */}
             {chosen?.id === "spigot" && (
               <p className={styles.note}>
-                Spigot is compiled on {on ? on.name : "your machine"} — its licence does not
+                Spigot is compiled on {there ?? "your machine"} — its licence does not
                 allow anyone to hand out a finished jar. The first build takes
                 several minutes; later ones reuse the same work and are faster.
                 On Windows and on a Mac the build runs outside Geode&apos;s
@@ -625,7 +618,7 @@ export default function NewServerModal({
                 the same: what is on the machine is unknown, and refusing to
                 build a Spigot server on a machine that may well have Git would
                 be a dead end with nothing on screen to get past. */}
-            {kind === "spigot" && !git && gitProblem && (
+            {kind === "spigot" && host === null && !git && gitProblem && (
               <div className={styles.needs}>
                 <GitBranch size={15} />
                 <div className={styles.needsBody}>

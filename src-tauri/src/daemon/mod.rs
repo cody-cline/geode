@@ -65,6 +65,7 @@ pub mod settings;
 pub mod shutdown;
 pub mod sync;
 pub mod token;
+mod whole;
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -140,8 +141,9 @@ pub struct Host {
     /// make this host allocate, so the ceiling on one arriving server is only
     /// a ceiling if there is one of them: see [`api`]'s header.
     pub transfers: Arc<Semaphore>,
-    /// The app's sharing, which has to hear of a server that was deleted.
-    /// `geoded` shares nothing.
+    /// All of it, on a host: see [`whole`]. The app keeps it to its own window.
+    pub app: Option<Arc<AppState>>,
+    /// The sharing, which has to hear of a server that was deleted.
     pub share: Option<Arc<ShareService>>,
     /// The app's instances, for a device that has the same. `geoded` has none.
     pub sync: Option<Arc<SyncService>>,
@@ -207,6 +209,8 @@ impl Host {
         let console = Arc::new(Console::default());
         Self {
             max_heap_mb,
+            share: Some(state.share.clone()),
+            app: Some(state.clone()),
             ..Self::over(Shared::of(&state), Guard::Token(token), console.clone(), console)
         }
     }
@@ -221,6 +225,7 @@ impl Host {
             max_heap_mb: None,
             sockets: Arc::new(Semaphore::new(console::MAX_SOCKETS)),
             transfers: Arc::new(Semaphore::new(1)),
+            app: None,
             share: None,
             sync: None,
             unlocked: None,
@@ -319,6 +324,10 @@ pub async fn run(unlocked: Option<String>) -> Result<()> {
         );
     }
 
+    // What was shared before is again, as when the app opens.
+    if let Some(app) = &host.app {
+        app.share.reconcile(app, Some(host.sink.clone())).await;
+    }
     // After the listener, so a server that takes a while to come up does not
     // hold off the route that would let somebody ask what is going on.
     start_the_ones_asked_for(&host).await;
@@ -341,6 +350,9 @@ pub async fn run(unlocked: Option<String>) -> Result<()> {
         "stopping: asking every running server to shut down",
     );
     listener.stop().await;
+    if let Some(app) = &host.app {
+        app.share.shutdown().await;
+    }
 
     let killed = shutdown::stop_running(&host.state.servers, shutdown::STOP_LIMIT).await;
     if !killed.is_empty() {

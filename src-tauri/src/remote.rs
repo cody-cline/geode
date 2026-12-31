@@ -77,7 +77,7 @@ const MAX_ANSWER: usize = 32 * 1024 * 1024;
 const MAX_SAID: usize = 500;
 
 /// A host, as `hosts.json` holds it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Host {
     pub id: String,

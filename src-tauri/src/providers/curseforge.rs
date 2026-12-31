@@ -947,6 +947,7 @@ mod tests {
             ("providers/curseforge.rs", include_str!("curseforge.rs")),
             ("providers/mod.rs", include_str!("mod.rs")),
             ("commands.rs", include_str!("../commands.rs")),
+            ("server/control.rs", include_str!("../server/control.rs")),
             ("install/identity.rs", include_str!("../install/identity.rs")),
             ("instance/modpack.rs", include_str!("../instance/modpack.rs")),
             ("instance/pack_update.rs", include_str!("../instance/pack_update.rs")),

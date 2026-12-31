@@ -35,12 +35,14 @@ import {
   refusedSettingLine,
   replacedPasswordBody,
   routerLine,
+  saidOf,
   settingsRowNote,
   stoppedLine,
   whenPlayersGetChanges,
   wholeConfigHint,
 } from "../../lib/share";
-import { useStore } from "../../lib/store";
+import type { StatusLine } from "../../lib/share";
+import { shareStatusOf, useStore } from "../../lib/store";
 import type {
   ConfigPolicy,
   Forbidden,
@@ -123,10 +125,23 @@ function CopyButton({
  * password, what goes in the pack, and whether players can reach it at all.
  */
 export default function ShareTab({ server }: { server: Server }) {
-  const config = useStore((s) => s.config);
-  const status = useStore((s) => s.shareStatus);
+  const ours = useStore((s) => s.config?.share);
+  const host = useStore((s) => s.hosts.find((h) => h.id === server.host));
+  /** How the computer this server is on is set up to share, and how that stands. */
+  const settings = host ? host.share?.settings : ours;
+  const status = useStore((s) => shareStatusOf(s, server));
   const loadShareStatus = useStore((s) => s.loadShareStatus);
+  const refreshHosts = useStore((s) => s.refreshHosts);
   const setShareStatus = useStore((s) => s.setShareStatus);
+  const reload = () => (host ? refreshHosts() : loadShareStatus());
+  const say = (text: string) => saidOf(host?.name, text);
+  const noted = (line: StatusLine): StatusLine => ({
+    ...line,
+    title: say(line.title),
+    detail: say(line.detail),
+  });
+  /** The computer players download from. */
+  const there = host?.name ?? "this computer";
   // The sidebar and the Servers cards badge a stale link from the server
   // list's own payload, so a change made here has to be asked for again or
   // the badge goes on saying what was true before.
@@ -208,8 +223,9 @@ export default function ShareTab({ server }: { server: Server }) {
    */
   const [editing, setEditing] = useState<{ name: string; address: string } | null>(null);
 
-  const hasPublicAddress = Boolean(config?.share.publicAddress);
-  const changed = addressChangedLine(status, share?.lastLinkAddress ?? null);
+  const hasPublicAddress = Boolean(settings?.publicAddress);
+  const moved = addressChangedLine(status, share?.lastLinkAddress ?? null);
+  const changed = moved && noted(moved);
 
   /**
    * What the two listing fields hold: the admin's edits, else the saved pair,
@@ -280,7 +296,9 @@ export default function ShareTab({ server }: { server: Server }) {
   async function askRouter() {
     setAsking(true);
     try {
-      setShareStatus(await api.recheckRouter());
+      const now = await api.recheckRouter(server.host ?? null);
+      if (host) await refreshHosts();
+      else setShareStatus(now);
     } catch (e) {
       reportError("Could not ask your router again", e);
     } finally {
@@ -294,7 +312,7 @@ export default function ShareTab({ server }: { server: Server }) {
     );
     if (view) {
       setShare(view);
-      loadShareStatus().catch(() => {});
+      reload().catch(() => {});
       // Sharing again keeps the address the last link was taken at, so a
       // server that was already stale is stale again the moment it is shared.
       void refreshServers();
@@ -531,7 +549,7 @@ export default function ShareTab({ server }: { server: Server }) {
           setShare(undefined);
           setShareError(errorMessage(e));
         });
-      loadShareStatus().catch(() => {});
+      reload().catch(() => {});
       // A share nobody can download from has no links worth re-sending, so
       // the badge has to go with it.
       void refreshServers();
@@ -541,7 +559,7 @@ export default function ShareTab({ server }: { server: Server }) {
   const settingsButton = (
     <button
       className="btn btn-sm"
-      onClick={() => navigate({ view: "settings", tab: "sharing" })}
+      onClick={() => navigate({ view: "settings", tab: "sharing", host: server.host })}
     >
       <SettingsIcon size={13} />
       Sharing settings
@@ -565,9 +583,9 @@ export default function ShareTab({ server }: { server: Server }) {
 
   const aboutSharing = (
     <p className={viewStyles.eula}>
-      Players open a link, or type this computer&apos;s address and the
+      Players open a link, or type {there}&apos;s address and the
       server&apos;s password, and their Geode sets up this server&apos;s loader
-      and mods, ready to join. The pack comes straight from this computer:
+      and mods, ready to join. The pack comes straight from {there}:
       nothing is uploaded anywhere. Mods on Modrinth or CurseForge are
       downloaded by each player&apos;s own Geode from there; every other jar in
       the mods folder, including jars you added by hand, is sent as a copy.
@@ -602,10 +620,10 @@ export default function ShareTab({ server }: { server: Server }) {
               Only someone with the password can download anything. Geode makes
               one the first time you share this server, and it stays the same
               until you replace it.{" "}
-              {config &&
-                (config.share.mapping === "manual"
-                  ? `Router setup is manual, so you forward TCP port ${config.share.port} to this computer yourself.`
-                  : `Geode asks your router to open TCP port ${config.share.port} for as long as a server is shared.`)}
+              {settings &&
+                (settings.mapping === "manual"
+                  ? `Router setup is manual, so you forward TCP port ${settings.port} to ${there} yourself.`
+                  : `Geode asks your router to open TCP port ${settings.port} for as long as a server is shared.`)}
             </p>
             <div className={styles.actions}>
               <button
@@ -626,7 +644,7 @@ export default function ShareTab({ server }: { server: Server }) {
         ) : !share.shared ? (
           <div className={styles.stack}>
             {aboutSharing}
-            <StatusNote line={stoppedLine(share.includeConfig)} />
+            <StatusNote line={noted(stoppedLine(share.includeConfig))} />
             <div className={styles.actions}>
               <button
                 className="btn btn-primary"
@@ -704,7 +722,7 @@ export default function ShareTab({ server }: { server: Server }) {
                   line={{
                     tone: "info",
                     title: "No link yet",
-                    detail: linkPendingReason(status, hasPublicAddress),
+                    detail: say(linkPendingReason(status, hasPublicAddress)),
                   }}
                   busy={status?.mapping.state === "searching"}
                 />
@@ -712,7 +730,7 @@ export default function ShareTab({ server }: { server: Server }) {
             </div>
 
             <p className="hint" style={{ marginTop: 0 }}>
-              {whenPlayersGetChanges(share.configPolicy)}
+              {say(whenPlayersGetChanges(share.configPolicy))}
             </p>
 
             {/* The address as well as the password: typed by hand, a player
@@ -734,7 +752,7 @@ export default function ShareTab({ server }: { server: Server }) {
                   <CopyButton text={share.code} what="password" />
                 </div>
               </div>
-              <p className="hint">{readOutHint(status)}</p>
+              <p className="hint">{say(readOutHint(status))}</p>
             </div>
 
             {/* The same machine, reached the short way. A player in the house
@@ -765,7 +783,7 @@ export default function ShareTab({ server }: { server: Server }) {
                     </div>
                   )}
                 </div>
-                <p className="hint">{localAddressHint(status)}</p>
+                <p className="hint">{say(localAddressHint(status))}</p>
               </div>
             )}
 
@@ -946,12 +964,12 @@ export default function ShareTab({ server }: { server: Server }) {
                       )}
                       {picker ? "Hide the file list" : "Choose which files travel"}
                     </button>
-                    {!picker && <p className="hint">{pickingSettingsHint()}</p>}
+                    {!picker && <p className="hint">{say(pickingSettingsHint())}</p>}
                   </div>
 
                   {picker && (
                     <div className={styles.picker}>
-                      <p className="hint">{pickingSettingsHint()}</p>
+                      <p className="hint">{say(pickingSettingsHint())}</p>
                       {/* First in the panel, because it is about everything
                           under it: the ticks and the behaviours below are the
                           picks as they were clicked, not the backend's answer
@@ -985,7 +1003,7 @@ export default function ShareTab({ server }: { server: Server }) {
                           line={{
                             tone: "info",
                             title: "Sending the whole folder",
-                            detail: wholeConfigHint(),
+                            detail: say(wholeConfigHint()),
                           }}
                         />
                       )}
@@ -1225,11 +1243,11 @@ export default function ShareTab({ server }: { server: Server }) {
             ) : (
               <>
                 <StatusNote
-                  line={listenLine(status)}
+                  line={noted(listenLine(status))}
                   busy={Boolean(status.retry) && !status.retry?.needsYou}
                 />
                 <StatusNote
-                  line={routerLine(status, hasPublicAddress)}
+                  line={noted(routerLine(status, hasPublicAddress))}
                   busy={asking || status.mapping.state === "searching"}
                 />
               </>
@@ -1255,7 +1273,7 @@ export default function ShareTab({ server }: { server: Server }) {
               )}
               {/* Only what the notes above cannot say for themselves: the
                   mapping is Geode's own, so one answer here stands for every
-                  server shared from this computer. That the port is Geode's
+                  server shared from {there}. That the port is Geode's
                   and the same for every server is the Game address hint's own
                   first sentence, higher up this same screen; repeating either
                   clause here only said it twice. */}

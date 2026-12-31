@@ -283,6 +283,10 @@ impl Paths {
     pub fn opened(&self) -> PathBuf {
         self.cache().join("opened")
     }
+    /// Pictures of the servers on a host, kept here for the window to load.
+    pub fn host_pictures(&self, host: &str, server: &str) -> PathBuf {
+        named(named(self.cache().join("hosts"), host), server)
+    }
     pub fn icon_cache(&self) -> PathBuf {
         self.cache().join("icons")
     }

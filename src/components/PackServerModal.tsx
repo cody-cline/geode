@@ -3,6 +3,7 @@ import clsx from "clsx";
 import { Blocks, Loader2, Puzzle } from "lucide-react";
 
 import Modal from "./Modal";
+import { RunsOn } from "./Where";
 import { api, errorMessage } from "../lib/api";
 import { useStore } from "../lib/store";
 import type { Project, ServerKindInfo } from "../lib/types";
@@ -26,7 +27,7 @@ export default function PackServerModal({
   project: Project;
   versionId?: string;
   onClose: () => void;
-  onChoose: (kind: string) => void;
+  onChoose: (kind: string, host: string | null) => void;
 }) {
   const reportError = useStore((s) => s.reportError);
 
@@ -44,6 +45,7 @@ export default function PackServerModal({
   const [failed, setFailed] = useState<string | null>(null);
   const [asked, setAsked] = useState(0);
   const [kind, setKind] = useState("");
+  const [host, setHost] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -80,7 +82,7 @@ export default function PackServerModal({
           </button>
           <button
             className="btn btn-primary"
-            onClick={() => onChoose(kind)}
+            onClick={() => onChoose(kind, host)}
             disabled={!kind}
           >
             Create server
@@ -118,6 +120,7 @@ export default function PackServerModal({
         </p>
       ) : (
         <>
+          <RunsOn value={host} onChange={setHost} />
           <span className="label">Server software</span>
           <div className={styles.kinds}>
             {kinds.map((option) => (

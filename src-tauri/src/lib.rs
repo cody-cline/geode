@@ -32,6 +32,7 @@ pub mod events;
 #[cfg(windows)]
 pub mod firewall;
 pub mod install;
+pub mod hosts;
 pub mod instance;
 pub mod java;
 pub mod launch;
@@ -95,6 +96,7 @@ fn picture_scope(paths: &Paths) -> tauri::utils::config::FsScope {
     tauri::utils::config::FsScope::AllowedPaths(vec![
         paths.instance_media("*").join("*"),
         paths.server_media("*").join("*"),
+        paths.host_pictures("*", "*").join("*"),
     ])
 }
 
@@ -177,6 +179,18 @@ pub fn run() {
                 Some(crate::desktop::sink(app.handle().clone())),
             );
             app.manage(computers.clone());
+            // Heard from while this is open, so a server on a host is as up to
+            // date in the window as one here.
+            let hosts = hosts::Hosts::new(
+                paths.clone(),
+                crate::desktop::sink(app.handle().clone()),
+            );
+            app.manage(hosts.clone());
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = hosts.listen().await {
+                    ownlog::say(format!("could not read the list of hosts: {e}"));
+                }
+            });
             // Tauri's own spawn, because `setup` runs before any Tokio
             // runtime context exists and `tokio::spawn` would panic here.
             tauri::async_runtime::spawn(crate::server::schedule::ticker(
@@ -358,6 +372,10 @@ pub fn run() {
             commands::add_remote_host,
             commands::forget_remote_host,
             commands::remote_host_servers,
+            commands::list_servers_on_host,
+            commands::do_on_host,
+            commands::add_files_on_host,
+            commands::set_picture_on_host,
             commands::transfer_size,
             commands::send_server_to_host,
             commands::bring_server_from_host,

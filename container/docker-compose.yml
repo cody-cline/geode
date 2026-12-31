@@ -59,6 +59,11 @@ services:
       # will take the machine down with it.
       GEODE_MAX_HEAP_MB: "${GEODE_MAX_HEAP_MB:-8192}"
 
+      # This computer's own address on your network, which a container cannot
+      # find out. Only for players at home, who are shown it when a server here
+      # is shared.
+      #   GEODE_LOCAL_ADDRESS: 192.168.1.20
+
       # Only for a proxy of your own that does the encrypting. The host then
       # serves plain HTTP, so let nothing but that proxy reach its port.
       #   GEODE_PLAIN_HTTP: "1"
@@ -73,6 +78,10 @@ services:
       # the container does not guess, because publishing a port is a decision
       # about your network rather than about Geode.
       - "25565:25565"
+
+      # And the port players' own Geode downloads the mods from, when a server
+      # here is shared with them. Forward it on your router like the one above.
+      - "25590:25590"
 
     volumes:
       # Worlds, backups, downloaded JDKs, the certificate Geode knows this host

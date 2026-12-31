@@ -559,16 +559,6 @@ provider's does not help. Nobody has used this between two networks.
 
 ### The device's end: `manage/client.rs`
 
-A `geoded` host answers the same routes, so it is in the same list
-(`Computers::list`), its servers are run from the same screens in `src/manage/`,
-and `Computer.host` says which of the two something is. Only how it is reached
-differs, and that stays `remote.rs`'s: one address, its token, no pairing. A host
-has no window, so the screens do for one what they leave to the window of a
-paired computer (`HostPane.tsx`): memory, starting with the host, deleting, and
-making a server in the first place. Instances are kept the same with paired
-computers only (`Computers::paired`).
-
-
 What the window and the phone app (`mobile/`) ask another computer with. It is a
 plain API with no Tauri in it, and the commands over it are one line each.
 
@@ -751,6 +741,33 @@ Five frontend traps, each a comment in place:
   machine behind NAT; an upload is bounded by one staging directory at a time
   under a 64 GiB ceiling, counted as it lands; and the host never deletes a
   server because somebody downloaded it.
+
+## A server on a host: `hosts.rs`
+
+To whoever owns it a server is the same wherever it runs, so there is one list of
+them, one page, and a label that says which computer each is on. Three things
+make that so:
+
+- **`server/control.rs` is all of what is done to a server.** Each command about
+  one in `commands.rs` only calls the function of that name there, with the
+  window's `AppState` and sink. `geoded` has an `AppState` too, so it does the
+  same by name: `POST /v1/do/{name}`, in `daemon/whole.rs`, for the holder of its
+  token and for nobody else. A command about servers goes in that file and in its
+  `calls!` list; `where.test.mjs` fails when a server's page asks for one that is
+  not there.
+- **The id says where.** `survival@<host>` is `survival` on that host. `hosts.rs`
+  gives what comes from a host that name, `src/lib/where.ts` reads it, and
+  `api.ts` sends a command to where its server is. No screen has to know.
+- **A host tells the window what happens** over one socket, `GET /v1/events`,
+  which `hosts.rs` keeps open to each and passes on as events of this app's own,
+  the few in `HEARD` and no others. `geode://host-state` says when one is lost and
+  when it is back.
+
+What the window has to ask a person about, it asks here for a server there
+(`do_on_host`). Files and pictures are sent as bytes, and a picture is kept in
+`cache/hosts/` for the window to load. A host shares its own servers with
+players, with its own port and certificate; in a container it has to be told its
+address at home, in `GEODE_LOCAL_ADDRESS`.
 
 A `rendezvous/` Cloudflare Worker used to sit here, resolving share codes to a
 ticket. It was retired once servers could serve their own packs directly — a

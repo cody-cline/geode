@@ -11,6 +11,7 @@
 //! assumes one or the other cannot describe them.
 
 pub mod backup;
+pub mod control;
 pub mod from_pack;
 pub mod from_plan;
 pub mod git;

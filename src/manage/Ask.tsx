@@ -13,8 +13,6 @@ export interface Question {
   danger?: boolean;
   /** Whether there is a place to say why, for those it is done to. */
   reason?: boolean;
-  /** Somebody has to press this one: Enter is not agreeing to anything. */
-  agreeing?: boolean;
   /** Reports its own failure. The question goes away either way. */
   go: (reason?: string) => Promise<void>;
 }
@@ -42,7 +40,6 @@ export function Ask({ question, onClose }: { question: Question; onClose: () => 
           <button
             className={clsx("btn", question.danger ? "btn-danger" : "btn-primary")}
             disabled={busy}
-            data-enter={question.agreeing ? "never" : undefined}
             onClick={() => void go()}
           >
             {busy && <Loader2 size={14} className="spin" />}

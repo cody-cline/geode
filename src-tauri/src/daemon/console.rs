@@ -203,9 +203,12 @@ pub fn concerns(id: &str, event: &Event) -> bool {
 /// The upgrade itself is awaited on a task of its own, because hyper only
 /// completes it after this response has gone out. `shown` is whose device asked,
 /// where devices are what is let in.
+///
+/// With no `id` it is a socket for everything that happens here, and takes no
+/// commands.
 pub fn open(
     host: &Arc<Host>,
-    id: String,
+    id: Option<String>,
     shown: Option<Pin>,
     request: &mut Request<hyper::body::Incoming>,
 ) -> Response<Body> {
@@ -272,7 +275,7 @@ pub fn open(
 }
 
 /// Carry events out and commands in until one end stops.
-async fn pump<S>(host: Arc<Host>, id: String, socket: tokio_tungstenite::WebSocketStream<S>)
+async fn pump<S>(host: Arc<Host>, id: Option<String>, socket: tokio_tungstenite::WebSocketStream<S>)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
@@ -283,7 +286,7 @@ where
         tokio::select! {
             event = events.recv() => match event {
                 Ok(event) => {
-                    if !concerns(&id, &event) {
+                    if id.as_ref().is_some_and(|id| !concerns(id, &event)) {
                         continue;
                     }
                     let line = serde_json::json!({
@@ -314,8 +317,8 @@ where
                 // dropped by the registry, which is what the app does too.
                 Some(Ok(Message::Text(text))) => {
                     let command = text.trim();
-                    if !command.is_empty() {
-                        host.state.servers.send(&id, command);
+                    if let (Some(id), false) = (&id, command.is_empty()) {
+                        host.state.servers.send(id, command);
                     }
                 }
                 Some(Ok(Message::Close(_))) | None => break,

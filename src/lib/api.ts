@@ -1,4 +1,5 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke as command } from "@tauri-apps/api/core";
+import { placeOf, placeOfJob } from "./where";
 import type {
   Account,
   AddedHost,
@@ -64,6 +65,7 @@ import type {
   Server,
   ServerBuildReport,
   ServerKindInfo,
+  ServerLine,
   ServerProperty,
   ServerSettings,
   ServerShareView,
@@ -82,6 +84,22 @@ import type {
   World,
   WorldBackup,
 } from "./types";
+
+type Args = Record<string, unknown>;
+
+/** Do one of the server commands on a host, or here when there is none. */
+function on<T>(host: string | null, name: string, args: Args = {}): Promise<T> {
+  return host === null
+    ? command<T>(name, args)
+    : command<T>("do_on_host", { host, command: name, args });
+}
+
+/** Every command there is. One about a server is done where that server is. */
+function invoke<T>(name: string, args?: Args): Promise<T> {
+  if (typeof args?.id !== "string") return command<T>(name, args);
+  const { host, id } = placeOf(args.id);
+  return on<T>(host, name, { ...args, id });
+}
 
 /** Backend errors arrive as plain strings; normalise them for the toast layer. */
 export function errorMessage(e: unknown): string {
@@ -179,7 +197,13 @@ export const api = {
     id: string,
     slot: "icon" | "banner",
     source: string | null,
-  ) => invoke<Server>("set_server_image", { id, slot, source }),
+  ) => {
+    const at = placeOf(id);
+    if (at.host === null) return invoke<Server>("set_server_image", { id, slot, source });
+    return source === null
+      ? invoke<Server>("clear_server_image", { id, slot })
+      : command<Server>("set_picture_on_host", { host: at.host, id: at.id, slot, source });
+  },
 
   // Content
   listContent: (id: string, kind: ContentKind) =>
@@ -344,9 +368,10 @@ export const api = {
     id: string,
     loader: string,
     gameVersion: string,
+    host: string | null,
     name?: string,
   ) =>
-    invoke<ServerBuildReport>("create_server_from_plan", {
+    on<ServerBuildReport>(host, "create_server_from_plan", {
       id,
       loader,
       gameVersion,
@@ -372,10 +397,11 @@ export const api = {
     provider: Provider,
     projectId: string,
     kind: string,
-    versionId?: string,
+    versionId: string | undefined,
+    host: string | null,
     name?: string,
   ) =>
-    invoke<ServerBuildReport>("create_server_from_modpack", {
+    on<ServerBuildReport>(host, "create_server_from_modpack", {
       provider,
       projectId,
       versionId: versionId ?? null,
@@ -471,10 +497,14 @@ export const api = {
   installGit: () => invoke<GitStatus>("install_git"),
   serverVersions: (kind: string) =>
     invoke<string[]>("server_versions", { kind }),
+  /** The ones on this computer. */
   listServers: () => invoke<Server[]>("list_servers"),
+  listServersOnHost: (host: string) => invoke<Server[]>("list_servers_on_host", { host }),
+  /** The last lines a server on a host said, oldest first. */
+  recentServerLines: (id: string) => invoke<ServerLine[]>("recent_server_lines", { id }),
   getServer: (id: string) => invoke<Server>("get_server", { id }),
-  createServer: (name: string, kind: string, version: string) =>
-    invoke<Server>("create_server", { name, kind, version }),
+  createServer: (host: string | null, name: string, kind: string, version: string) =>
+    on<Server>(host, "create_server", { name, kind, version }),
   deleteServer: (id: string) => invoke<void>("delete_server", { id }),
   updateServer: (
     id: string,
@@ -561,7 +591,9 @@ export const api = {
    */
   addCardboard: (id: string) => invoke<Server>("add_cardboard", { id }),
   addLocalServerContent: (id: string, kind: ContentKind, files: string[]) =>
-    invoke<number>("add_local_server_content", { id, kind, files }),
+    placeOf(id).host === null
+      ? invoke<number>("add_local_server_content", { id, kind, files })
+      : command<number>("add_files_on_host", { ...placeOf(id), kind, files }),
   /**
    * What this server put among its own mods and plugins, which it does not load
    * and players do not get.
@@ -736,7 +768,10 @@ export const api = {
   prepareInstance: (id: string) => invoke<void>("prepare_instance", { id }),
   stopInstance: (id: string) => invoke<boolean>("stop_instance", { id }),
   runningInstances: () => invoke<string[]>("running_instances"),
-  cancelTask: (id: string) => invoke<boolean>("cancel_task", { id }),
+  cancelTask: (job: string) => {
+    const { host, id } = placeOfJob(job);
+    return on<boolean>(host, "cancel_task", { id });
+  },
 
   // Modpacks
   previewModpack: (path: string) =>
@@ -833,7 +868,9 @@ export const api = {
 
   // Sharing a server with players. Status changes also arrive as the
   // `geode://share-status` event with a ShareStatus payload.
-  getShareStatus: () => invoke<ShareStatus>("get_share_status"),
+  getShareStatus: (host: string | null = null) => on<ShareStatus>(host, "get_share_status"),
+  /** How a host is set up to share. This computer's own is in its config. */
+  getShareSettings: (host: string) => on<ShareSettings>(host, "get_share_settings"),
   /**
    * Ask the router again now, and resolve to what it said.
    *
@@ -844,9 +881,9 @@ export const api = {
    * one ask; the status also arrives as the usual `geode://share-status`
    * event, so a page that is not waiting on this still catches up.
    */
-  recheckRouter: () => invoke<ShareStatus>("recheck_router"),
-  setShareSettings: (settings: ShareSettings) =>
-    invoke<ShareStatus>("set_share_settings", { settings }),
+  recheckRouter: (host: string | null) => on<ShareStatus>(host, "recheck_router"),
+  setShareSettings: (host: string | null, settings: ShareSettings) =>
+    on<ShareStatus>(host, "set_share_settings", { settings }),
   getServerShare: (id: string) =>
     invoke<ServerShareView | null>("get_server_share", { id }),
   shareServer: (id: string) => invoke<ServerShareView>("share_server", { id }),

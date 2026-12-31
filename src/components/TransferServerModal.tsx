@@ -14,6 +14,7 @@ import Modal from "./Modal";
 import { api, errorMessage } from "../lib/api";
 import { fileSize } from "../lib/format";
 import { useStore } from "../lib/store";
+import { placeOf } from "../lib/where";
 import type {
   RemoteHost,
   RemoteServer,
@@ -44,14 +45,13 @@ export default function TransferServerModal({
 }: {
   /** `push`: this machine to a host. `pull`: a host to this machine. */
   direction: "push" | "pull";
-  /** The server being sent. Only for a push; a pull picks one off the host. */
+  /** The server being sent, or the one to bring. A pull with none picks one off a host. */
   server?: Server;
   onClose: () => void;
 }) {
   const toast = useStore((s) => s.toast);
   const reportError = useStore((s) => s.reportError);
   const refreshServers = useStore((s) => s.refreshServers);
-  const refreshComputers = useStore((s) => s.refreshComputers);
   const navigate = useStore((s) => s.navigate);
 
   const [hosts, setHosts] = useState<RemoteHost[] | null>(null);
@@ -98,14 +98,14 @@ export default function TransferServerModal({
         .then((listed) => {
           setHosts(listed);
           setHostsFailed(null);
-          if (listed.length > 0) setHost(listed[0].id);
+          if (listed.length > 0) setHost(server?.host ?? listed[0].id);
         })
         .catch((e) => {
           setHosts([]);
           setHostsFailed(errorMessage(e));
           reportError("Could not read your list of hosts", e);
         }),
-    [reportError],
+    [reportError, server?.host],
   );
 
   useEffect(() => {
@@ -119,7 +119,7 @@ export default function TransferServerModal({
     let stale = false;
     setTheirs(null);
     setTheirsFailed(null);
-    setPicked("");
+    setPicked(server?.host === host ? placeOf(server.id).id : "");
     api
       .remoteHostServers(host)
       .then((listed) => {
@@ -134,7 +134,7 @@ export default function TransferServerModal({
     return () => {
       stale = true;
     };
-  }, [direction, host, reportError, askAgain]);
+  }, [direction, host, server?.id, server?.host, reportError, askAgain]);
 
   const id = direction === "push" ? (server?.id ?? "") : picked;
   const chosen = hosts?.find((one) => one.id === host) ?? null;
@@ -179,7 +179,6 @@ export default function TransferServerModal({
           ? await api.sendServerToHost(chosen.id, id, mode)
           : await api.bringServerFromHost(chosen.id, id, mode);
       await refreshServers();
-      void refreshComputers().catch(() => {});
       toast({
         kind: "success",
         title:
@@ -189,7 +188,7 @@ export default function TransferServerModal({
         body: `${arrived.files} files, ${fileSize(arrived.bytes)}, every one checked on arrival.`,
       });
       // A server moved away is a page that no longer has anything behind it.
-      if (direction === "push" && mode === "move") navigate({ view: "servers" });
+      if (server && mode === "move") navigate({ view: "servers" });
       onClose();
     } catch (e) {
       reportError(
@@ -206,7 +205,6 @@ export default function TransferServerModal({
     mode,
     navigate,
     onClose,
-    refreshComputers,
     refreshServers,
     reportError,
     toast,
@@ -220,7 +218,7 @@ export default function TransferServerModal({
       return "The copy arrives unshared, with no password of its own. Links players already hold keep pointing here — a second machine serving this server's pack under the same password would be two servers nobody could tell apart.";
     }
     return direction === "push"
-      ? "The server's password travels with it and arrives stopped. A host has no window and nothing on it serves a pack, so the server cannot be shared again from there — the links players already hold will point at this machine, where the server no longer is."
+      ? "The server's password travels with it and arrives stopped. Share it again from its Share tab when you are ready, and send players the new link: the ones they already hold point at this computer, where the server no longer is."
       : "The server's password comes with it and arrives stopped. Share it here when you are ready — the Share tab will say that the links already in players' hands point at the host it came from.";
   }, [direction, mode]);
 

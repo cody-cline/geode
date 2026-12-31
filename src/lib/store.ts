@@ -5,6 +5,7 @@ import { api, errorMessage } from "./api";
 import { linkKind, nextJoin, nextPack, sentence } from "./share";
 import type { JoinRequest, PackRequest } from "./share";
 import { computers as otherComputers, serversOn } from "../manage/api";
+import { joined } from "../manage/lines";
 import type { Computer, RemoteServer } from "../manage/types";
 import type {
   Account,
@@ -15,12 +16,14 @@ import type {
   LogEntry,
   Notice,
   ProgressEvent,
+  RemoteHost,
   Server,
   ServerExit,
   ServerLine,
   ServerStarted,
   ShareListenNotice,
   SharePackFailed,
+  ShareSettings,
   ShareStatus,
   SyncStatus,
   UpdateStatus,
@@ -35,7 +38,8 @@ export type Route =
   | { view: "server"; id: string; tab?: string }
   // A server on another computer, whose id is only its own there.
   | { view: "remoteServer"; computer: string; id: string }
-  | { view: "settings"; tab?: string }
+  // `host`: whose sharing, when that is what the tab is about.
+  | { view: "settings"; tab?: string; host?: string }
   // `sub` names a half of the tab, for the one tab that has halves: Logs is
   // a console and a list of files, and the crash report lives above the
   // files. A toast that says "a mod crashed it" has to be able to land on
@@ -203,6 +207,14 @@ export interface OtherComputer extends Computer {
   problem: string | null;
 }
 
+/** A host whose servers are used from here, as it last answered. */
+export interface KnownHost extends RemoteHost {
+  servers: Server[];
+  /** Why it is not answering, in words for a person. */
+  problem: string | null;
+  share: { status: ShareStatus; settings: ShareSettings } | null;
+}
+
 /** The round of asking under way, which whoever asks again meanwhile shares. */
 let askingComputers: Promise<void> | null = null;
 
@@ -258,10 +270,14 @@ interface State {
   instancesError: string | null;
   refreshInstances: () => Promise<void>;
 
+  /** Wherever they run: the ones here, then each host's. */
   servers: Server[];
   serversLoaded: boolean;
   serversError: string | null;
   refreshServers: () => Promise<void>;
+  hosts: KnownHost[];
+  /** Read the list of hosts again, and ask each of them for its servers. */
+  refreshHosts: () => Promise<void>;
 
   /** Empty until this computer has been paired with another. */
   computers: OtherComputer[];
@@ -450,16 +466,37 @@ export const useStore = create<State>((set, get) => ({
   serversLoaded: false,
   serversError: null,
   refreshServers: async () => {
-    try {
-      set({
-        servers: await api.listServers(),
-        serversLoaded: true,
-        serversError: null,
-      });
-    } catch (e) {
-      get().reportError("Could not load servers", e);
-      set({ serversLoaded: true, serversError: errorMessage(e) });
-    }
+    const here = async () => {
+      try {
+        const own = await api.listServers();
+        set((s) => ({
+          servers: everywhere(own, s.hosts),
+          serversLoaded: true,
+          serversError: null,
+        }));
+      } catch (e) {
+        get().reportError("Could not load servers", e);
+        set({ serversLoaded: true, serversError: errorMessage(e) });
+      }
+    };
+    // One that is not answering says so by itself when it does again.
+    const answering = get().hosts.filter((host) => host.problem === null);
+    await Promise.all([here(), ...answering.map((host) => askHost(host.id, set))]);
+  },
+  hosts: [],
+  refreshHosts: async () => {
+    const listed = await api.remoteHosts();
+    set((s) => {
+      const hosts = listed.map((host) => ({
+        servers: [],
+        problem: null,
+        share: null,
+        ...s.hosts.find((known) => known.id === host.id),
+        ...host,
+      }));
+      return { hosts, servers: everywhere(ownOf(s), hosts) };
+    });
+    await Promise.all(listed.map((host) => hearHost(host.id, set)));
   },
 
   computers: [],
@@ -758,9 +795,24 @@ export const useStore = create<State>((set, get) => ({
       });
     });
 
-    await listen<ShareStatus>("geode://share-status", ({ payload }) => {
-      set({ shareStatus: payload });
+    await listen<ShareStatus & { host?: string }>("geode://share-status", ({ payload }) => {
+      const { host, ...status } = payload;
+      if (host === undefined) return set({ shareStatus: status });
+      const share = get().hosts.find((known) => known.id === host)?.share;
+      if (share) learn(host, set, { share: { ...share, status } });
     });
+
+    await listen<{ host: string; open: boolean; problem: string | null }>(
+      "geode://host-state",
+      ({ payload }) => {
+        if (payload.open) void hearHost(payload.host, set);
+        else learn(payload.host, set, { problem: payload.problem });
+      },
+    );
+    // After listening, and not waited for: one that is off takes a while.
+    get()
+      .refreshHosts()
+      .catch((e) => get().reportError("Could not read your list of hosts", e));
 
     // Sent once when retrying has stopped being the answer, and once when it
     // turns out to have been: the Share tab carries the running state, and
@@ -852,6 +904,62 @@ export const useStore = create<State>((set, get) => ({
   },
 }));
 
+const ownOf = (s: State) => s.servers.filter((server) => !server.host);
+
+const everywhere = (own: Server[], hosts: KnownHost[]) => [
+  ...own,
+  ...hosts.flatMap((host) => host.servers),
+];
+
+type Set = (change: (s: State) => Partial<State>) => void;
+
+/** Write down what is new about a host, and so about the servers on it. */
+function learn(id: string, set: Set, news: Partial<KnownHost>) {
+  set((s) => {
+    const hosts = s.hosts.map((host) => (host.id === id ? { ...host, ...news } : host));
+    return { hosts, servers: everywhere(ownOf(s), hosts) };
+  });
+}
+
+async function askHost(id: string, set: Set): Promise<Server[]> {
+  try {
+    const servers = await api.listServersOnHost(id);
+    learn(id, set, { servers, problem: null });
+    return servers;
+  } catch (e) {
+    learn(id, set, { problem: errorMessage(e) });
+    return [];
+  }
+}
+
+/**
+ * Everything about a host, for when it is first reached or is again. The lines
+ * its servers said meanwhile were heard by nobody here, so each console begins
+ * again with the last of them.
+ */
+async function hearHost(id: string, set: Set) {
+  const servers = await askHost(id, set);
+  await Promise.all([
+    Promise.all([api.getShareStatus(id), api.getShareSettings(id)]).then(
+      ([status, settings]) => learn(id, set, { share: { status, settings } }),
+      () => {},
+    ),
+    ...servers
+      .filter((server) => server.running)
+      .map(async (server) => {
+        set((s) => ({ serverLogs: { ...s.serverLogs, [server.id]: [] } }));
+        const said = await api.recentServerLines(server.id).catch(() => []);
+        const recent = said.map((line) => ({ ...line, serverId: server.id }));
+        set((s) => ({
+          serverLogs: {
+            ...s.serverLogs,
+            [server.id]: joined(recent, s.serverLogs[server.id] ?? []),
+          },
+        }));
+      }),
+  ]);
+}
+
 async function askComputers(set: (change: (s: State) => Partial<State>) => void) {
   const listed = (known: Computer[]) =>
     set((s) => ({
@@ -881,6 +989,12 @@ async function askComputers(set: (change: (s: State) => Partial<State>) => void)
   // Asking is how a new name is learnt, and that this one was removed there.
   listed(await otherComputers.list());
 }
+
+/** How sharing stands on the computer a server is on. Null until that is known. */
+export const shareStatusOf = (s: State, server: Server): ShareStatus | null =>
+  server.host
+    ? (s.hosts.find((host) => host.id === server.host)?.share?.status ?? null)
+    : s.shareStatus;
 
 export function applyTheme(config: Config) {
   const root = document.documentElement;

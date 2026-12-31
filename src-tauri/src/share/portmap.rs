@@ -511,8 +511,12 @@ fn local_toward(gateway: IpAddr) -> std::io::Result<IpAddr> {
 /// reach. Anything else is this machine's public address, a tunnel's, or
 /// loopback — and none of the three is somewhere a player in the house can be
 /// sent.
+///
+/// A container has an address of its own that nobody in the house can reach, and
+/// cannot find out its computer's. So that can be said, in `GEODE_LOCAL_ADDRESS`.
 pub fn local_address(gateway: Option<IpAddr>) -> Option<IpAddr> {
-    local_from(gateway, local_toward)
+    let said = std::env::var("GEODE_LOCAL_ADDRESS").ok().and_then(|said| said.trim().parse().ok());
+    said.or_else(|| local_from(gateway, local_toward))
 }
 
 /// [`local_address`] with the question put to something other than the OS —
