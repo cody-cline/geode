@@ -551,6 +551,20 @@ mod tests {
         );
     }
 
+    /// The image builds its dependencies before the source is copied in, with an
+    /// empty file standing in for everything the manifest names. Cargo reads
+    /// them all, so a `[[test]]` with no such file stops the image from building,
+    /// and nothing else here would say so: CI does not build it.
+    #[test]
+    fn the_image_has_a_stand_in_for_every_test_the_manifest_names() {
+        let manifest: toml::Table = include_str!("../../Cargo.toml").parse().unwrap();
+        let image = include_str!("../../../container/Dockerfile");
+        for test in manifest["test"].as_array().unwrap() {
+            let file = format!("> tests/{}.rs", test["name"].as_str().unwrap());
+            assert!(image.contains(&file), "container/Dockerfile makes no stand-in {file}");
+        }
+    }
+
     /// The universal macOS bundle asks for a binary nothing builds.
     ///
     /// `tauri build --target universal-apple-darwin` lipos the *app's* binary

@@ -35,9 +35,10 @@ ARG CARGO_FLAGS="--release --locked --no-default-features --bin geoded"
 # stubs stand in for every target the manifest names — Cargo reads them all,
 # whether or not this build selects them.
 COPY src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/build.rs ./
-RUN mkdir -p src/bin \
+RUN mkdir -p src/bin tests \
     && echo "fn main() {}" > src/main.rs \
     && echo "fn main() {}" > src/bin/geoded.rs \
+    && echo "fn main() {}" > tests/sandbox.rs \
     && : > src/lib.rs \
     && cargo build $CARGO_FLAGS
 
