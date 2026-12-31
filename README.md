@@ -15,6 +15,8 @@ both.
 
 Linux packages: [.deb](https://github.com/cody-cline/geode/releases/latest/download/Geode-linux.deb) · [.rpm](https://github.com/cody-cline/geode/releases/latest/download/Geode-linux.rpm)
 
+Look after your servers from your phone: [Android app](https://github.com/cody-cline/geode/releases/download/v0.1.5/Geode-android.apk)
+
 </div>
 
 <div align="center">
