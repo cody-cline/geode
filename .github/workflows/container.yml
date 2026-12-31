@@ -40,15 +40,22 @@ jobs:
             --label "org.opencontainers.image.version=$version" \
             --label "org.opencontainers.image.licenses=GPL-3.0" .
 
-      # Everybody who has it gets this one at their next pull.
-      - name: See that it answers, and only with the token
+      # Everybody who has it gets this one at their next pull. The rights are the
+      # ones in docker-compose.yml, and Ubuntu has a lock of its own on top.
+      - name: See that it answers, only with the token, and has its sandbox
         run: |
+          sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
           token="$(openssl rand -hex 32)"
-          docker run -d --name host -p 127.0.0.1:8765:8765 -e GEODE_TOKEN="$token" "$IMAGE:$VERSION"
+          docker run -d --name host -p 127.0.0.1:8765:8765 -e GEODE_TOKEN="$token" \
+            --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+            --security-opt systempaths=unconfined --security-opt no-new-privileges:true \
+            --cap-drop ALL "$IMAGE:$VERSION"
           for _ in $(seq 30); do curl -fsSk https://127.0.0.1:8765/health && break; sleep 1; done
           asked() { curl -sk -o /dev/null -w '%{http_code}' "$@" https://127.0.0.1:8765/v1/servers; }
           test "$(asked)" = 401
           test "$(asked -H "Authorization: Bearer $token")" = 200
+          curl -sk -H "Authorization: Bearer $token" https://127.0.0.1:8765/v1/host | tee host.json
+          jq -e '.unsandboxed == null and .serversUnsandboxed == null' host.json
           docker rm -f host
 
       - name: Publish it

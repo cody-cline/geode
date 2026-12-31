@@ -16,9 +16,9 @@
 //! outside looks like, however it came, so servers are stopped properly then
 //! too.
 //!
-//! In a container there is no making one, and the container is the same thing
-//! around both. There, and on a system that will not have it, the host runs as
-//! it is and says so.
+//! Docker lets nothing inside it make one unless it is told to, which
+//! `container/docker-compose.yml` does. Where that was left out, and on a system
+//! that will not have it, the host runs as it is and says so.
 
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};

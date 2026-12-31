@@ -63,6 +63,9 @@ FROM debian:bookworm-slim
 # in a fixed JDK would be smaller but would break the moment somebody hosts a
 # version that needs a different major.
 RUN apt-get update && apt-get install -y --no-install-recommends \
+        # What Geode makes its sandboxes with: one for the host and one for each
+        # server. It also takes the `security_opt` lines in docker-compose.yml.
+        bubblewrap \
         ca-certificates \
         # The HEALTHCHECK below calls /health with it, as does the one in
         # docker-compose.yml.
@@ -103,10 +106,11 @@ ENV GEODE_HOME=/data
 #
 # in preference to GEODE_TOKEN, which still works and is what every host set up
 # before this was. The difference is `/proc/<pid>/environ`: a Minecraft server
-# here runs as this same user, so a mod inside one can read `geoded`'s own
-# environment block out of it even though `childenv.rs` keeps Geode's variables
-# out of the environment the server itself was given. A path is not a
-# credential; whoever can read the file could have read the token anyway.
+# here runs as this same user, so where Docker allows no sandbox a mod inside
+# one can read `geoded`'s own environment block out of it even though
+# `childenv.rs` keeps Geode's variables out of the environment the server itself
+# was given. A path is not a credential; whoever can read the file could have
+# read the token anyway.
 
 # The management API, over TLS with a certificate the host makes for itself and
 # keeps in /data. It prints the certificate's fingerprint when it starts, to

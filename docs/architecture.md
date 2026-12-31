@@ -727,9 +727,13 @@ Five frontend traps, each a comment in place:
   `/proc/<geoded-pid>/environ` outlives `childenv.rs` (a path there is less
   than the secret, though the same user can still open it) — `GEODE_TOKEN` itself is
   still read, and setting both is refused. Docker does not let a program inside
-  make a sandbox, so here the host and its servers run without one: the
-  container is the wall, and nothing stands between one server in it and the
-  next. Outside a container the host locks itself up (`daemon/lock.rs`), which
+  make a sandbox until it is told to, which the `security_opt` lines in the compose
+  file do: no seccomp filter, no AppArmor profile and nothing of `/proc` covered,
+  all three or it does not work. Every other right is dropped in return, and
+  `container.yml` asks the image whether it has its sandbox before it is published.
+  Without those lines the container is the only wall: nothing stands between one
+  server in it and the next, the token, or the other devices at home. In its
+  sandbox the host locks itself up (`daemon/lock.rs`), which
   hides everything but `GEODE_HOME`, so a link in there to another disk leads
   nowhere: mount the disk there instead. Give a host a `GEODE_HOME` of its own
   too. The default is the app's, with the accounts in it, and a host started there

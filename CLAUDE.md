@@ -641,7 +641,7 @@ to ship `ops.json`.
   fingerprint when it starts. It is never the one in `share/`: that one answers
   strangers. `GEODE_PLAIN_HTTP=1` turns TLS off for somebody whose own proxy
   does the encrypting, and the host says so when it starts.
-  Outside a container the host starts itself again in a sandbox
+  The host starts itself again in a sandbox
   (`daemon/lock.rs`) holding `GEODE_HOME`, the system and the Javas, and each
   server gets one of its own inside that. The process outside only waits, and
   passes on being asked to stop by closing a pipe. Whatever it hands over is

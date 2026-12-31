@@ -62,8 +62,10 @@ pub async fn unavailable() -> Option<&'static str> {
         }
     }
     Some(if in_a_container() {
-        "Geode is running in a container, and those do not allow it. The container still \
-         keeps its servers away from the rest of this computer, but not from each other."
+        "Geode is running in a container that does not let it make one. The container still \
+         keeps its servers away from the files on this computer, but not from each other or from \
+         other devices at home. The docker-compose.yml that comes with Geode has the lines that \
+         allow it, under security_opt."
     } else if std::fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
         .is_ok_and(|on| on.trim() == "1")
     {

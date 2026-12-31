@@ -33,6 +33,19 @@ services:
     # limit, so the host is what decides, not Docker.
     stop_grace_period: 125s
 
+    # Geode keeps every server in a sandbox of its own: away from the others,
+    # from the token, and from the other devices on your network. Docker does not
+    # let a program make one, and the first three lines allow it. In return the
+    # container has no other rights at all. Without these it all still runs, with
+    # the container as the only wall, and Geode says so on each server's page.
+    security_opt:
+      - seccomp=unconfined
+      - apparmor=unconfined
+      - systempaths=unconfined
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
     # The token, as a file rather than a value. Compose mounts it at
     # /run/secrets/geode_token inside the container; `secrets:` at the bottom of
     # this file is where it comes from.
@@ -43,12 +56,11 @@ services:
       # REQUIRED, and this is the way to say it: the path to the file above,
       # never the token itself.
       #
-      # A Minecraft server here runs as the same user as the host, so a mod
-      # inside one can read `geoded`'s environment block out of
-      # /proc/<pid>/environ — which is why the secret goes in a file and only
-      # the path to it goes in the environment. It is a narrower door, not a
-      # closed one: the same user can still open the file, so run only mods you
-      # would trust with this host.
+      # A Minecraft server here runs as the same user as the host. Without the
+      # sandbox above, a mod inside one can read `geoded`'s environment block out
+      # of /proc/<pid>/environ — which is why the secret goes in a file and only
+      # the path to it goes in the environment. That is a narrower door, not a
+      # closed one: the same user can still open the file. The sandbox closes it.
       GEODE_TOKEN_FILE: /run/secrets/geode_token
 
       # The older way, still read exactly as it always was, and what every host
