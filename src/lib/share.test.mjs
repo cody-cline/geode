@@ -27,6 +27,7 @@ import {
   UNNAMEABLE_NOTE,
   joinInput,
   joinStep,
+  linkAddress,
   linkKind,
   linkPendingReason,
   linksPointAtOldAddress,
@@ -1517,6 +1518,20 @@ test("copiedByReason keeps one list per reason, in a fixed order, and leaves out
   // A file that travels as a link is in no reason's list.
   assert.ok(!listed.some((group) => group.files.some((file) => file.fileName === "linked.jar")));
   assert.deepEqual(copiedByReason([journey("linked.jar", null)]), []);
+});
+
+test("a joined instance says where its link goes, as Rust writes an address", () => {
+  const to = (address) => linkAddress({ address, code: "c" });
+  assert.equal(to({ kind: "direct", host: "192.168.1.5", port: 25590 }), "192.168.1.5:25590");
+  // An IPv6 address is full of colons, so the brackets keep the port apart.
+  assert.equal(to({ kind: "direct", host: "fd00::5", port: 25590 }), "[fd00::5]:25590");
+  assert.equal(to({ kind: "https", url: "https://pack.example.org" }), "https://pack.example.org");
+  // On the page itself and in its Settings, or a link that broke is only found by a toast.
+  for (const file of ["../views/InstanceView.tsx", "../views/instance/SettingsTab.tsx"]) {
+    const source = readFileSync(new URL(file, import.meta.url), "utf8");
+    assert.match(source, /linkAddress\(instance\.joined\)/, file);
+    assert.match(source, /<ServerLinkModal/, file);
+  }
 });
 
 test("exportSummary never tells a Prism recipient to download anything", () => {

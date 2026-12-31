@@ -15,6 +15,7 @@ import type {
   Group,
   Instance,
   JoinInput,
+  JoinLink,
   JoinOutcome,
   JoinPreview,
   PackArrival,
@@ -1153,6 +1154,13 @@ export function signInLine(accounts: number, unread: boolean): StatusLine | null
     detail:
       "Nobody is signed in to Geode yet. You can import this now, but Minecraft will not start without the Microsoft account that owns it.",
   };
+}
+
+/** Where a link goes, as `Address::display` writes it in Rust. */
+export function linkAddress({ address }: JoinLink): string {
+  if (address.kind === "https") return address.url;
+  const host = address.host.includes(":") ? `[${address.host}]` : address.host;
+  return `${host}:${address.port}`;
 }
 
 /**

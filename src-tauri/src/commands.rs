@@ -4337,11 +4337,11 @@ async fn preview_join_at(
 /// Save a link onto the instances already joined from the server it names.
 ///
 /// This is how a player given a new link after their server's password was
-/// replaced keeps their instance updating, instead of joining again into a
-/// second one. It is only ever a new password for the same server: the address
-/// has to be the one the instance was joined at, and the server answering
-/// there has to be the same server it was joined from, which is why this asks
-/// it rather than believing the link.
+/// replaced, or after it moved to another computer, keeps their instance
+/// updating instead of joining again into a second one. It is only ever the
+/// same server: the one answering at the link's address has to be the one this
+/// instance was joined from, which is why this asks it rather than believing
+/// the link.
 async fn relink(
     paths: &crate::paths::Paths,
     id: &str,
@@ -4351,14 +4351,9 @@ async fn relink(
     // link off the internet.
     let link = share::link::Link::parse(&link.to_url())?;
     let inst = instance::load(paths, id).await?;
-    let Some(joined) = inst.joined.as_ref() else {
+    let Some(held) = inst.joined.map(|joined| joined.address) else {
         return Err(Error::msg("this instance was not joined from a server"));
     };
-    if joined.address != link.address {
-        return Err(Error::msg(
-            "that link is for a different address than this instance was joined from",
-        ));
-    }
     let server_id = inst.joined_server_id.clone();
     let preview = share::join::preview(link).await?;
     if preview.info.server_id.is_empty()
@@ -4383,7 +4378,7 @@ async fn relink(
         let same_server = copy
             .joined
             .as_ref()
-            .is_some_and(|joined| joined.address == link.address)
+            .is_some_and(|joined| joined.address == held)
             && copy.joined_server_id == server_id;
         if !same_server {
             continue;
@@ -5983,16 +5978,6 @@ mod tests {
         .expect_err("another server on the same machine");
         assert!(err.to_string().contains("different server"), "{err}");
 
-        // The right password, somewhere this instance was never joined from.
-        let err = relink(
-            &player.paths,
-            &id,
-            loopback(&admin.paths, 25591, &replaced.code).await,
-        )
-        .await
-        .expect_err("another address");
-        assert!(err.to_string().contains("different address"), "{err}");
-
         assert_eq!(
             instance::load(&player.paths, &id)
                 .await
@@ -6065,6 +6050,42 @@ mod tests {
         );
 
         host.stop().await;
+    }
+
+    /// A server that moved to another computer answers at another address, and
+    /// every copy joined from it follows. An address nobody answers at changes
+    /// nothing.
+    #[tokio::test]
+    async fn a_link_to_where_the_server_moved_is_followed_by_every_copy() {
+        let admin = Scratch::new("cmd-moved-admin");
+        let (server, share) = shared_server(&admin.paths).await;
+        let before = share::host::Host::start(admin.paths.clone(), 0, None).await.unwrap();
+
+        let player = Scratch::new("cmd-moved-player");
+        let state = AppState::new(player.paths.clone(), crate::config::Config::default());
+        let joined = loopback(&admin.paths, before.local_addr.port(), &share.code).await;
+        let first = join_over(&state, &admin.paths, &server, &joined).await;
+        let second = join_over(&state, &admin.paths, &server, &joined).await;
+
+        let after = share::host::Host::start(admin.paths.clone(), 0, None).await.unwrap();
+        let moved = loopback(&admin.paths, after.local_addr.port(), &share.code).await;
+        assert_ne!(moved.address, joined.address);
+        before.stop().await;
+
+        relink(&player.paths, &first, joined.clone())
+            .await
+            .expect_err("nobody answers at the old address any more");
+        let address_of = |id: &str| {
+            let (paths, id) = (player.paths.clone(), id.to_string());
+            async move { instance::load(&paths, &id).await.unwrap().joined.unwrap().address }
+        };
+        assert_eq!(address_of(&first).await, joined.address);
+
+        relink(&player.paths, &first, moved.clone()).await.unwrap();
+        assert_eq!(address_of(&first).await, moved.address);
+        assert_eq!(address_of(&second).await, moved.address);
+
+        after.stop().await;
     }
 
     /// Add files is a way into the mods folder like any other, so it obeys the

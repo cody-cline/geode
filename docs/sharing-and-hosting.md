@@ -260,8 +260,10 @@ connects straight to the admin's machine. Nothing sits in the middle.
   warning before the address has actually changed and no popup either way: the
   mapping's renewals and the manual detector re-read the address every half
   hour, and the note follows the status they announce. What this does not do is
-  move a player's existing instance to the new address — relinking still needs
-  the address the instance was joined at.
+  move a player's existing instance to the new address: opening the new link
+  offers to import it again, because an instance is recognised by the address it
+  was joined at. The player puts the new link on the instance themselves, from
+  its "Linked to" label (`ServerLinkModal.tsx`).
 - The router is asked to open the port over UPnP (`portmap.rs`): leased for an
   hour, renewed at half, removed on exit, and retried after ten seconds —
   doubling to a minute — whenever an attempt fails. A router that only grants
@@ -866,10 +868,11 @@ connects straight to the admin's machine. Nothing sits in the middle.
   nothing they hold. Opening it finds their instance by the server's id rather
   than by the password (`join::existing_instance`), the dialog says the
   password has changed, and Open instance saves the new link onto that instance
-  (`relink`) instead of joining into a second copy. Only for the same server,
-  and only at the same address: the link is asked who is answering there, and a
-  different `serverId` — the machine's other server, say — or an address the
-  instance was not joined at is refused, with the instance untouched. One
+  (`relink`) instead of joining into a second copy. Only for the same server: the
+  link is asked who is answering there, and a different `serverId` — the
+  machine's other server, say — is refused, with the instance untouched. The
+  address may be another one, which is how an instance follows a server that
+  moved. One
   joined before servers sent their id has none recorded until its first
   successful update, and until then is found only by its password. The new link
   is saved onto **every** instance joined from that server at that address, not

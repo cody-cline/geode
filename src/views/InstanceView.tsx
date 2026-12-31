@@ -20,6 +20,7 @@ import AccountsModal from "../components/AccountsModal";
 import ExportModal from "../components/ExportModal";
 import InstanceIcon from "../components/InstanceIcon";
 import PackLinkBuildModal from "../components/PackLinkBuildModal";
+import ServerLinkModal from "../components/ServerLinkModal";
 import ShareMenu from "../components/ShareMenu";
 import StopGameModal from "../components/StopGameModal";
 import SyncChip from "../components/SyncChip";
@@ -37,7 +38,7 @@ import { hashHue, relativeTime } from "../lib/format";
 import { HELD_SAYS, instanceHeld } from "../lib/held";
 import { rovingKey } from "../lib/rovingFocus";
 import { formatDuration, useStore } from "../lib/store";
-import { EXPORT_FORMATS } from "../lib/share";
+import { EXPORT_FORMATS, linkAddress } from "../lib/share";
 import { playedElsewhere, syncSentence } from "../lib/sync";
 import { LOADERS } from "../lib/types";
 import type { ContentKind, PackFormat } from "../lib/types";
@@ -115,6 +116,7 @@ export default function InstanceView({
   const [browsing, setBrowsing] = useState(false);
   const [exportAs, setExportAs] = useState<PackFormat | null>(null);
   const [makingLink, setMakingLink] = useState(false);
+  const [linking, setLinking] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   // Stopping is SIGKILL, so it asks here exactly as it does on the library
   // card — one warning written once, in `StopGameModal`.
@@ -261,6 +263,16 @@ export default function InstanceView({
                   {pack.name} {pack.version}
                 </span>
               ))}
+            {instance.joined && (
+              <button
+                className={clsx("badge", styles.packLink)}
+                onClick={() => setLinking(true)}
+                title="Its mods come from this server. Click to change the link."
+              >
+                <LinkIcon size={10} />
+                Linked to {linkAddress(instance.joined)}
+              </button>
+            )}
             <SyncChip sync={sync} />
           </div>
           {pack?.summary && <p className={styles.packSummary}>{pack.summary}</p>}
@@ -397,6 +409,13 @@ export default function InstanceView({
         />
       )}
       {makingLink && <PackLinkBuildModal onClose={() => setMakingLink(false)} />}
+      {linking && instance.joined && (
+        <ServerLinkModal
+          instance={instance}
+          joined={instance.joined}
+          onClose={() => setLinking(false)}
+        />
+      )}
       {signingIn && <AccountsModal onClose={() => setSigningIn(false)} />}
       {stopping && (
         <StopGameModal instance={instance} onClose={() => setStopping(false)} />

@@ -7,12 +7,14 @@ import ImageField from "../../components/ImageField";
 import GameSandboxSetting from "../../components/GameSandboxSetting";
 import Log4ShellSetting from "../../components/Log4ShellSetting";
 import ReplanModal from "../../components/ReplanModal";
+import ServerLinkModal from "../../components/ServerLinkModal";
 import StatusNote from "../../components/StatusNote";
 import { duplicateInstance } from "../../lib/actions";
 import { api, errorMessage } from "../../lib/api";
 import {
   forbiddenPlayerHint,
   lastSyncLine,
+  linkAddress,
   serverSettingsHint,
   yourSetting,
 } from "../../lib/share";
@@ -133,6 +135,7 @@ export default function SettingsTab({ instance }: { instance: Instance }) {
   const [duplicating, setDuplicating] = useState(false);
   const [changingServerSide, setChangingServerSide] = useState(false);
   const [changingSettings, setChangingSettings] = useState(false);
+  const [linking, setLinking] = useState(false);
   /** The "where else could this run?" dialog, open or not. */
   const [asking, setAsking] = useState(false);
   const [systemMemory, setSystemMemory] = useState<number | null>(null);
@@ -770,6 +773,24 @@ export default function SettingsTab({ instance }: { instance: Instance }) {
         {instance.joined && (
           <section className={styles.section}>
             <h2 className={styles.sectionTitle}>Server</h2>
+            <div>
+              <span className="label">Linked to</span>
+              <p>{linkAddress(instance.joined)}</p>
+            </div>
+            <button
+              className="btn btn-sm"
+              style={{ alignSelf: "flex-start" }}
+              onClick={() => setLinking(true)}
+            >
+              Change link
+            </button>
+            {linking && (
+              <ServerLinkModal
+                instance={instance}
+                joined={instance.joined}
+                onClose={() => setLinking(false)}
+              />
+            )}
             <label
               className={viewStyles.settingToggle}
               title={instance.running ? "Stop the game to change this" : undefined}
