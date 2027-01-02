@@ -267,6 +267,15 @@ export interface ListedClientOnly {
  * while the server ran and that Geode did not put there. The server does not
  * load it and no player gets it until the admin says so.
  */
+/** An address at home a server was kept from connecting to. */
+export interface Refused {
+  to: string;
+  /** The last time, in seconds since 1970. */
+  at: number;
+  /** Whether the admin has been asked about it, which is done once. */
+  seen: boolean;
+}
+
 export interface HeldBack {
   /** From the server's run directory: `mods/x.jar`. */
   path: string;
@@ -331,6 +340,11 @@ export interface ServerSettings {
   allowUnsandboxed: boolean;
   /** Let it connect to other devices on the same network. Off by default. */
   allowHomeNetwork: boolean;
+  /**
+   * The only ones it may connect to while that is off, as `address:port`. A
+   * change counts right away. Absent from a host with an older Geode.
+   */
+  homeAllowed?: string[];
   /**
    * Whether a headless host starts this server when it starts.
    *
@@ -1016,6 +1030,8 @@ export interface Config {
    */
   trayExplained: boolean;
   concurrentDownloads: number;
+  /** Ask, when a server's page is opened, about what it was kept from at home. */
+  askAboutRefused: boolean;
   showSnapshots: boolean;
   /** The one Geode version "Skip this one" was pressed for, if any. */
   skippedUpdate: string | null;

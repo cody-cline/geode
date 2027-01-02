@@ -182,6 +182,8 @@ calls! {
     allow_server_held_back(id: String, files: Vec<crate::server::held_back::HeldBack>)
     about_held_back(id: String, files: Vec<crate::server::held_back::HeldBack>)
     delete_server_held_back(id: String, files: Vec<crate::server::held_back::HeldBack>)
+    list_server_refused(id: String)
+    server_refused_seen(id: String)
     check_server_content_updates(id: String)
     apply_server_content_update(id: String, provider: String, project_id: String, version_id: String, kind: String)
     link_untracked_server_content(id: String)
@@ -983,6 +985,19 @@ pub async fn clear_server_image(cx: &Control<'_>, id: String, slot: String) -> R
 /// Stop a job that says how far it is under this name.
 pub async fn cancel_task(cx: &Control<'_>, id: String) -> Result<bool> {
     Ok(cx.state.cancel(&id))
+}
+
+/// What this server was kept from connecting to on the home network lately.
+pub async fn list_server_refused(
+    cx: &Control<'_>,
+    id: String,
+) -> Result<Vec<crate::server::refused::Refused>> {
+    crate::server::refused::list(&cx.state.paths, &id).await
+}
+
+/// The admin has been asked about those, so not to ask again.
+pub async fn server_refused_seen(cx: &Control<'_>, id: String) -> Result<()> {
+    crate::server::refused::seen(&cx.state.paths, &id).await
 }
 
 /// What this server put among its own mods and plugins while it ran, which it

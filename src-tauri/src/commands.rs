@@ -53,6 +53,7 @@ pub struct ConfigPatch {
     pub accent: Option<String>,
     pub hide_on_launch: Option<bool>,
     pub close_to_tray: Option<bool>,
+    pub ask_about_refused: Option<bool>,
     pub concurrent_downloads: Option<usize>,
     pub show_snapshots: Option<bool>,
     /// "Skip this one", and `Some(None)` for "stop skipping it".
@@ -108,6 +109,9 @@ pub async fn set_config(
     }
     if let Some(v) = patch.close_to_tray {
         config.close_to_tray = v;
+    }
+    if let Some(v) = patch.ask_about_refused {
+        config.ask_about_refused = v;
     }
     if let Some(v) = patch.concurrent_downloads {
         config.concurrent_downloads = v.clamp(1, 64);
@@ -2409,6 +2413,24 @@ pub async fn add_local_server_content(
     files: Vec<String>,
 ) -> Result<usize> {
     control::add_local_server_content(&here(app, &state), id, kind, files).await
+}
+
+#[tauri::command]
+pub async fn list_server_refused(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<crate::server::refused::Refused>> {
+    control::list_server_refused(&here(app, &state), id).await
+}
+
+#[tauri::command]
+pub async fn server_refused_seen(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<()> {
+    control::server_refused_seen(&here(app, &state), id).await
 }
 
 #[tauri::command]

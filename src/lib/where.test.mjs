@@ -41,6 +41,8 @@ test("everything a server's page asks for can be done on a host", async () => {
     "../views/server/Properties.tsx",
     "../views/server/ShareTab.tsx",
     "../components/DeleteServerModal.tsx",
+    "../components/HomeNetwork.tsx",
+    "../components/RefusedModal.tsx",
     "../components/RenameModal.tsx",
   ]) {
     for (const [, call] of (await read(screen)).matchAll(/\bapi\s*\.\s*(\w+)/g)) {

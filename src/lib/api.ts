@@ -23,6 +23,7 @@ import type {
   Group,
   GroupTally,
   HeldBack,
+  Refused,
   InstallReport,
   Instance,
   InstanceOverrides,
@@ -594,6 +595,9 @@ export const api = {
     placeOf(id).host === null
       ? invoke<number>("add_local_server_content", { id, kind, files })
       : command<number>("add_files_on_host", { ...placeOf(id), kind, files }),
+  /** What this server was kept from connecting to on the home network lately. */
+  listServerRefused: (id: string) => invoke<Refused[]>("list_server_refused", { id }),
+  serverRefusedSeen: (id: string) => invoke<void>("server_refused_seen", { id }),
   /**
    * What this server put among its own mods and plugins, which it does not load
    * and players do not get.

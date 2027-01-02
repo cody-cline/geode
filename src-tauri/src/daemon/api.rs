@@ -2960,8 +2960,12 @@ mod tests {
         };
 
         assert!(patch(serde_json::json!({ "memoryMb": 2048 })).starts_with("HTTP/1.1 200 "));
-        for only_there in ["allowUnsandboxed", "allowHomeNetwork"] {
-            let answer = patch(serde_json::json!({ "memoryMb": 1024, only_there: true }));
+        for (only_there, to) in [
+            ("allowUnsandboxed", serde_json::json!(true)),
+            ("allowHomeNetwork", serde_json::json!(true)),
+            ("homeAllowed", serde_json::json!(["192.168.1.1:80"])),
+        ] {
+            let answer = patch(serde_json::json!({ "memoryMb": 1024, only_there: to }));
             assert!(answer.starts_with("HTTP/1.1 400 ") && answer.contains("say yes"), "{answer}");
         }
         let kept = crate::server::load(&computer.scratch.paths, "survival").await.unwrap().settings;

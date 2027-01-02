@@ -15,7 +15,7 @@ Knowing which of these a change belongs to is most of navigating this codebase.
 | Thing | Rust | What it is |
 |---|---|---|
 | **Instances** | `instance/`, `install/`, `launch/`, `meta/`, `auth/`, `java.rs` | A playable client: a Minecraft version, a loader, mods, worlds. Installed, then launched as a JVM. |
-| **Servers** | `server/` (18 files) | A server Geode installs, runs, and talks to over stdin, here or on a `geoded` host (`hosts.rs`). 14 kinds (`ServerKind`), backups, scheduled tasks, `server.properties`, the whitelist, ops and bans, a command probe. |
+| **Servers** | `server/` (19 files) | A server Geode installs, runs, and talks to over stdin, here or on a `geoded` host (`hosts.rs`). 14 kinds (`ServerKind`), backups, scheduled tasks, `server.properties`, the whitelist, ops and bans, a command probe. |
 | **Plans** | `plan/` | A *versionless* list of mods. You collect mods first; the resolver works out afterwards which loader and Minecraft version can run all of them. A mod can be held to one version by hand, and then only that file counts. |
 | **Shares** | `share/` (16 files), `deeplink.rs` | Three shapes: a `.geodepack` file you hand over, a server serving its pack to its own players over TLS (`geode://join`), and a pack the sharer uploaded wherever they already put files, whose `geode://pack?url=…&h=…` carries the address and the SHA-256 and nothing else (`share/packlink.rs`). Both kinds of link are handed out behind a web address, whose page (the repository `geode-join`) opens them and is never sent what is in them. Geode hosts nothing and holds no account anywhere. Carries provider content **by reference**, not by copying bytes. |
 
@@ -38,7 +38,7 @@ cargo test --lib           # unit tests — offline, fast, the ones that gate a 
 cargo clippy --all-targets # expected to be clean; treat a warning as a failure
 ```
 
-`npm test` runs `node --test src/lib/*.test.mjs` — today that is twenty
+`npm test` runs `node --test src/lib/*.test.mjs` — today that is twenty-one
 files, `src/lib/share.test.mjs`, `src/lib/sync.test.mjs`, `src/lib/manage.test.mjs`, `src/lib/blocked.test.mjs`,
 `src/lib/pack-update.test.mjs`, `src/lib/update.test.mjs`,
 `src/lib/types.test.mjs`, `src/lib/retarget.test.mjs`,
@@ -47,7 +47,8 @@ files, `src/lib/share.test.mjs`, `src/lib/sync.test.mjs`, `src/lib/manage.test.m
 `src/lib/serverConsole.test.mjs`, `src/lib/boundary.test.mjs`,
 `src/lib/glossary.test.mjs`, `src/lib/richtext.test.mjs`,
 `src/lib/plan.test.mjs`, `src/lib/held.test.mjs`,
-`src/lib/row-menu.test.mjs` and `src/lib/where.test.mjs`. Fourteen of those are
+`src/lib/row-menu.test.mjs`, `src/lib/homeNetwork.test.mjs` and
+`src/lib/where.test.mjs`. Fourteen of those are
 worth knowing apart. `types.test.mjs` is the only check anywhere that
 `types.ts` really mirrors the Rust struct it claims to — it reads the text of
 `types.ts` and `Settings.tsx` and asserts that the `close_to_tray` field
@@ -204,7 +205,7 @@ reads Sinytra Connector's real files for exactly this reason. The same trap in
 reverse: a server kind's mod loader is a fact about that software, not a guess
 (Banner is Fabric-based, not NeoForge — `ServerKind::mod_loader`).
 
-**`commands.rs` stays thin: validate, delegate, return.** 192 of the 193
+**`commands.rs` stays thin: validate, delegate, return.** 194 of the 195
 `#[tauri::command]` functions live there (the odd one out is
 `deeplink::take_pending_join`), and logic belongs in the module that owns it so
 the headless path can reach it too. A new command must be added in **two**
@@ -249,7 +250,8 @@ real start needs it.** A server, an installer, BuildTools and a Forge processor
 all go through `sandbox::java`; a test in `childenv.rs` reads the three files
 that start them. Each has its own folder, its Java and the network, which is
 not limited, except that on Linux a running server opens no connection to
-another device at home (`sandbox/home.rs`). When something does not work in
+another device at home but the addresses its admin allowed (`sandbox/home.rs`).
+What it was kept from is written down, and its page asks about it. When something does not work in
 there, find the one path it lacks, and never open the folder around it:
 `servers/<id>/` holds `share.json`, which is why the probe has a `probe/` of its
 own to write in. Nothing inside can make
@@ -267,7 +269,7 @@ server when it starts and for a game when its Multiplayer screen opens, and
 never touches a rule itself. A game has a sandbox on all three. A computer
 that cannot sandbox still starts the server, and says so on its page and in its
 console. The off switch, `allow_unsandboxed`, is never set by a pack or a
-transfer, and neither are `allow_home_network` on a server and
+transfer, and neither are `allow_home_network` and `home_allowed` on a server and
 `allow_microphone` on an instance. A game has the microphone until somebody says
 no, because voice chat should just work.
 
@@ -530,7 +532,7 @@ hundreds.
 ```
 config.json  accounts.json  hosts.json
 instances/<id>/         instance.json, media/, world-backups/, home/, .minecraft/
-servers/<id>/           server.json, share.json, held-back.json, held-back/, media/, run/, backups/, probe/
+servers/<id>/           server.json, share.json, refused.json, held-back.json, held-back/, media/, run/, backups/, probe/
 plans/<id>.json         versionless mod lists
 versions/<id>/          merged (mc + loader) manifest and jar
 transfers/<id>/         a server arriving from another machine, not yet whole

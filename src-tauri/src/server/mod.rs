@@ -23,10 +23,13 @@ pub mod meta;
 pub mod players;
 pub mod probe;
 pub mod properties;
+pub mod refused;
 pub mod run;
 pub mod schedule;
 pub mod share;
 pub mod transfer;
+
+use std::net::SocketAddr;
 
 use serde::{Deserialize, Serialize};
 
@@ -310,6 +313,9 @@ pub struct ServerSettings {
     /// database, from inside its sandbox. Without this only players there can
     /// connect to it. See `sandbox/home.rs`.
     pub allow_home_network: bool,
+    /// The only ones it may connect to while that is off. Read again whenever
+    /// it tries, so a change counts without a restart.
+    pub home_allowed: Vec<SocketAddr>,
     /// Start this server when a headless host starts.
     ///
     /// Off by default, and asked for rather than inferred: a host that
@@ -338,6 +344,7 @@ impl Default for ServerSettings {
             allow_log4shell: false,
             allow_unsandboxed: false,
             allow_home_network: false,
+            home_allowed: Vec::new(),
             start_with_host: false,
         }
     }
@@ -359,6 +366,15 @@ impl ServerSettings {
                  this if it needs one of them, such as a database or another server."
                     .into(),
             );
+        }
+        let more: Vec<_> = new.home_allowed.iter().filter(|to| !self.home_allowed.contains(to)).collect();
+        if !more.is_empty() {
+            let more: Vec<_> = more.iter().map(|to| to.to_string()).collect();
+            asks.push(format!(
+                "This server could connect to {} on your network, and so could anybody who breaks \
+                 into it. Only do this if you know what is there.",
+                more.join(", ")
+            ));
         }
         (!asks.is_empty()).then(|| asks.join("\n\n"))
     }
@@ -1542,6 +1558,12 @@ mod tests {
         let home = ServerSettings { allow_home_network: true, ..kept.clone() };
         assert!(kept.needs_a_yes(&home).unwrap().contains("other devices on your network"));
         assert_eq!(home.needs_a_yes(&kept), None);
+        let at = |port: u16| SocketAddr::from(([192, 168, 1, 20], port));
+        let one = ServerSettings { home_allowed: vec![at(80)], ..kept.clone() };
+        let two = ServerSettings { home_allowed: vec![at(3306), at(80)], ..kept.clone() };
+        let asked = one.needs_a_yes(&two).unwrap();
+        assert!(asked.contains("192.168.1.20:3306") && !asked.contains(":80"), "{asked}");
+        assert_eq!(two.needs_a_yes(&one), None);
         assert_eq!(kept.needs_a_yes(&ServerSettings { memory_mb: 8192, ..kept.clone() }), None);
     }
 

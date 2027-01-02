@@ -424,6 +424,21 @@ function Appearance({ update }: { update: Updater }) {
             </span>
           </span>
         </label>
+        <label className={styles.toggleRow}>
+          <input
+            type="checkbox"
+            checked={config.askAboutRefused}
+            onChange={(e) => update({ askAboutRefused: e.target.checked })}
+          />
+          <span>
+            <strong>Ask when a server was kept from your network</strong>
+            <span className={styles.toggleHint}>
+              When you open a server, Geode asks about connections to your other
+              devices that it blocked. Off, they are only listed in the
+              server&rsquo;s own Settings.
+            </span>
+          </span>
+        </label>
       </section>
 
       <section className={styles.section}>

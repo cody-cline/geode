@@ -334,6 +334,8 @@ pub fn run() {
             commands::set_instance_image,
             commands::set_server_image,
             commands::add_local_server_content,
+            commands::list_server_refused,
+            commands::server_refused_seen,
             commands::list_server_held_back,
             commands::allow_server_held_back,
             commands::delete_server_held_back,

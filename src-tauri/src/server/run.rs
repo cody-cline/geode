@@ -1320,7 +1320,11 @@ async fn spawn(
     let started = if !sandboxed || server.settings.allow_home_network {
         command.spawn()
     } else if crate::sandbox::home::possible() {
-        crate::sandbox::home::spawn(&mut command, refused_at_home(sink, &server.id))
+        crate::sandbox::home::spawn(
+            &mut command,
+            allowed_at_home(paths, &server.id),
+            refused_at_home(sink, paths, &server.id),
+        )
     } else {
         let why = "This Linux cannot keep a server from the other devices on your network, so \
                    this one can reach them.";
@@ -1478,17 +1482,47 @@ async fn spawn(
 /// Say in the console which device at home a server was kept from. Somebody
 /// whose database is there has to learn why it does not answer.
 #[cfg(target_os = "linux")]
-fn refused_at_home(sink: &EventSink, id: &str) -> impl Fn(std::net::SocketAddr) + Send + Sync {
-    let (sink, id) = (sink.clone(), id.to_string());
+fn refused_at_home(
+    sink: &EventSink,
+    paths: &Paths,
+    id: &str,
+) -> impl Fn(std::net::SocketAddr) + Send + Sync {
+    let (sink, paths, id) = (sink.clone(), paths.clone(), id.to_string());
+    let runtime = tokio::runtime::Handle::current();
     move |to| {
         super::schedule::announce(
             &sink,
             &id,
             format!(
                 "Kept this server from connecting to {to}, another device on your network. If it \
-                 needs that, allow it in this server's Settings, under Sandbox."
+                 needs that, allow it in this server's Settings, under Home network."
             ),
         );
+        let (paths, id) = (paths.clone(), id.clone());
+        runtime.spawn(async move {
+            let now = chrono::Utc::now().timestamp();
+            if let Err(e) = super::refused::note(&paths, &id, to, now).await {
+                crate::ownlog::failed(Some(&format!("server:{id}")), &e.to_string());
+            }
+        });
+    }
+}
+
+/// What the admin lets this server connect to at home, as it is on the disk
+/// each time it is asked. One that cannot be read allows nothing.
+#[cfg(target_os = "linux")]
+fn allowed_at_home(
+    paths: &Paths,
+    id: &str,
+) -> impl Fn(std::net::SocketAddr) -> bool + Send + Sync {
+    #[derive(serde::Deserialize)]
+    struct Saved {
+        settings: super::ServerSettings,
+    }
+    let file = paths.server(id).join("server.json");
+    move |to| {
+        let saved = std::fs::read(&file).ok().and_then(|bytes| serde_json::from_slice::<Saved>(&bytes).ok());
+        saved.is_some_and(|saved| saved.settings.home_allowed.contains(&to))
     }
 }
 
@@ -1703,6 +1737,61 @@ mod tests {
     use super::*;
     use crate::instance::jar::tests::fabric_jar;
     use crate::paths::Scratch;
+
+    /// What an admin allows counts for a server that is already running, and
+    /// what it was kept from before that is there to be asked about.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_address_allowed_at_home_counts_without_a_restart() {
+        use crate::sandbox::{command, home, unavailable, Reach};
+        let python = Path::new("/usr/bin/python3");
+        if unavailable().await.is_some() || !home::possible() || !python.exists() {
+            assert!(std::env::var_os("CI").is_none(), "nothing was tested");
+            return;
+        }
+        let scratch = Scratch::new("allowed-at-home");
+        let paths = &scratch.paths;
+        let mut server = server(ServerKind::Paper);
+        server.save(paths).await.unwrap();
+        let sink: EventSink = Arc::new(crate::events::Recorder::default());
+
+        // From an address nothing can leave by, so nothing is sent: once Geode
+        // lets it through, Linux is what says no.
+        let script = "import socket, sys\n\
+                      for _ in sys.stdin:\n\
+                      \x20   c = socket.socket(); c.bind(('127.0.0.1', 0))\n\
+                      \x20   try: c.connect(('10.255.255.254', 90))\n\
+                      \x20   except OSError as e: print(e.errno, flush=True)";
+        let mut command = command(python, &Reach::default().outlives_geode());
+        command.args(["-c", script]).stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut child = home::spawn(
+            &mut command,
+            allowed_at_home(paths, &server.id),
+            refused_at_home(&sink, paths, &server.id),
+        )
+        .unwrap();
+        let mut asks = child.stdin.take().unwrap();
+        let mut answers = BufReader::new(child.stdout.take().unwrap()).lines();
+
+        asks.write_all(b"\n").await.unwrap();
+        assert_eq!(answers.next_line().await.unwrap().unwrap(), libc::EHOSTUNREACH.to_string());
+        let mut refused = Vec::new();
+        for _ in 0..100 {
+            refused = super::super::refused::list(paths, &server.id).await.unwrap();
+            if !refused.is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(refused[0].to, "10.255.255.254:90".parse().unwrap());
+
+        server.settings.home_allowed = vec![refused[0].to];
+        server.save(paths).await.unwrap();
+        asks.write_all(b"\n").await.unwrap();
+        assert_eq!(answers.next_line().await.unwrap().unwrap(), libc::EINVAL.to_string());
+        drop(asks);
+        child.wait().await.unwrap();
+    }
 
     fn server(kind: ServerKind) -> Server {
         let mut s = Server::new("Test".into(), kind, "1.21.1".into());

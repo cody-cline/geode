@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 
 import DeleteServerModal from "../components/DeleteServerModal";
+import HomeNetwork from "../components/HomeNetwork";
 import ImageField from "../components/ImageField";
 import Log4ShellSetting from "../components/Log4ShellSetting";
 import SandboxSetting from "../components/SandboxSetting";
@@ -37,6 +38,7 @@ import LogFilesPanel from "../components/LogFilesPanel";
 import type { LogSource } from "../components/LogFilesPanel";
 import InstanceIcon from "../components/InstanceIcon";
 import Modal from "../components/Modal";
+import RefusedModal from "../components/RefusedModal";
 import TransferServerModal from "../components/TransferServerModal";
 import Browse from "./Browse";
 import GraphTab from "./instance/GraphTab";
@@ -66,6 +68,7 @@ import type {
   BackupInfo,
   CommandNode,
   ContentKind,
+  Refused,
   Schedule,
   Server,
   ServerLine,
@@ -255,6 +258,24 @@ export default function ServerView({ id }: { id: string }) {
   }, [adding, id, reportError]);
 
   const server = servers.find((s) => s.id === id);
+
+  // Once for each time this page is opened, and not while somebody is on it.
+  const [refused, setRefused] = useState<Refused[]>([]);
+  const asks = useStore((s) => s.config?.askAboutRefused);
+  const keeps =
+    server?.keepsFromHome &&
+    server.settings.homeAllowed !== undefined &&
+    !server.settings.allowHomeNetwork &&
+    !server.settings.allowUnsandboxed;
+  const asked = useRef(false);
+  useEffect(() => {
+    if (!asks || !keeps || asked.current) return;
+    asked.current = true;
+    api
+      .listServerRefused(id)
+      .then((all) => setRefused(all.filter((one) => !one.seen)))
+      .catch(() => {});
+  }, [id, asks, keeps]);
 
   useEffect(() => {
     if (servers.length > 0 && !server) navigate({ view: "servers" });
@@ -808,6 +829,10 @@ export default function ServerView({ id }: { id: string }) {
         <SettingsTab server={server} />
       )}
       </div>
+
+      {refused.length > 0 && (
+        <RefusedModal server={server} refused={refused} onClose={() => setRefused([])} />
+      )}
 
       {askEula && (
         <Modal
@@ -1370,6 +1395,12 @@ function SettingsTab({ server }: { server: Server }) {
   // left standing in it would read as a change and be saved back.
   useEffect(() => setName(server.name), [server.name]);
   const [draft, setDraft] = useState<ServerSettings>(server.settings);
+  // These save themselves, here and from the popup, and would be put back by
+  // the next save of this form.
+  useEffect(
+    () => setDraft((was) => ({ ...was, homeAllowed: server.settings.homeAllowed })),
+    [server.settings.homeAllowed],
+  );
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [transferring, setTransferring] = useState(false);
@@ -1545,29 +1576,34 @@ function SettingsTab({ server }: { server: Server }) {
           allowed={draft.allowUnsandboxed}
           onChange={(allowUnsandboxed) => setDraft({ ...draft, allowUnsandboxed })}
           limitsNetwork={server.keepsFromHome}
-        >
-          {server.keepsFromHome && !draft.allowUnsandboxed && (
-            <label className={styles.settingToggle}>
-              <input
-                type="checkbox"
-                checked={draft.allowHomeNetwork}
-                onChange={(e) =>
-                  setDraft({ ...draft, allowHomeNetwork: e.target.checked })
-                }
-              />
-              <span>
-                <strong>Let it connect to other devices on your network</strong>
-                <span className={styles.settingWhy}>
-                  Off, somebody who breaks into this server cannot connect from
-                  it to your router or your other computers. Players can join
-                  either way. Turn it on if the server needs one of them, such
-                  as a database or another server. Takes effect next start.
-                </span>
-              </span>
-            </label>
-          )}
-        </SandboxSetting>
+        />
       </section>
+
+      {server.keepsFromHome && !draft.allowUnsandboxed && (
+        <section className={styles.section}>
+          <h2 className={styles.sectionTitle}>Home network</h2>
+          <label className={styles.settingToggle} style={{ marginTop: 0 }}>
+            <input
+              type="checkbox"
+              checked={draft.allowHomeNetwork}
+              onChange={(e) =>
+                setDraft({ ...draft, allowHomeNetwork: e.target.checked })
+              }
+            />
+            <span>
+              <strong>Let it connect to every device on your network</strong>
+              <span className={styles.settingWhy}>
+                Off, somebody who breaks into this server cannot connect from it
+                to your router or your other computers. Players can join either
+                way. Takes effect next start.
+              </span>
+            </span>
+          </label>
+          {!draft.allowHomeNetwork && server.settings.homeAllowed && (
+            <HomeNetwork server={server} />
+          )}
+        </section>
+      )}
 
       <section className={styles.section}>
         <h2 className={styles.sectionTitle}>Running</h2>

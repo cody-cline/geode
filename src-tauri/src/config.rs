@@ -110,6 +110,9 @@ pub struct Config {
     /// to be able to answer before the window goes anywhere.
     pub tray_explained: bool,
     pub concurrent_downloads: usize,
+    /// Ask, when a server's page is opened, about what it was kept from on the
+    /// home network. Its Settings tell of it either way.
+    pub ask_about_refused: bool,
     /// Show snapshots and other non-release versions in the version picker.
     pub show_snapshots: bool,
     /// The one Geode version the person pressed "Skip this one" for.
@@ -194,6 +197,7 @@ impl Default for Config {
             close_to_tray: true,
             tray_explained: false,
             concurrent_downloads: default_concurrency(),
+            ask_about_refused: true,
             show_snapshots: false,
             skipped_update: None,
             share: ShareConfig::default(),

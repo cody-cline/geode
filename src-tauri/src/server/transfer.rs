@@ -842,8 +842,9 @@ where
         &mut settings.allow_log4shell,
         &mut settings.allow_home_network,
     ];
-    if off.iter().any(|off| **off) {
+    if off.iter().any(|off| **off) || !settings.home_allowed.is_empty() {
         off.into_iter().for_each(|off| *off = false);
+        settings.home_allowed.clear();
         let whole = serde_json::to_vec_pretty(&record)?;
         crate::server::write_atomic(&staging.join("server.json"), &whole).await?;
     }
@@ -1506,6 +1507,7 @@ mod tests {
         server.settings.allow_unsandboxed = true;
         server.settings.allow_log4shell = true;
         server.settings.allow_home_network = true;
+        server.settings.home_allowed = vec!["192.168.1.20:3306".parse().unwrap()];
         server.settings.memory_mb = 1234;
         server.save(&here.paths).await.unwrap();
 
@@ -1514,7 +1516,7 @@ mod tests {
 
         let settings = crate::server::load(&there.paths, "survival").await.unwrap().settings;
         assert!(!settings.allow_unsandboxed && !settings.allow_log4shell);
-        assert!(!settings.allow_home_network);
+        assert!(!settings.allow_home_network && settings.home_allowed.is_empty());
         assert_eq!(settings.memory_mb, 1234, "and the rest of them did");
     }
 

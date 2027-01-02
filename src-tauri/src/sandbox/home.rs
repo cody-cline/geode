@@ -7,6 +7,8 @@
 //! So one thing is different. Linux hands every connection the server wants to
 //! open to Geode, which opens it or refuses. What comes in, and all that goes
 //! through a connection once there is one, never passes here and is no slower.
+//! What the admin allowed is asked about each time, so a yes counts at once and
+//! not from the next start.
 //!
 //! It is for TCP. A packet sent over UDP to a device at home looks the same as
 //! an answer to somebody playing there, so those are let through.
@@ -48,10 +50,11 @@ pub fn possible() -> bool {
     })
 }
 
-/// Start `command` with no way to open a connection to another device at home,
-/// and `say` where to, each time it tries a new one.
+/// Start `command` with no way to open a connection to another device at home
+/// but the `allowed` ones, and `say` where to, each time it tries a new one.
 pub fn spawn(
     command: &mut Command,
+    allowed: impl Fn(SocketAddr) -> bool + Send + Sync + 'static,
     say: impl Fn(SocketAddr) + Send + Sync + 'static,
 ) -> Result<Child> {
     let runtime = tokio::runtime::Handle::current();
@@ -67,7 +70,7 @@ pub fn spawn(
     });
     let (child, asks) = started.map_err(|_| Error::other("it could not be started"))??;
     let listening = std::thread::Builder::new().name(LISTENING.into());
-    listening.spawn(move || answer(Arc::new(asks), Arc::new(say)))?;
+    listening.spawn(move || answer(Arc::new(asks), Arc::new(allowed), Arc::new(say)))?;
     Ok(child)
 }
 
@@ -120,7 +123,11 @@ fn hand_over() -> Result<OwnedFd> {
 }
 
 /// Answer everything asked, until there is nobody left to ask.
-fn answer(asks: Arc<OwnedFd>, say: Arc<impl Fn(SocketAddr) + Send + Sync + 'static>) {
+fn answer(
+    asks: Arc<OwnedFd>,
+    allowed: Arc<impl Fn(SocketAddr) -> bool + Send + Sync + 'static>,
+    say: Arc<impl Fn(SocketAddr) + Send + Sync + 'static>,
+) {
     let told = Arc::new(Mutex::new(HashSet::new()));
     loop {
         let mut ready = libc::pollfd { fd: asks.as_raw_fd(), events: libc::POLLIN, revents: 0 };
@@ -138,9 +145,9 @@ fn answer(asks: Arc<OwnedFd>, say: Arc<impl Fn(SocketAddr) + Send + Sync + 'stat
             // Whoever asked is gone.
             continue;
         }
-        let (at, say, told) = (asks.clone(), say.clone(), told.clone());
+        let (at, allowed, say, told) = (asks.clone(), allowed.clone(), say.clone(), told.clone());
         let open = move || {
-            let opened = open(&at, &ask, |to| {
+            let opened = open(&at, &ask, &*allowed, |to| {
                 let mut told = told.lock().unwrap();
                 if told.len() < TOLD_OF && told.insert(to) {
                     say(to);
@@ -162,11 +169,17 @@ fn reply(asks: &OwnedFd, id: u64, opened: Result<()>) {
     unsafe { libc::ioctl(asks.as_raw_fd(), libc::SECCOMP_IOCTL_NOTIF_SEND, &reply) };
 }
 
-/// Open the connection `ask` is about, or refuse to and `say` where it leads.
+/// Open the connection `ask` is about, or refuse to and `say` where it leads
+/// when that is at home and not `allowed`.
 ///
 /// Opened from here and never by letting the call go on: Linux would read the
 /// address again, and by then another thread of the server can have changed it.
-fn open(asks: &OwnedFd, ask: &libc::seccomp_notif, say: impl Fn(SocketAddr)) -> Result<()> {
+fn open(
+    asks: &OwnedFd,
+    ask: &libc::seccomp_notif,
+    allowed: &impl Fn(SocketAddr) -> bool,
+    say: impl Fn(SocketAddr),
+) -> Result<()> {
     let refused = |error| Err(Error::from_raw_os_error(error));
     let status = std::fs::read_to_string(format!("/proc/{}/status", ask.pid))?;
     let process = status.lines().find_map(|line| line.strip_prefix("Tgid:"));
@@ -208,8 +221,11 @@ fn open(asks: &OwnedFd, ask: &libc::seccomp_notif, say: impl Fn(SocketAddr)) -> 
     };
     // Names are looked up at the router, and a long answer comes over TCP.
     if let Some(ip) = ip.filter(|ip| port != 53 && is_tcp(&socket) && at_home(*ip)) {
-        say(SocketAddr::new(ip.to_canonical(), port));
-        return refused(libc::EHOSTUNREACH);
+        let to = SocketAddr::new(ip.to_canonical(), port);
+        if !allowed(to) {
+            say(to);
+            return refused(libc::EHOSTUNREACH);
+        }
     }
     // SAFETY: only reads the address, of which there is as much as it is told.
     match unsafe { libc::connect(socket.as_raw_fd(), to.as_ptr().cast(), length as u32) } {
@@ -275,8 +291,9 @@ mod tests {
     use crate::sandbox::{command, unavailable, Reach};
     use std::path::Path;
 
-    /// What python says to `script`, from a sandbox that is kept from home, and
-    /// what was told of. `None` where this computer cannot do it. CI must.
+    /// What python says to `script`, from a sandbox that is kept from home but
+    /// for port 90, and what was told of. `None` where this computer cannot do
+    /// it. CI must.
     async fn inside(script: &str) -> Option<(String, Vec<SocketAddr>)> {
         let python = Path::new("/usr/bin/python3");
         if unavailable().await.is_some() || !possible() || !python.exists() {
@@ -287,7 +304,7 @@ mod tests {
         let kept = told.clone();
         let mut command = command(python, &Reach::default().outlives_geode());
         command.args(["-c", script]).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-        let child = spawn(&mut command, move |to| kept.lock().unwrap().push(to)).unwrap();
+        let child = spawn(&mut command, |to| to.port() == 90, move |to| kept.lock().unwrap().push(to)).unwrap();
         let out = child.wait_with_output().await.unwrap();
         let said = String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned();
         let told = told.lock().unwrap().clone();
@@ -325,7 +342,8 @@ mod tests {
     }
 
     /// Nothing is ever sent to the addresses in here that are at home: whether
-    /// they would answer is not what is asked.
+    /// they would answer is not what is asked. The one that is allowed is tried
+    /// from an address nothing can leave by, so it is Linux that says no.
     #[tokio::test]
     async fn a_server_connects_to_this_computer_and_not_to_the_house() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -342,6 +360,9 @@ mod tests {
              print(to('10.255.255.254', 80), to('10.255.255.254', 80, wait=5), sep='|')\n\
              print(to('::ffff:10.255.255.254', 81, family=s.AF_INET6))\n\
              print(to('10.255.255.254', 82, kind=s.SOCK_DGRAM))\n\
+             c = s.socket(); c.bind(('127.0.0.1', 0))\n\
+             try: c.connect(('10.255.255.254', 90))\n\
+             except OSError as e: print(e.strerror)\n\
              c = s.socket()\n\
              try: c.sendto(b'x', s.MSG_FASTOPEN, ('10.255.255.254', 83))\n\
              except OSError as e: print(e.strerror)\n\
@@ -360,7 +381,8 @@ mod tests {
         assert_eq!(
             said,
             format!(
-                "in|in\nin|Connection refused\n{no}|{no}\n{no}\nin\nOperation not supported\n\
+                "in|in\nin|Connection refused\n{no}|{no}\n{no}\nin\nInvalid argument\n\
+                 Operation not supported\n\
                  Permission denied\nheard\n"
             )
         );
